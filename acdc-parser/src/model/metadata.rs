@@ -30,6 +30,10 @@ pub(crate) struct AttributePosition {
 pub(crate) struct AttributePositions<'a> {
     pub(crate) first: Option<AttributePosition>,
     pub(crate) named: BTreeMap<&'a str, AttributePosition>,
+    /// Source span of each named attribute's value, quotes excluded.
+    pub(crate) values: BTreeMap<&'a str, Location>,
+    /// Source span of each block attribute list's content, brackets excluded.
+    pub(crate) lists: Vec<Location>,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -62,6 +62,27 @@ impl<'doc> TableRef<'doc> {
         LocationRef::from(&self.block.location)
     }
 
+    /// The source span of a named block attribute's value, quotes excluded.
+    #[must_use]
+    pub fn attribute_value_location(self, name: &str) -> Option<LocationRef<'doc>> {
+        self.block
+            .metadata
+            .attribute_positions
+            .as_deref()
+            .and_then(|positions| positions.values.get(name))
+            .map(LocationRef::from)
+    }
+
+    /// The source spans of the table's block attribute lists, brackets excluded, in source order.
+    pub fn attribute_list_locations(self) -> impl Iterator<Item = LocationRef<'doc>> + 'doc {
+        self.block
+            .metadata
+            .attribute_positions
+            .as_deref()
+            .into_iter()
+            .flat_map(|positions| positions.lists.iter().map(LocationRef::from))
+    }
+
     /// The span from the opening table delimiter through its end, excluding metadata and title.
     #[must_use]
     pub fn delimited_location(self) -> LocationRef<'doc> {

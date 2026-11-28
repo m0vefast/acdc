@@ -697,6 +697,11 @@ where
                 self.optional_location(&mut attribute.location)?;
             }
         }
+        if let Some(positions) = &mut metadata.attribute_positions {
+            for location in positions.values.values_mut().chain(positions.lists.iter_mut()) {
+                (self.visit_location)(location)?;
+            }
+        }
         // Quote/verse attribution and citetitle are inline-bearing and ASG-serialized,
         // so their locations need remapping like any other inline content.
         if let Some(attribution) = &mut metadata.attribution {

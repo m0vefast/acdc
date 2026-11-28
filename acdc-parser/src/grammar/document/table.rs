@@ -247,7 +247,9 @@ pub(super) fn parse_table_block_impl<'input>(
                 ));
             }
             specs.resize(count, ColumnFormat::default());
-        } else {
+        } else if !cols.is_empty() {
+            // Asciidoctor splits with -1 (empty records kept), but `"".split(';', -1)` is `[]`:
+            // an empty value is no specs, and the rows give the count (parser.rb:2298, 2445).
             for input in cols.split(if cols.contains(',') { ',' } else { ';' }) {
                 let Some((multiplier, spec, width_error)) = parse_column_spec(input) else {
                     continue;

@@ -348,6 +348,8 @@ fn merge_attribute_metadata<'input>(
             target.first = positions.first;
         }
         target.named.extend(positions.named);
+        target.values.extend(positions.values);
+        target.lists.extend(positions.lists);
     }
     metadata.anchors.extend(attribute_metadata.anchors);
     if attribute_metadata.reftext_source.is_some() {
@@ -840,6 +842,18 @@ pub(super) fn parse_block_attribute_list<'input>(
         state.options.compatibility_mode,
     );
     let mut parsed = ParsedAttributeList::default();
+    if matches!(mode, BlockAttributeMode::Block) {
+        parsed
+            .metadata
+            .attribute_positions
+            .get_or_insert_with(Default::default)
+            .lists
+            .push(if source.is_empty() {
+                state.create_empty_location(content_start + offset)
+            } else {
+                state.create_block_location(content_start, content_start + source.len(), offset)
+            });
+    }
     let scanned = scan_block_attribute_list(&expanded.text, state.options.compatibility_mode, mode);
     for (slot, attribute) in
         block_attribute_entries(&scanned, state.options.compatibility_mode, mode)
@@ -895,6 +909,19 @@ pub(super) fn parse_block_attribute_list<'input>(
             }
         } else if let Some(name) = name {
             let value = state.intern_str(&attribute.value);
+            if let Some(location) = &location {
+                let value_location = if span.is_empty() {
+                    state.create_empty_location(content_start + span.start + offset)
+                } else {
+                    location.clone()
+                };
+                parsed
+                    .metadata
+                    .attribute_positions
+                    .get_or_insert_with(Default::default)
+                    .values
+                    .insert(name, value_location);
+            }
             store_named_block_attribute(state, &mut parsed.metadata, name, value, location);
         } else if slot == 0 {
             store_first_block_slot(

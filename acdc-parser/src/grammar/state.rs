@@ -1160,6 +1160,21 @@ impl<'a> ParserState<'a> {
         end
     }
 
+    /// The location of nothing at `at` (an empty attribute value or list): its end is the
+    /// character before its start, so `start..=end` covers no byte.
+    pub(super) fn create_empty_location(&self, at: usize) -> Location {
+        use crate::grammar::utf8_utils::safe_decrement_offset;
+
+        let start = at.min(self.input.len());
+        let end = safe_decrement_offset(self.input, start);
+        Location {
+            absolute_start: start,
+            absolute_end: end,
+            start: self.line_map.offset_to_position(start, self.input),
+            end: self.line_map.offset_to_position(end, self.input),
+        }
+    }
+
     pub(super) fn create_block_location(
         &self,
         start: usize,
