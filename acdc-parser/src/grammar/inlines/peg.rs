@@ -2415,9 +2415,10 @@ peg::parser! {
             // skip groups of rules whose starting character doesn't match.
             / (
                 !(
-                    // Attribute expansion can create an internal empty line. Let
-                    // plain text absorb it when post replacements cannot handle it.
-                    check_post_replacements() paragraph_break()
+                    // Attribute expansion can create an internal empty line (`{blank}`
+                    // on a line of its own). Only hard breaks consume it, one line break
+                    // at a time; otherwise it is text of the paragraph (Asciidoctor).
+                    check_post_replacements() check_hardbreaks() paragraph_break()
                     / profiled_attribute_match()
                     / &['\\'] escaped_passthrough_attributes_match()
                     / &['['] attributed_passthrough_match()

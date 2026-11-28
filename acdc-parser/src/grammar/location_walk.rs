@@ -741,6 +741,8 @@ where
                     .chain(table.footer.iter_mut());
                 for row in rows {
                     for col in &mut row.columns {
+                        (self.visit_location)(&mut col.location)?;
+                        (self.visit_location)(&mut col.spec_location)?;
                         if (self.visit_cell)(col)? {
                             self.blocks(&mut col.content)?;
                             if self.include_derived

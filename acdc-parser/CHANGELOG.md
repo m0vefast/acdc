@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `TableCellRef::location()` returns the source span of a table cell's trimmed
+  content, for every table format and separator. An empty cell's span is empty:
+  it starts just past the cell's separator (the field start in CSV and TSV) and
+  ends on the character before.
 - The end of the document header now follows the compatibility mode. Asciidoctor
   mode matches Asciidoctor and ignores empty lines before the document title:
   attribute entries, comments, block anchors, and attribute lists above the

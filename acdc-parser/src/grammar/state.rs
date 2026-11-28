@@ -1146,6 +1146,26 @@ impl<'a> ParserState<'a> {
         }
     }
 
+    /// An empty location at `at`. Ends are inclusive, so `end` (and `absolute_end`)
+    /// is the character before `at`: a reader that steps one character past `end`
+    /// lands on `start`.
+    pub(crate) fn create_empty_location(&self, at: usize) -> Location {
+        use crate::grammar::utf8_utils::{ensure_char_boundary, safe_decrement_offset};
+
+        let at = ensure_char_boundary(self.input, at.min(self.input.len()));
+        let before = if at == 0 {
+            0
+        } else {
+            safe_decrement_offset(self.input, at)
+        };
+        Location {
+            absolute_start: at,
+            absolute_end: before,
+            start: self.line_map.offset_to_position(at, self.input),
+            end: self.line_map.offset_to_position(before, self.input),
+        }
+    }
+
     /// Helper to create block location with standard offset calculation.
     ///
     /// Adds `offset` to both start and end, then decrements end by one character
@@ -1158,21 +1178,6 @@ impl<'a> ParserState<'a> {
             end -= 1;
         }
         end
-    }
-
-    /// The location of nothing at `at` (an empty attribute value or list): its end is the
-    /// character before its start, so `start..=end` covers no byte.
-    pub(super) fn create_empty_location(&self, at: usize) -> Location {
-        use crate::grammar::utf8_utils::safe_decrement_offset;
-
-        let start = at.min(self.input.len());
-        let end = safe_decrement_offset(self.input, start);
-        Location {
-            absolute_start: start,
-            absolute_end: end,
-            start: self.line_map.offset_to_position(start, self.input),
-            end: self.line_map.offset_to_position(end, self.input),
-        }
     }
 
     pub(super) fn create_block_location(

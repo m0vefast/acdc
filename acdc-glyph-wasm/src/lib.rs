@@ -270,6 +270,70 @@ fn annotate_unset_attributes(value: &mut serde_json::Value, document: DocumentRe
     }
 }
 
+/// Each table's cell locations (header, body rows, footer, in order) — content and opener —
+/// by where the table stands.
+fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, Vec<(serde_json::Value, serde_json::Value, String)>> {
+    StructuralRef::Document(document)
+        .descendants()
+        .filter_map(|node| match node {
+            StructuralRef::Block(block) => match block.kind() {
+                BlockKind::Table(table) => Some((
+                    span_key(block.location()),
+                    table
+                        .header()
+                        .into_iter()
+                        .chain(table.rows())
+                        .chain(table.footer())
+                        .flat_map(|row| row.cells())
+                        .map(|cell| (json_location(cell.location()), json_location(cell.spec_location()), cell.text().to_string()))
+                        .collect(),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes each table cell's `location` (its trimmed content; an empty cell's range is empty, its
+/// end the character before its start), `specLocation` (its specifier and delimiter) and `text`
+/// (its content as read: trimmed, escaped separators unescaped), which the parser's serialized
+/// tree leaves out.
+fn annotate_table_cells(value: &mut serde_json::Value, cells: &HashMap<SpanKey, Vec<(serde_json::Value, serde_json::Value, String)>>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_table_cells(v, cells)),
+        serde_json::Value::Object(map) => {
+            let found = (map.get("type").and_then(serde_json::Value::as_str) == Some("block"))
+                .then(|| json_span_key(map.get("location")))
+                .flatten()
+                .and_then(|key| cells.get(&key));
+            if let (Some(found), Some(content)) = (found, map.get_mut("content")) {
+                let mut locations = found.iter();
+                let mut put = |row: &mut serde_json::Value| {
+                    for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+                        if let (Some(cell), Some((location, spec, text))) = (cell.as_object_mut(), locations.next()) {
+                            cell.insert("location".to_string(), location.clone());
+                            cell.insert("specLocation".to_string(), spec.clone());
+                            cell.insert("text".to_string(), serde_json::Value::String(text.clone()));
+                        }
+                    }
+                };
+                if let Some(header) = content.get_mut("header") {
+                    put(header);
+                }
+                for row in content.get_mut("rows").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+                    put(row);
+                }
+                if let Some(footer) = content.get_mut("footer") {
+                    put(footer);
+                }
+            }
+            map.values_mut().for_each(|v| annotate_table_cells(v, cells));
+        }
+        _ => {}
+    }
+}
+
 /// Writes each block's resolved values (`field` → value by where the block stands).
 fn annotate_blocks(value: &mut serde_json::Value, fields: &[(&str, &HashMap<SpanKey, String>)]) {
     match value {
@@ -502,6 +566,7 @@ fn document_envelope(
                 &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
             );
             annotate_unset_attributes(&mut json, result.document());
+            annotate_table_cells(&mut json, &table_cell_locations(result.document()));
             to_js(&serde_json::json!({ "ok": true, "value": json, "warnings": warnings }))
         }
         Err(e) => err_envelope(e),

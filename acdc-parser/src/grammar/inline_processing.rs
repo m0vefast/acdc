@@ -830,7 +830,9 @@ fn process_inline_content<'a>(
     // Empty expansions have no nodes. Whitespace can be dropped for a block,
     // but remains content inside formatting, including spaces from attributes.
     if processed.text.is_empty()
-        || (!verbatim && state.scope == ParserScope::Document && processed.text.trim().is_empty())
+        || (!verbatim
+            && state.scope == ParserScope::Document
+            && processed.text.trim_matches(crate::is_ruby_space).is_empty())
     {
         return Ok((Vec::new(), source));
     }

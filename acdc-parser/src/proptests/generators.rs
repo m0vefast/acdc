@@ -209,6 +209,127 @@ pub(super) fn table_document() -> impl Strategy<Value = String> {
     })
 }
 
+/// One PSV cell: an optional specifier (duplication, span, alignment, style),
+/// then its text — a word, words, nothing, an escaped separator, or for an
+/// `a`-style cell a list on its own lines.
+fn psv_cell(sep: char) -> impl Strategy<Value = String> {
+    let span = prop_oneof![
+        4 => Just(String::new()),
+        1 => (2..=3u8).prop_map(|n| format!("{n}+")),
+        1 => (2..=3u8).prop_map(|n| format!(".{n}+")),
+        1 => (2..=3u8).prop_map(|n| format!("{n}*")),
+    ];
+    let halign = prop_oneof![3 => Just(""), 1 => Just("<"), 1 => Just("^"), 1 => Just(">")];
+    let valign = prop_oneof![3 => Just(""), 1 => Just(".<"), 1 => Just(".^"), 1 => Just(".>")];
+    let style = prop_oneof![5 => Just(""), 1 => Just("a"), 1 => Just("e"), 1 => Just("h"), 1 => Just("l"), 1 => Just("m"), 1 => Just("s"), 1 => Just("d")];
+    let text = prop_oneof![
+        4 => any_word(),
+        2 => any_text_line(),
+        2 => Just(String::new()),
+        1 => (any_word(), any_word()).prop_map(move |(a, b)| format!("{a}\\{sep}{b}")),
+        1 => (any_word(), any_word()).prop_map(|(a, b)| format!("\n* {a}\n* {b}")),
+        // Paragraph breaks: a blank line, an attribute line expanding to nothing, both.
+        1 => (any_word(), any_word()).prop_map(|(a, b)| format!("{a}\n\n{b}")),
+        1 => (any_word(), any_word()).prop_map(|(a, b)| format!("{a}\n{{blank}}\n{b}")),
+        1 => (any_word(), any_word(), any_word()).prop_map(|(a, b, c)| format!("{a}\n{{blank}}\n{b}\n\n{c}")),
+        // Leading indentation: on the line after the separator, and on the separator's line.
+        1 => any_word().prop_map(|a| format!("\n  {a}")),
+        1 => any_word().prop_map(|a| format!("  {a}")),
+    ];
+    (span, halign, valign, style, text).prop_map(move |(span, h, v, style, text)| {
+        // A list is block content: only an AsciiDoc cell reads it as one.
+        let (style, text) = if text.starts_with("\n* ") { ("a", text) } else { (style, text) };
+        let pad = if text.starts_with('\n') { "" } else { " " };
+        format!("{span}{h}{v}{style}{sep}{pad}{text}")
+    })
+}
+
+/// A column specifier for `cols`: alignment, width and style, each optional.
+fn col_spec() -> impl Strategy<Value = String> {
+    let halign = prop_oneof![3 => Just(""), 1 => Just("<"), 1 => Just("^"), 1 => Just(">")];
+    let valign = prop_oneof![3 => Just(""), 1 => Just(".<"), 1 => Just(".^"), 1 => Just(".>")];
+    let width = prop_oneof![2 => Just(String::new()), 1 => (1..=3u8).prop_map(|n| n.to_string())];
+    let style = prop_oneof![4 => Just(""), 1 => Just("a"), 1 => Just("e"), 1 => Just("h"), 1 => Just("l"), 1 => Just("m"), 1 => Just("s")];
+    (halign, valign, width, style).prop_map(|(h, v, w, s)| {
+        let spec = format!("{h}{v}{w}{s}");
+        if spec.is_empty() { "1".to_string() } else { spec }
+    })
+}
+
+/// One CSV / DSV field: a word, nothing, words, or (CSV) a quoted field holding
+/// the separator or a doubled quote.
+fn line_field(csv: bool) -> impl Strategy<Value = String> {
+    prop_oneof![
+        4 => any_word(),
+        2 => Just(String::new()),
+        1 => any_text_line(),
+        1 => (any_word(), any_word()).prop_map(move |(a, b)| if csv { format!("\"{a},{b}\"") } else { format!("{a}\\:{b}") }),
+        1 => any_word().prop_map(move |a| if csv { format!("\"{a}\"\"q\"") } else { a }),
+    ]
+}
+
+/// Tables over the whole cell grammar, for the asciidoctor differential: PSV with
+/// `|` or `!`, CSV and DSV; `cols` with alignments, widths and styles; a header
+/// made by a blank line or `options`; a footer; cells with spans, duplication,
+/// alignment, styles, empty text, escaped separators and block content; one row
+/// per line or one cell per line.
+pub(super) fn table_diff_document() -> impl Strategy<Value = String> {
+    let format = prop_oneof![4 => Just('|'), 1 => Just('!'), 1 => Just(','), 1 => Just(':')];
+    (format, 1..=4usize, 1..=4usize, any::<u8>()).prop_flat_map(|(sep, cols, rows, flags)| {
+        let line_format = sep == ',' || sep == ':';
+        let cells = if line_format {
+            prop::collection::vec(line_field(sep == ','), cols * rows..=cols * rows).boxed()
+        } else {
+            prop::collection::vec(psv_cell(sep), cols * rows..=cols * rows).boxed()
+        };
+        (Just((sep, cols, rows, flags)), prop::collection::vec(col_spec(), cols..=cols), cells)
+    }).prop_map(|((sep, cols, rows, flags), specs, cells)| {
+        let mut attrs = Vec::new();
+        if flags & 1 == 1 {
+            attrs.push(format!("cols=\"{}\"", specs.join(",")));
+        } else if sep != ',' && sep != ':' {
+            attrs.push(format!("cols={cols}"));
+        }
+        if sep == '!' {
+            attrs.push("separator=!".to_string());
+        }
+        let header_option = flags & 6 == 2;
+        let footer_option = flags & 8 == 8;
+        let options: Vec<&str> = [(header_option, "header"), (footer_option, "footer")].into_iter().filter(|(on, _)| *on).map(|(_, o)| o).collect();
+        if !options.is_empty() {
+            attrs.push(format!("options=\"{}\"", options.join(",")));
+        }
+        let fence = match sep {
+            ',' => ",===",
+            ':' => ":===",
+            '!' => "!===",
+            _ => "|===",
+        };
+        let per_line = flags & 16 == 16 && sep != ',' && sep != ':';
+        let blank_header = flags & 6 == 4;
+        let mut doc = String::new();
+        if !attrs.is_empty() {
+            let _ = writeln!(doc, "[{}]", attrs.join(","));
+        }
+        let _ = writeln!(doc, "{fence}");
+        for (r, row) in cells.chunks(cols).enumerate() {
+            let joined = if sep == ',' || sep == ':' {
+                row.join(&sep.to_string())
+            } else if per_line || row.iter().any(|c| c.contains('\n')) {
+                row.join("\n")
+            } else {
+                row.join(" ")
+            };
+            let _ = writeln!(doc, "{joined}");
+            if r == 0 && blank_header && rows > 1 {
+                doc.push('\n');
+            }
+        }
+        let _ = writeln!(doc, "{fence}");
+        doc
+    })
+}
+
 /// Generate description lists with varying delimiter styles.
 /// Description lists have complex term/delimiter/description separation
 /// and support multiple delimiter variants.

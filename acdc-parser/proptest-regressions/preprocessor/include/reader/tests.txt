@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f9775e16a20d32e1aedaa69bf4e44e03c0a24f3216a81f709b48d1ae7b779d96 # shrinks to parts = ["\n", "\n", "a"], chunk = 1, start = 1, end = 4
+cc b0c25d858d0fb6e29408c87b247284cb19bb26fce02c741d4172892e296fdfea # shrinks to parts = ["\u{2003}", " ", " "], chunk = 1, start = 0, end = 0

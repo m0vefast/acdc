@@ -560,7 +560,7 @@ impl Line {
     fn extend(&mut self, text: &str) {
         let start = self.len;
         self.len = self.len.saturating_add(text.len());
-        let trimmed = text.trim_end();
+        let trimmed = text.trim_end_matches(crate::is_ruby_space);
         if !trimmed.is_empty() {
             self.trimmed_len = start.saturating_add(trimmed.len());
         }

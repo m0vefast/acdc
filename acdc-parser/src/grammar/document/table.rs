@@ -223,8 +223,11 @@ pub(super) fn parse_table_block_impl<'input>(
         _ => format_separator.to_string(),
     };
 
+    // A blank `cols` (`cols=""`, `cols=" "`) is ignored: the first line counts the
+    // columns (Asciidoctor, tables_test.rb 'blank cols attribute should be ignored').
     let (ncols, column_formats) = if let Some(AttributeValue::String(cols)) =
         block_metadata.metadata.attributes.get("cols")
+        && !cols.trim().is_empty()
     {
         let cols = if cols.contains(' ') {
             Cow::Owned(cols.replace(' ', ""))
@@ -372,14 +375,23 @@ pub(super) fn parse_table_block_impl<'input>(
                 {
                     spec.style = Some(col_format.style);
                 }
-                // asciidoctor keeps a literal PSV cell's leading whitespace (`| x` → ` x`).
+                // asciidoctor `Table::Cell#initialize` keeps a PSV cell's leading whitespace
+                // for a literal cell (`| x` → ` x`), and for an AsciiDoc cell whose text
+                // starts on the next line (its indent can make a literal paragraph);
+                // only the line feeds before it go. The location covers what is kept.
+                let lead_from = cell.content_start.saturating_sub(cell.lead);
+                let starts_on_next_line = lead_from > 0 && state.input.as_bytes().get(lead_from - 1) == Some(&b'\n');
                 let lead = state
                     .input
-                    .get(cell.content_start.saturating_sub(cell.lead)..cell.content_start)
+                    .get(lead_from..cell.content_start)
                     .filter(|lead| {
                         !lead.is_empty()
                             && lead.chars().all(char::is_whitespace)
-                            && spec.style == Some(ColumnStyle::Literal)
+                            && match spec.style {
+                                Some(ColumnStyle::Literal) => true,
+                                Some(ColumnStyle::AsciiDoc) => starts_on_next_line,
+                                _ => false,
+                            }
                             && format == TableFormat::Psv
                             && state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
                     });
@@ -391,7 +403,7 @@ pub(super) fn parse_table_block_impl<'input>(
                     ),
                     None => (cell_content, cell.content_start, cell.removed.clone()),
                 };
-                let parsed = parse_table_cell(
+                let mut parsed = parse_table_cell(
                     cell_content,
                     state,
                     content_start,
@@ -399,6 +411,20 @@ pub(super) fn parse_table_block_impl<'input>(
                     &spec,
                     &mut prepared,
                 )?;
+                parsed.text = cell_content;
+                parsed.location = if cell.content.is_empty() {
+                    state.create_empty_location(cell.start)
+                } else {
+                    state.create_location(content_start, cell.end)
+                };
+                parsed.spec_location = if cell.spec_start < cell.start {
+                    state.create_location(
+                        cell.spec_start,
+                        crate::grammar::utf8_utils::safe_decrement_offset(state.input, cell.start),
+                    )
+                } else {
+                    state.create_empty_location(cell.start)
+                };
                 columns.push(parsed);
             }
         }

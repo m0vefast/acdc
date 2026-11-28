@@ -211,6 +211,9 @@ module Blocks
     out
   end
 
+  # Asciidoctor's cell style names where acdc's differ (`d` reads as `:none`).
+  STYLE_NAMES = { nil => 'default', none: 'default', monospaced: 'monospace' }.freeze
+
   def self.table(node)
     rows = lambda do |section|
       node.rows.send(section).map do |row|
@@ -219,12 +222,23 @@ module Blocks
           # blank-line-separated part; the cell style is the cell's, not a span.
           content = if cell.style == :asciidoc
                       children(cell.inner_document)
+                    elsif cell.style == :literal
+                      # One <pre>, blank lines and all, even when empty (html5 converter).
+                      [{ 'name' => 'paragraph', 'inlines' => Inlines.parse(cell.text) }]
                     else
+                      # `Table::Cell#content` (table.rb:371): whether the cell splits is
+                      # read on the RAW text, the split is made on the substituted text —
+                      # an attribute expanding to an empty line (`{blank}`) alone splits nothing.
+                      raw = cell.instance_variable_get(:@text)
                       text = cell.text
-                      paras = text.include?("\n\n") ? text.split(Asciidoctor::BlankLineRx) : (text.empty? ? [] : [text])
+                      paras = raw.include?("\n\n") ? text.split(Asciidoctor::BlankLineRx) : (text.empty? ? [] : [text])
                       paras.map { |para| { 'name' => 'paragraph', 'inlines' => Inlines.parse(para) } }
                     end
-          { 'colspan' => cell.colspan || 1, 'rowspan' => cell.rowspan || 1, 'blocks' => content }
+          # The cell's effective style and alignments (its own, else its column's) and its
+          # text as `Table::Cell` keeps it (stripped by the cell style's rule).
+          { 'colspan' => cell.colspan || 1, 'rowspan' => cell.rowspan || 1, 'blocks' => content,
+            'style' => STYLE_NAMES.fetch(cell.style, cell.style.to_s), 'halign' => cell.attr('halign'),
+            'valign' => cell.attr('valign'), 'source' => cell.source }
         end
       end
     end

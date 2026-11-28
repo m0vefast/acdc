@@ -329,10 +329,7 @@ impl<'input> AsciidoctorEval<'input> {
     }
 }
 
-/// Ruby's `String#strip` / `#rstrip` set: ASCII whitespace and NUL.
-fn is_ruby_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\0')
-}
+use crate::is_ruby_space;
 
 impl RubyValue {
     /// `resolve_expr_val`: a quoted operand drops its first character only

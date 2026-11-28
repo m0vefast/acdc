@@ -21,10 +21,11 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-use proptest::strategy::ValueTree;
+use proptest::strategy::{Strategy, ValueTree};
 use serde_json::{Map, Value};
 
 use super::documents::{diff_document, env_u64, fixture_sources, seeded_tree};
+use super::generators::table_diff_document;
 use crate::{
     Options, SafeMode,
     asg::{Profile, export_document_with_profile},
@@ -181,8 +182,10 @@ fn canonical(node: &Value) -> Value {
                 out.insert("terms".into(), Value::Array(terms.iter().map(canonical).collect()));
             }
             if name == "table" {
+                let columns = map.get("columns").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut grid = Grid::default();
                 for key in ["header", "rows", "footer"] {
-                    let rows = map.get(key).map(table_rows).unwrap_or_default();
+                    let rows = map.get(key).map(|v| table_rows(v, &columns, key == "header", &mut grid)).unwrap_or_default();
                     if !rows.is_empty() {
                         out.insert(key.into(), Value::Array(rows));
                     }
@@ -194,31 +197,78 @@ fn canonical(node: &Value) -> Value {
     }
 }
 
-/// Table rows as lists of cells, each its spans and blocks. acdc writes a header
-/// or footer as one `{"cells": …}` row and omits a span of 1; the adapter writes
-/// rows of cells with every span.
-fn table_rows(value: &Value) -> Vec<Value> {
-    let row = |row: &Value| -> Value {
+/// The grid positions spans have taken, across header, body and footer.
+#[derive(Default)]
+struct Grid {
+    taken: Vec<Vec<bool>>,
+    row: usize,
+}
+
+impl Grid {
+    /// The first free column of the current row, taken for `rowspan` × `colspan`.
+    fn place(&mut self, rowspan: usize, colspan: usize) -> usize {
+        let free = |taken: &Vec<Vec<bool>>, r: usize, c: usize| !taken.get(r).and_then(|l| l.get(c)).copied().unwrap_or(false);
+        let mut col = 0;
+        while !free(&self.taken, self.row, col) {
+            col += 1;
+        }
+        for r in self.row..self.row + rowspan {
+            if self.taken.len() <= r {
+                self.taken.resize(r + 1, Vec::new());
+            }
+            let line = &mut self.taken[r];
+            if line.len() < col + colspan {
+                line.resize(col + colspan, false);
+            }
+            for slot in &mut line[col..col + colspan] {
+                *slot = true;
+            }
+        }
+        col
+    }
+}
+
+/// Table rows as lists of cells: spans, blocks, and the effective style and
+/// alignments. acdc writes a header or footer as one `{"cells": …}` row, omits a
+/// span of 1, and writes a cell's own style / alignment only when it has one (the
+/// column's otherwise, placed on the grid); the adapter writes rows of cells with
+/// every span and the effective values (`Table::Cell` holds them). A header cell
+/// takes no column style (asciidoctor; Glyph's `asg-to-mdast` reads acdc so).
+fn table_rows(value: &Value, columns: &[Value], header: bool, grid: &mut Grid) -> Vec<Value> {
+    let mut row = |row: &Value| -> Value {
         let cells = row.get("cells").unwrap_or(row);
-        Value::Array(
+        let out = Value::Array(
             cells
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|cell| {
                     let span = |key: &str| cell.get(key).and_then(Value::as_u64).unwrap_or(1);
+                    let col = grid.place(usize::try_from(span("rowspan")).unwrap_or(1), usize::try_from(span("colspan")).unwrap_or(1));
+                    let effective = |key: &str, default: &str| -> Value {
+                        cell.get(key)
+                            .filter(|v| !v.is_null())
+                            .or_else(|| if cell.get("source").is_some() || (header && key == "style") { None } else { columns.get(col).and_then(|c| c.get(key)) })
+                            .cloned()
+                            .unwrap_or_else(|| default.into())
+                    };
                     serde_json::json!({
                         "colspan": span("colspan"),
                         "rowspan": span("rowspan"),
+                        "style": effective("style", "default"),
+                        "halign": effective("halign", "left"),
+                        "valign": effective("valign", "top"),
                         "blocks": canonical(cell.get("blocks").unwrap_or(&Value::Array(Vec::new()))),
                     })
                 })
                 .collect(),
-        )
+        );
+        grid.row += 1;
+        out
     };
     match value {
         Value::Object(_) => vec![row(value)],
-        Value::Array(rows) => rows.iter().map(row).collect(),
+        Value::Array(rows) => rows.iter().map(&mut row).collect(),
         _ => Vec::new(),
     }
 }
@@ -419,12 +469,136 @@ fn judge(asciidoctor: &mut Asciidoctor, src: &str) -> Verdict {
     }
 }
 
+/// Byte offset of a one-based line / column (columns count Unicode scalar values).
+fn offset_of(src: &str, line: u32, column: u32) -> Option<usize> {
+    let (line, column) = (usize::try_from(line).ok()?, usize::try_from(column).ok()?);
+    let start: usize = src.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
+    let skip: usize = src.get(start..)?.chars().take(column.checked_sub(1)?).map(char::len_utf8).sum();
+    Some(start + skip)
+}
+
+/// Each top-level table's cells (header, body, footer), as the source text acdc
+/// locates, read the way asciidoctor keeps a cell's text: an escaped separator is
+/// the separator, a quoted CSV field is its content.
+fn acdc_cell_sources(src: &str) -> Result<Vec<Vec<String>>, String> {
+    let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().map_err(|e| e.to_string())?;
+    let parsed = parse(src, &options).map_err(|e| e.to_string())?;
+    let mut tables = Vec::new();
+    for block in parsed.document().blocks() {
+        let crate::ast::BlockKind::Table(table) = block.kind() else { continue };
+        let attr = |name: &str| table.attributes().get(name).and_then(|v| v.as_str());
+        let sep = match (attr("format"), attr("separator").and_then(|s| s.chars().next())) {
+            (Some("csv"), _) => ',',
+            (Some("dsv"), _) => ':',
+            (Some("tsv"), _) => '\t',
+            (_, Some(s)) => s,
+            _ => table.delimiter().chars().next().unwrap_or('|'),
+        };
+        let mut cells = Vec::new();
+        for row in table.header().into_iter().chain(table.rows()).chain(table.footer()) {
+            for cell in row.cells() {
+                let loc = cell.location();
+                let start = offset_of(src, loc.start().line(), loc.start().column()).ok_or("cell start out of range")?;
+                let end = offset_of(src, loc.end().line(), loc.end().column()).ok_or("cell end out of range")?;
+                let text = if end < start {
+                    String::new()
+                } else {
+                    let width = src.get(end..).and_then(|s| s.chars().next()).map_or(0, char::len_utf8);
+                    src.get(start..end + width).ok_or("cell span out of range")?.to_string()
+                };
+                let quoted = start > 0 && src.as_bytes().get(start - 1) == Some(&b'"');
+                let text = if sep == ',' && text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
+                    text[1..text.len() - 1].replace("\"\"", "\"")
+                } else if sep == ',' && quoted {
+                    text.replace("\"\"", "\"")
+                } else if sep == ',' {
+                    text
+                } else {
+                    text.replace(&format!("\\{sep}"), &sep.to_string())
+                };
+                cells.push(text);
+            }
+        }
+        tables.push(cells);
+    }
+    Ok(tables)
+}
+
+/// Each top-level table's cells as asciidoctor keeps their text (`Table::Cell#source`).
+fn oracle_cell_sources(asg: &Value) -> Vec<Vec<String>> {
+    let blocks = asg.get("blocks").and_then(Value::as_array).cloned().unwrap_or_default();
+    blocks
+        .iter()
+        .filter(|b| b.get("name").and_then(Value::as_str) == Some("table"))
+        .map(|t| {
+            ["header", "rows", "footer"]
+                .iter()
+                .flat_map(|k| t.get(*k).and_then(Value::as_array).cloned().unwrap_or_default())
+                .flat_map(|row| row.as_array().cloned().unwrap_or_default())
+                .map(|cell| cell.get("source").and_then(Value::as_str).unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// How two readings of one cell's text differ, for a signature that groups seeds.
+fn source_difference(acdc: &str, asciidoctor: &str) -> &'static str {
+    if acdc.trim() == asciidoctor.trim() {
+        "surrounding whitespace"
+    } else if acdc.replace('\\', "") == asciidoctor.replace('\\', "") {
+        "backslash"
+    } else if acdc.contains('"') || asciidoctor.contains('"') {
+        "quote"
+    } else if acdc.contains('\n') || asciidoctor.contains('\n') {
+        "line break"
+    } else {
+        "text"
+    }
+}
+
+/// A table's reading — structure, spans, effective styles and alignments — and
+/// then every cell's source text, against asciidoctor's.
+fn judge_table(asciidoctor: &mut Asciidoctor, src: &str) -> Verdict {
+    let oracle = match asciidoctor.read(src) {
+        Oracle::Read(asg) => asg,
+        Oracle::NoReading => return Verdict::NoOracle,
+    };
+    let ours = match acdc(src) {
+        AcdcRead::Read(asg) => asg,
+        AcdcRead::ParseError(e) => return Verdict::AcdcFailed(e),
+        AcdcRead::Unexported(e) => return Verdict::AcdcUnexported(e),
+    };
+    if let Some(d) = first_difference("", &canonical(&ours), &canonical(&oracle)) {
+        return Verdict::Differ(d);
+    }
+    let mine = match acdc_cell_sources(src) {
+        Ok(t) => t,
+        Err(e) => return Verdict::AcdcFailed(e),
+    };
+    for (t, (a, b)) in mine.iter().zip(oracle_cell_sources(&oracle).iter()).enumerate() {
+        for (k, (x, y)) in a.iter().zip(b).enumerate() {
+            if x != y {
+                return Verdict::Differ(Difference {
+                    path: format!("/tables/{t}/cells/{k}/source"),
+                    acdc: serde_json::json!({ "name": source_difference(x, y), "text": x }),
+                    asciidoctor: serde_json::json!({ "name": "source", "text": y }),
+                });
+            }
+        }
+    }
+    Verdict::Agree
+}
+
 fn verdict_signature(v: &Verdict) -> Option<String> {
     match v {
         Verdict::Agree | Verdict::NoOracle => None,
         Verdict::Differ(d) => Some(d.signature()),
         Verdict::AcdcFailed(e) => Some(format!("acdc failed: {}", e.chars().take(60).collect::<String>())),
-        Verdict::AcdcUnexported(e) => Some(format!("acdc ASG export refused: {}", e.chars().take(60).collect::<String>())),
+        Verdict::AcdcUnexported(e) => {
+            // One refusal is one signature wherever it lands: indices dropped.
+            let shape: String = e.split('/').map(|s| if s.parse::<usize>().is_ok() { "#" } else { s }).collect::<Vec<_>>().join("/");
+            Some(format!("acdc ASG export refused: {}", shape.chars().take(90).collect::<String>()))
+        }
     }
 }
 
@@ -457,7 +631,7 @@ fn describe(v: &Verdict) -> String {
 }
 
 /// Shrink the seed's document while it keeps the same signature.
-fn shrink(asciidoctor: &mut Asciidoctor, tree: &mut impl ValueTree<Value = String>, signature: &str) -> (String, String) {
+fn shrink(asciidoctor: &mut Asciidoctor, judge: Judge, tree: &mut impl ValueTree<Value = String>, signature: &str) -> (String, String) {
     let mut best = (tree.current(), String::new());
     let mut steps = 0;
     let accept = |doc: &str, asciidoctor: &mut Asciidoctor| {
@@ -500,13 +674,14 @@ fn asciidoctor_diff_corpus() {
     std::fs::write(&path, text + "\n").unwrap_or_else(|e| panic!("{path}: {e}"));
 }
 
-fn survey(seed_from: u64, seeds: u64) -> (BTreeMap<String, Finding>, usize, usize, usize) {
+type Judge = fn(&mut Asciidoctor, &str) -> Verdict;
+
+fn survey<S: Strategy<Value = String>>(strategy: &S, judge: Judge, seed_from: u64, seeds: u64) -> (BTreeMap<String, Finding>, usize, usize, usize) {
     let mut asciidoctor = Asciidoctor::spawn();
     let mut findings: BTreeMap<String, Finding> = BTreeMap::new();
     let (mut agreed, mut no_oracle, mut unexported) = (0, 0, 0);
-    let strategy = diff_document();
     for seed in seed_from..seed_from + seeds {
-        let mut tree = seeded_tree(&strategy, seed);
+        let mut tree = seeded_tree(strategy, seed);
         let verdict = judge(&mut asciidoctor, &tree.current());
         unexported += usize::from(matches!(verdict, Verdict::AcdcUnexported(_)));
         let Some(signature) = verdict_signature(&verdict) else {
@@ -517,7 +692,7 @@ fn survey(seed_from: u64, seeds: u64) -> (BTreeMap<String, Finding>, usize, usiz
             f.count += 1;
             continue;
         }
-        let (minimal, verdict_text) = shrink(&mut asciidoctor, &mut tree, &signature);
+        let (minimal, verdict_text) = shrink(&mut asciidoctor, judge, &mut tree, &signature);
         findings.insert(signature, Finding { seed, count: 1, minimal, verdict_text });
     }
     (findings, agreed, no_oracle, unexported)
@@ -548,7 +723,67 @@ fn asciidoctor_diff_generated() {
     let seed_from = env_u64("ADOC_DIFF_SEED_FROM", 1);
     let seeds = env_u64("ADOC_DIFF_SEEDS", 200);
     let ledger = ledger();
-    let (findings, agreed, no_oracle, unexported) = survey(seed_from, seeds);
+    let (findings, agreed, no_oracle, unexported) = survey(&diff_document(), judge, seed_from, seeds);
+    let md = report(seed_from, seeds, &findings, (agreed, no_oracle, unexported), &ledger);
+    if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
+        std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    println!("{md}");
+    let new: Vec<&String> = findings.keys().filter(|s| !ledger.contains_key(*s)).collect();
+    assert!(new.is_empty(), "{} differences no ledger entry names:\n{}", new.len(), new.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// Asciidoctor's own table inputs (`tests/fixtures/asciidoctor-tables`, from its
+/// `tables_test.rb`), judged as the generated tables are.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_table_corpus() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asciidoctor-tables");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "adoc"))
+        .collect();
+    files.sort();
+    assert!(files.len() >= 100, "{}: {} inputs, the corpus is incomplete", dir.display(), files.len());
+    let mut asciidoctor = Asciidoctor::spawn();
+    let ledger = ledger();
+    let mut md = String::from("# acdc / asciidoctor table differential — asciidoctor's table inputs\n\n");
+    let (mut agreed, mut no_oracle, mut new) = (0, 0, Vec::new());
+    for path in &files {
+        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let verdict = judge_table(&mut asciidoctor, &src);
+        match verdict_signature(&verdict) {
+            None if matches!(verdict, Verdict::NoOracle) => no_oracle += 1,
+            None => agreed += 1,
+            Some(signature) => {
+                let known = ledger.contains_key(&signature);
+                let _ = write!(md, "## {name}\n\n{} · {signature}\n\n```adoc\n{src}```\n\n{}\n\n", if known { "ledgered" } else { "**NEW**" }, describe(&verdict));
+                if !known {
+                    new.push(format!("{name}: {signature}"));
+                }
+            }
+        }
+    }
+    let _ = write!(md, "\ninputs {} · agree {agreed} · asciidoctor warned {no_oracle} · differ {}\n", files.len(), files.len() - agreed - no_oracle);
+    if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
+        std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    println!("{md}");
+    assert!(new.is_empty(), "{} inputs differ with no ledger entry:\n{}", new.len(), new.join("\n"));
+}
+
+/// Tables over the whole cell grammar: structure, spans, effective styles and
+/// alignments, and every cell's located source text, against asciidoctor.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_tables() {
+    let seed_from = env_u64("ADOC_DIFF_SEED_FROM", 1);
+    let seeds = env_u64("ADOC_DIFF_SEEDS", 500);
+    let ledger = ledger();
+    let (findings, agreed, no_oracle, unexported) = survey(&table_diff_document(), judge_table, seed_from, seeds);
     let md = report(seed_from, seeds, &findings, (agreed, no_oracle, unexported), &ledger);
     if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
         std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));

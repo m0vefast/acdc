@@ -156,6 +156,12 @@ use tracing::instrument;
 pub mod asg;
 pub mod ast;
 mod author_attributes;
+
+/// What Ruby's `String#strip` / `#rstrip` strip, which Asciidoctor reads lines and table cells
+/// with: NUL and ASCII whitespace. A no-break space or another Unicode space is text.
+pub(crate) fn is_ruby_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\0')
+}
 mod blocks;
 mod caption_repair;
 mod constants;

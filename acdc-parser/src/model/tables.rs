@@ -474,6 +474,18 @@ pub struct TableCell<'a> {
     /// Specified with style letter after operator (e.g., `s|` for strong/bold).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) style: Option<ColumnStyle>,
+    /// The cell's content in the source, trimmed. An empty cell has an empty
+    /// location just past its separator (see `ParserState::create_empty_location`).
+    #[serde(skip)]
+    pub(crate) location: Location,
+    /// The cell's opener in the source: its specifier and the delimiter after it
+    /// (`.2+^.>s|`, `|`). The copies of a `N*` specifier share it. A format with no
+    /// specifier opens no cell: an empty location at the cell's start.
+    #[serde(skip)]
+    pub(crate) spec_location: Location,
+    /// The cell's text as read: its content trimmed and its escaped separators unescaped.
+    #[serde(skip)]
+    pub(crate) text: &'a str,
 }
 
 #[allow(
@@ -523,6 +535,9 @@ impl<'a> TableCell<'a> {
             halign,
             valign,
             style,
+            location: Location::default(),
+            spec_location: Location::default(),
+            text: "",
         }
     }
 }

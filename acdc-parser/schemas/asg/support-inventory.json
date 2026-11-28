@@ -5688,7 +5688,8 @@
           "rowspan",
           "halign",
           "valign",
-          "style"
+          "style",
+          "location"
         ],
         "variants": {}
       },
@@ -5719,6 +5720,9 @@
         },
         "style": {
           "policy": "named-basic-table-structure"
+        },
+        "location": {
+          "policy": "source-state"
         }
       },
       "strict_export_group": "tables"

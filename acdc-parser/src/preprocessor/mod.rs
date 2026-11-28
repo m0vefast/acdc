@@ -879,12 +879,13 @@ impl Preprocessor {
         let needs_rebuild = trimmed.as_bytes().contains(&b'\r')
             || trimmed
                 .split('\n')
-                .any(|line| matches!(line.as_bytes().last(), Some(b' ' | b'\t')));
+                .any(|line| line.ends_with(crate::is_ruby_space));
         if !needs_rebuild {
             return Cow::Borrowed(trimmed);
         }
         let mut result = String::with_capacity(input.len());
-        for (i, line) in input.lines().map(str::trim_end).enumerate() {
+        // Asciidoctor reads each line by Ruby's `rstrip`: a trailing no-break space is text.
+        for (i, line) in input.lines().map(|l| l.trim_end_matches(crate::is_ruby_space)).enumerate() {
             if i > 0 {
                 result.push('\n');
             }

@@ -251,6 +251,27 @@ impl<'doc> TableCellRef<'doc> {
     pub fn style(self) -> Option<ColumnStyle> {
         self.cell.style
     }
+
+    /// The cell's text as read: its content trimmed, escaped separators unescaped.
+    #[must_use]
+    pub fn text(self) -> &'doc str {
+        self.cell.text
+    }
+
+    /// The cell's trimmed content in the source. An empty cell's location is empty:
+    /// it starts just past the separator and ends on the character before that.
+    #[must_use]
+    pub fn location(self) -> LocationRef<'doc> {
+        LocationRef::new(&self.cell.location)
+    }
+
+    /// The cell's opener in the source: its specifier and the delimiter after it
+    /// (`.2+^.>s|`, `|`); the copies of a `N*` specifier share it. Empty, at the
+    /// cell's start, in a format with no specifier.
+    #[must_use]
+    pub fn spec_location(self) -> LocationRef<'doc> {
+        LocationRef::new(&self.cell.spec_location)
+    }
 }
 
 impl<'doc> From<&'doc TableCell<'doc>> for TableCellRef<'doc> {

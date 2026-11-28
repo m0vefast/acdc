@@ -31,9 +31,10 @@ fn trimmed_cell(
     part_source: usize,
     start: Option<usize>,
     spec: CellSpecifier,
+    spec_start: Option<usize>,
 ) -> ParsedCell {
-    let leading = kept.len() - kept.trim_start().len();
-    let content = kept.trim();
+    let leading = kept.len() - kept.trim_start_matches(crate::is_ruby_space).len();
+    let content = kept.trim_matches(crate::is_ruby_space);
     // asciidoctor `Table::Cell` literal: `rstrip`, then drop leading line feeds only.
     let lead = if content.is_empty() {
         0
@@ -51,9 +52,11 @@ fn trimmed_cell(
         Some(last) => content_start + last + removed.iter().take_while(|&&at| at <= last).count(),
         None => content_start,
     };
+    let start = start.unwrap_or(content_start);
     ParsedCell {
         content: content.to_string(),
-        start: start.unwrap_or(content_start),
+        start,
+        spec_start: spec_start.unwrap_or(start),
         content_start,
         end,
         removed,
@@ -155,7 +158,12 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<Cel
             .map_or(0, |p| usize::try_from(p.byte()).unwrap_or(0));
 
         let mut cells = Vec::new();
+        // A record after blank lines the reader skipped reports the first of them as its
+        // position: its fields start past those line breaks.
         let mut scan_pos = record_start;
+        while matches!(text_bytes.get(scan_pos), Some(b'\n' | b'\r')) {
+            scan_pos += 1;
+        }
 
         for field in &record {
             // Find actual field position by scanning the original text
@@ -591,6 +599,9 @@ impl CellSpecifier {
 pub(crate) struct ParsedCell {
     pub(crate) content: String,
     pub(crate) start: usize,
+    /// Where the cell's opener starts: its specifier, else the delimiter before
+    /// `start`. Equal to `start` in a format with no specifier.
+    pub(crate) spec_start: usize,
     pub(crate) content_start: usize,
     pub(crate) end: usize,
     /// Content offsets each preceded by one removed source byte (an escape).
@@ -631,14 +642,18 @@ impl TableLimitViolation {
 /// A header is indicated only if the first non-empty line after the blank
 /// contains a separator. If it's a continuation line (no separator), it's content
 /// that attaches to the previous cell, not a header indicator.
+/// Only a PSV line that continues the last cell cancels the implicit header; a line
+/// format keeps it whatever follows the blank line (asciidoctor `parse_table`).
 fn detect_header_after_first_row(lines: &[&str], start_idx: usize, format: TableFormat, separator: &str) -> bool {
     for &line in lines.iter().skip(start_idx) {
-        let trimmed = line.trim_end();
+        let trimmed = line.trim_end_matches(crate::is_ruby_space);
         if !trimmed.is_empty() {
-            return if format == TableFormat::Psv { opens_cell(trimmed, separator) } else { trimmed.contains(separator) };
+            return format != TableFormat::Psv || opens_cell(trimmed, separator);
         }
     }
-    false
+    // Only blank lines to the table's end: nothing cancels the implicit header
+    // (asciidoctor `parse_table`: `has_header_option = true if implicit_header`).
+    true
 }
 
 /// `Parser.parse_cellspec line, :start`: the line opens a cell when the text
@@ -663,7 +678,7 @@ fn opens_cell(line: &str, separator: &str) -> bool {
 /// `allow_at_start` lets a specifier flush against the very start of the table
 /// body (the leading part, before the first delimiter) be recognized, so
 /// `2+|cell` and `a|cell` at the start of the body work.
-fn extract_trailing_spec(content: &str, allow_at_start: bool) -> (&str, Option<CellSpecifier>) {
+fn extract_trailing_spec(content: &str, allow_at_start: bool) -> (&str, Option<(CellSpecifier, usize)>) {
     // The specifier sits immediately before the delimiter: trailing whitespace
     // means the `|` is a plain cell break, not a spec terminator.
     if content.is_empty() || content.ends_with([' ', '\t']) {
@@ -681,7 +696,7 @@ fn extract_trailing_spec(content: &str, allow_at_start: bool) -> (&str, Option<C
     // table body (`allow_at_start`). A spec flush against the opening delimiter
     // (`|2+|`) is literal content.
     if token_start > 0 || allow_at_start {
-        (&content[..token_start], Some(spec))
+        (&content[..token_start], Some((spec, token_start)))
     } else {
         (content, None)
     }
@@ -702,7 +717,13 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
     let last_idx = parts.len().saturating_sub(1);
 
     let mut cells = Vec::new();
-    let mut carried_spec: Option<CellSpecifier> = None;
+    // The specifier the next cell opens with, and where it starts in the document.
+    let mut carried_spec: Option<(CellSpecifier, usize)> = None;
+    // A specifier's start in the document: its offset in `part`'s content, moved past
+    // each escape byte the splitter removed before it.
+    let source_of = |part: &CellPart, at: usize| {
+        base_offset + part.start + at + part.removed.iter().filter(|&&r| r <= at).count()
+    };
 
     for (i, part) in parts.iter().enumerate() {
         // A trailing specifier only exists if another delimiter follows this part.
@@ -711,6 +732,7 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
         } else {
             (part.content.as_str(), None)
         };
+        let trailing_spec = trailing_spec.map(|(spec, at)| (spec, source_of(part, at)));
 
         // The leading part (before the first delimiter) is not a cell — only
         // its trailing line-leading specifier matters.
@@ -720,12 +742,17 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
         }
 
         let cell_start = base_offset + part.start;
+        let (spec, spec_start) = match carried_spec.take() {
+            Some((spec, at)) => (spec, at),
+            None => (CellSpecifier::default(), cell_start - sep_char.len_utf8()),
+        };
         cells.push(trimmed_cell(
             kept,
             &part.removed,
             cell_start,
             Some(cell_start),
-            carried_spec.take().unwrap_or_default(),
+            spec,
+            Some(spec_start),
         ));
         carried_spec = trailing_spec;
     }
@@ -930,11 +957,19 @@ impl Table<'_> {
     ) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
         // CSV (and TSV) quoted values may span lines. The CSV reader takes a
         // one-byte delimiter; a longer separator is read line-per-row.
-        if let (TableFormat::Csv, &[delimiter]) = (format, separator.as_bytes()) {
-            let rows =
-                Self::parse_csv_rows_with_positions(text, has_header, base_offset, delimiter);
+        // A line format's rows close when the column count (`cols`, else the first
+        // record) is reached, not at a line end: short records flow on, long ones wrap
+        // (asciidoctor `ParserContext#close_cell`), as PSV cells do.
+        let by_column_count = |records: Vec<Vec<ParsedCell>>, dropped: &mut Option<(usize, usize)>| {
+            let ncols = ncols.filter(|&n| n > 0).unwrap_or_else(|| records.first().map_or(1, Vec::len));
+            let rows = group_cells_into_rows(records.into_iter().flatten().collect(), ncols, dropped)?;
             validate_row_widths(&rows)?;
-            return Ok(rows);
+            Ok(rows)
+        };
+        if let (TableFormat::Csv, &[delimiter]) = (format, separator.as_bytes()) {
+            let records =
+                Self::parse_csv_rows_with_positions(text, has_header, base_offset, delimiter);
+            return by_column_count(records, dropped);
         }
 
         let lines: Vec<&str> = text.lines().collect();
@@ -943,12 +978,19 @@ impl Table<'_> {
         // blank line (with a real row after it). A leading blank line means
         // there is no header. We only ever *set* the header here — an explicit
         // `options="header"` from the caller is left untouched.
-        if lines.first().is_some_and(|l| l.trim().is_empty()) {
+        // A blank line holds nothing Ruby's `strip` keeps.
+        let blank = |l: &str| l.trim_matches(crate::is_ruby_space).is_empty();
+        if lines.first().is_some_and(|l| blank(l)) {
             *has_header = false;
-        } else if lines.get(1).is_some_and(|l| l.trim().is_empty())
+        } else if lines.get(1).is_some_and(|l| blank(l))
             && detect_header_after_first_row(&lines, 1, format, separator)
         {
             tracing::debug!("Detected table header via blank line after first row");
+            *has_header = true;
+        } else if lines.len() == 1 && text.ends_with('\n') {
+            // The body ends at the line break before the closing delimiter: a one-row body
+            // ending in another line break had a blank line after its row (asciidoctor: the
+            // implicit header stands).
             *has_header = true;
         }
 
@@ -956,9 +998,7 @@ impl Table<'_> {
         // insignificant and cells flow into rows by column count. DSV is
         // line-per-row.
         if format != TableFormat::Psv {
-            let rows = Self::parse_delimited_rows(&lines, separator, base_offset);
-            validate_row_widths(&rows)?;
-            return Ok(rows);
+            return by_column_count(Self::parse_delimited_rows(&lines, separator, base_offset), dropped);
         }
 
         let cells = scan_cells(text, separator, base_offset);
@@ -993,7 +1033,7 @@ impl Table<'_> {
         let mut rows = Vec::new();
         let mut offset = base_offset;
         for line in lines {
-            if !line.trim().is_empty() {
+            if !line.trim_matches(crate::is_ruby_space).is_empty() {
                 let cells: Vec<ParsedCell> = split_row_line(line, separator)
                     .into_iter()
                     .map(|part| {
@@ -1003,6 +1043,7 @@ impl Table<'_> {
                             offset + part.start,
                             None,
                             CellSpecifier::default(),
+                            None,
                         )
                     })
                     .collect();
@@ -1026,20 +1067,6 @@ impl Table<'_> {
         base_offset: usize,
         delimiter: u8,
     ) -> Vec<Vec<ParsedCell>> {
-        // Check for header indicator: first row followed by blank line
-        // For CSV, we need to detect this before parsing since the csv crate
-        // consumes the text as a stream.
-        let lines: Vec<&str> = text.lines().collect();
-        if lines.len() >= 2 {
-            // Find where first CSV record ends - look for first complete record
-            // A simple heuristic: if line 1 (0-indexed) is empty, we have a header
-            if let Some(&line) = lines.get(1)
-                && line.trim().is_empty()
-            {
-                *has_header = true;
-            }
-        }
-
         let csv_rows = parse_csv_table(text, base_offset, delimiter);
         let mut rows = Vec::new();
 
@@ -1052,11 +1079,25 @@ impl Table<'_> {
                     part.start,
                     None,
                     CellSpecifier::default(),
+                    None,
                 ));
             }
             if !cells.is_empty() {
                 rows.push(cells);
             }
+        }
+
+        // Implicit header: the first record ends on the first line and a blank line
+        // follows it. A quoted first field running past the line makes none, even when
+        // its own text holds the blank line (tables_test.rb 'no implicit header row if
+        // cell in first line is quoted and spans multiple lines').
+        let first_line_end = base_offset + text.find('\n').unwrap_or(text.len());
+        let first_record_on_first_line = rows
+            .first()
+            .and_then(|row| row.last())
+            .is_some_and(|cell| cell.end < first_line_end || (cell.content.is_empty() && cell.start <= first_line_end));
+        if first_record_on_first_line && text.lines().nth(1).is_some_and(|line| line.trim_matches(crate::is_ruby_space).is_empty()) {
+            *has_header = true;
         }
 
         rows

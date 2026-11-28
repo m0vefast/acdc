@@ -26,7 +26,7 @@ fn source(bytes: impl Into<Vec<u8>>, size: usize) -> IncludeSource {
 fn compare_buffered(input: &str, selection: &ContentSelection, chunk: usize) -> Result<(), Error> {
     let normalized = Preprocessor::normalize(input);
     let lines = if matches!(selection, ContentSelection::Lines(_)) {
-        input.lines().map(str::trim_end).collect::<Vec<_>>()
+        input.lines().map(|l| l.trim_end_matches(crate::is_ruby_space)).collect::<Vec<_>>()
     } else {
         normalized.lines().collect::<Vec<_>>()
     };
@@ -435,13 +435,14 @@ fn line_normalization_and_locations_do_not_depend_on_the_unused_tail() -> TestRe
             "part.adoc",
             &ContentSelection::Lines(vec![LinesRange::Single(2)]),
         )?;
-        assert_eq!(selected.text, "Chosen.");
+        // Asciidoctor reads a line by Ruby's `rstrip`: the em space ending it is text.
+        assert_eq!(selected.text, "Chosen.\u{2003}");
         assert_eq!(
             selected
                 .origins
                 .first()
                 .map(|origin| (origin.line, origin.offset)),
-            Some((2, 6))
+            Some((2, "Skip.\u{2003}\n".len()))
         );
     }
     let selected = read(
