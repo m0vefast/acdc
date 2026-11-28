@@ -1751,6 +1751,12 @@ peg::parser! {
             (delim == open_delim).then_some(delim).ok_or("matching table delimiter")
         }
 
+        // A table's body and where it ends, through the line break before its closing
+        // delimiter; none when that delimiter stands right under the opening one.
+        rule closed_table_body(open_delim: &str) -> (&'input str, usize)
+        = &matching_table_delimiter(open_delim) at:position!() { ("", at) }
+        / content:until_table_delimiter(open_delim) end:position!() eol() { (content, end) }
+
         rule until_table_delimiter(open_delim: &str) -> &'input str
         = content:$((!(eol() matching_table_delimiter(open_delim)) [_])*) { content }
 
@@ -1775,9 +1781,10 @@ peg::parser! {
 
         rule pipe_table_block(start: usize, offset: usize, block_metadata: &BlockParsingMetadata<'input>) -> Result<Block<'input>, Error>
             = table_start:position!() open_delim:pipe_table_delimiter() eol()
-              content_start:position!() content:until_table_delimiter(open_delim) content_end:position!()
-              eol() close_start:position!() close_delim:matching_table_delimiter(open_delim)
+              content_start:position!() body:closed_table_body(open_delim)
+              close_start:position!() close_delim:matching_table_delimiter(open_delim)
         {
+            let (content, content_end) = body;
             parse_table_block_impl(
                 &TableParseParams {
                     start, offset, table_start, content_start, content_end, end: span_end,
@@ -1791,9 +1798,10 @@ peg::parser! {
 
         rule excl_table_block(start: usize, offset: usize, block_metadata: &BlockParsingMetadata<'input>) -> Result<Block<'input>, Error>
             = table_start:position!() open_delim:excl_table_delimiter() eol()
-              content_start:position!() content:until_table_delimiter(open_delim) content_end:position!()
-              eol() close_start:position!() close_delim:matching_table_delimiter(open_delim)
+              content_start:position!() body:closed_table_body(open_delim)
+              close_start:position!() close_delim:matching_table_delimiter(open_delim)
         {
+            let (content, content_end) = body;
             parse_table_block_impl(
                 &TableParseParams {
                     start, offset, table_start, content_start, content_end, end: span_end,
@@ -1807,9 +1815,10 @@ peg::parser! {
 
         rule comma_table_block(start: usize, offset: usize, block_metadata: &BlockParsingMetadata<'input>) -> Result<Block<'input>, Error>
             = table_start:position!() open_delim:comma_table_delimiter() eol()
-              content_start:position!() content:until_table_delimiter(open_delim) content_end:position!()
-              eol() close_start:position!() close_delim:matching_table_delimiter(open_delim)
+              content_start:position!() body:closed_table_body(open_delim)
+              close_start:position!() close_delim:matching_table_delimiter(open_delim)
         {
+            let (content, content_end) = body;
             parse_table_block_impl(
                 &TableParseParams {
                     start, offset, table_start, content_start, content_end, end: span_end,
@@ -1823,9 +1832,10 @@ peg::parser! {
 
         rule colon_table_block(start: usize, offset: usize, block_metadata: &BlockParsingMetadata<'input>) -> Result<Block<'input>, Error>
             = table_start:position!() open_delim:colon_table_delimiter() eol()
-              content_start:position!() content:until_table_delimiter(open_delim) content_end:position!()
-              eol() close_start:position!() close_delim:matching_table_delimiter(open_delim)
+              content_start:position!() body:closed_table_body(open_delim)
+              close_start:position!() close_delim:matching_table_delimiter(open_delim)
         {
+            let (content, content_end) = body;
             parse_table_block_impl(
                 &TableParseParams {
                     start, offset, table_start, content_start, content_end, end: span_end,

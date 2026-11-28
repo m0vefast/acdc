@@ -2784,6 +2784,39 @@ fn test_unterminated_example_through_parse_entry() {
     );
 }
 
+/// A table whose closing delimiter stands right under its opening one is an empty table,
+/// closed there (Asciidoctor 2.0.26: `|===\n|===` renders `<table>` with no rows).
+#[test]
+fn test_table_closed_on_the_line_after_it_opens() -> Result<(), Error> {
+    let rows: [&str; 7] = [
+        "|===\n|===\n",
+        "|===\n|===",
+        ",===\n,===\n",
+        ":===\n:===\n",
+        "!===\n!===\n",
+        "[cols=\"1,1\"]\n|===\n|===\n",
+        "|===\n|===\n\nafter\n",
+    ];
+    for input in rows {
+        let mut state = ParserState::new_for_test(input);
+        let doc = document_parser::document(input, &mut state)??;
+        let tables: Vec<_> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::DelimitedBlock(DelimitedBlock {
+                    inner: DelimitedBlockType::DelimitedTable(table),
+                    ..
+                }) => Some(table),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 1, "{input:?}");
+        assert!(tables[0].header.is_none() && tables[0].footer.is_none() && tables[0].rows.is_empty(), "{input:?}: {:?}", tables[0].rows);
+    }
+    Ok(())
+}
+
 /// A table whose body is its first row alone: a header when a blank line follows that row,
 /// even right before the closing delimiter, in every format (Asciidoctor 2.0.26 `parse_table`,
 /// parser.rb 2304-2345: the implicit header is the first line followed by an empty line).
