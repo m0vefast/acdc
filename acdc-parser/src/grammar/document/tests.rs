@@ -2784,6 +2784,41 @@ fn test_unterminated_example_through_parse_entry() {
     );
 }
 
+/// A literal cell keeps what stands before its text that Ruby's `strip` would take (asciidoctor
+/// `Table::Cell#initialize`, the null byte among it); a no-break or ideographic space is text.
+/// Asciidoctor 2.0.26 measured (`Cell@text`).
+#[test]
+fn test_table_literal_cell_keeps_its_leading_blanks() -> Result<(), Error> {
+    let rows: [(&str, &str); 8] = [
+        (" zq", " zq"),
+        ("\tzq", "\tzq"),
+        ("\x0bzq", "\x0bzq"),
+        ("\x0czq", "\x0czq"),
+        ("\0zq", "\0zq"),
+        ("\u{a0}zq", "\u{a0}zq"),
+        ("  \0 zq", "  \0 zq"),
+        ("\u{3000}zq", "\u{3000}zq"),
+    ];
+    for (typed, text) in rows {
+        let input = format!("|===\nl|{typed} |b\n|===\n");
+        let mut state = ParserState::new_for_test(&input);
+        let doc = document_parser::document(&input, &mut state)??;
+        let table = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::DelimitedBlock(DelimitedBlock {
+                    inner: DelimitedBlockType::DelimitedTable(table),
+                    ..
+                }) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        assert_eq!(table.rows[0].columns[0].text, text, "{typed:?}");
+    }
+    Ok(())
+}
+
 /// A table whose closing delimiter stands right under its opening one is an empty table,
 /// closed there (Asciidoctor 2.0.26: `|===\n|===` renders `<table>` with no rows).
 #[test]

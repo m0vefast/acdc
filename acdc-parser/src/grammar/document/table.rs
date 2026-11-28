@@ -386,7 +386,7 @@ pub(super) fn parse_table_block_impl<'input>(
                     .get(lead_from..cell.content_start)
                     .filter(|lead| {
                         !lead.is_empty()
-                            && lead.chars().all(char::is_whitespace)
+                            && lead.chars().all(crate::is_ruby_space)
                             && match spec.style {
                                 Some(ColumnStyle::Literal) => true,
                                 Some(ColumnStyle::AsciiDoc) => starts_on_next_line,
