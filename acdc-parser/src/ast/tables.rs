@@ -62,6 +62,20 @@ impl<'doc> TableRef<'doc> {
         LocationRef::from(&self.block.location)
     }
 
+    /// How the body was read (Asciidoctor `Table::ParserContext`): `psv`, `csv`, `dsv` or
+    /// `tsv` — the `format` attribute, else the delimiter line.
+    #[must_use]
+    pub fn body_format(self) -> &'static str {
+        self.table.body_format()
+    }
+
+    /// What separates the body's cells: the `separator` attribute (`\t` a tab), else the
+    /// format's own.
+    #[must_use]
+    pub fn separator(self) -> &'doc str {
+        self.table.separator()
+    }
+
     /// The source span of a named block attribute's value, quotes excluded.
     #[must_use]
     pub fn attribute_value_location(self, name: &str) -> Option<LocationRef<'doc>> {

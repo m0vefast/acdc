@@ -195,12 +195,12 @@ pub(super) fn parse_table_block_impl<'input>(
     // the delimiter line) decides how the body is read; `separator` only replaces
     // the format's delimiter.
     let psv_separator = if default_separator == "!" { "!" } else { "|" };
-    let (format, format_separator) = match block_metadata.metadata.attributes.get("format") {
+    let (format, format_name, format_separator) = match block_metadata.metadata.attributes.get("format") {
         Some(AttributeValue::String(format)) => match &**format {
-            "psv" => (TableFormat::Psv, psv_separator),
-            "csv" => (TableFormat::Csv, ","),
-            "tsv" => (TableFormat::Csv, "\t"),
-            "dsv" => (TableFormat::Dsv, ":"),
+            "psv" => (TableFormat::Psv, "psv", psv_separator),
+            "csv" => (TableFormat::Csv, "csv", ","),
+            "tsv" => (TableFormat::Csv, "tsv", "\t"),
+            "dsv" => (TableFormat::Dsv, "dsv", ":"),
             unknown_format => {
                 state.add_warning(Warning::new(
                     WarningKind::TableUnknownFormat {
@@ -208,13 +208,13 @@ pub(super) fn parse_table_block_impl<'input>(
                     },
                     Some(state.create_error_source_location(table_location.clone())),
                 ));
-                (TableFormat::Psv, psv_separator)
+                (TableFormat::Psv, "psv", psv_separator)
             }
         },
         _ => match default_separator {
-            "," => (TableFormat::Csv, ","),
-            ":" => (TableFormat::Dsv, ":"),
-            _ => (TableFormat::Psv, psv_separator),
+            "," => (TableFormat::Csv, "csv", ","),
+            ":" => (TableFormat::Dsv, "dsv", ":"),
+            _ => (TableFormat::Psv, "psv", psv_separator),
         },
     };
     let separator = match block_metadata.metadata.attributes.get("separator") {
@@ -535,6 +535,7 @@ pub(super) fn parse_table_block_impl<'input>(
         .with_footer(footer)
         .with_columns(column_formats)
         .with_format(format)
+        .with_body(format_name, &separator)
         .with_presentation(&metadata, presentation_defaults);
 
     Ok(Block::DelimitedBlock(DelimitedBlock {

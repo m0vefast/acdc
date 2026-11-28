@@ -337,6 +337,12 @@ pub struct Table<'a> {
     /// How the body was read; only PSV cells register an opening anchor.
     #[serde(skip)]
     pub(crate) format: crate::blocks::table::TableFormat,
+    /// The body's format as Asciidoctor names it: `psv`, `csv`, `dsv` or `tsv`.
+    #[serde(skip)]
+    body_format: &'static str,
+    /// What separates the body's cells, as the table was read.
+    #[serde(skip)]
+    separator: String,
     pub(crate) location: Location,
 }
 
@@ -357,6 +363,8 @@ impl<'a> Table<'a> {
             columns: Vec::new(),
             presentation: None,
             format: crate::blocks::table::TableFormat::Psv,
+            body_format: "psv",
+            separator: "|".to_string(),
             location,
         }
     }
@@ -365,6 +373,27 @@ impl<'a> Table<'a> {
     pub(crate) fn with_format(mut self, format: crate::blocks::table::TableFormat) -> Self {
         self.format = format;
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_body(mut self, body_format: &'static str, separator: &str) -> Self {
+        self.body_format = body_format;
+        self.separator = separator.to_string();
+        self
+    }
+
+    /// The body's format (Asciidoctor `Table::ParserContext`): the `format` attribute, else
+    /// the delimiter line; `psv`, `csv`, `dsv` or `tsv`.
+    #[must_use]
+    pub fn body_format(&self) -> &'static str {
+        self.body_format
+    }
+
+    /// What separates the body's cells: the `separator` attribute (`\t` a tab), else the
+    /// format's own.
+    #[must_use]
+    pub fn separator(&self) -> &str {
+        &self.separator
     }
 
     /// Set the header row.

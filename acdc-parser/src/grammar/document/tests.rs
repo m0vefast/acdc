@@ -2783,3 +2783,43 @@ fn test_unterminated_example_through_parse_entry() {
         res.warnings(),
     );
 }
+
+/// How a table's body is read (Asciidoctor `Table::ParserContext#initialize`): the `format`
+/// attribute, else the delimiter line; `separator` replaces only the format's own, `\t`
+/// naming a tab. The editors read these two answers, and work out neither.
+#[test]
+fn test_table_body_format_and_separator() -> Result<(), Error> {
+    let rows: [(&str, &str, &str); 14] = [
+        ("|===\n|a |b\n|===\n", "psv", "|"),
+        (",===\na,b\n,===\n", "csv", ","),
+        (":===\na:b\n:===\n", "dsv", ":"),
+        ("[format=csv]\n|===\na,b\n|===\n", "csv", ","),
+        ("[format=tsv]\n|===\na\tb\n|===\n", "tsv", "\t"),
+        ("[format=tsv]\n,===\na\tb\n,===\n", "tsv", "\t"),
+        ("[format=dsv]\n|===\na:b\n|===\n", "dsv", ":"),
+        ("[format=psv]\n,===\n|a |b\n,===\n", "psv", "|"),
+        ("[format=bogus]\n|===\n|a |b\n|===\n", "psv", "|"),
+        ("[separator=;]\n|===\n;a ;b\n|===\n", "psv", ";"),
+        ("[format=csv,separator=;]\n|===\na;b\n|===\n", "csv", ";"),
+        ("[separator=\\t]\n|===\n\ta \tb\n|===\n", "psv", "\t"),
+        ("[format=csv,separator=\\t]\n|===\na\tb\n|===\n", "csv", "\t"),
+        ("[separator=::]\n|===\n::a ::b\n|===\n", "psv", "::"),
+    ];
+    for (input, body_format, separator) in rows {
+        let mut state = ParserState::new_for_test(input);
+        let doc = document_parser::document(input, &mut state)??;
+        let table = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::DelimitedBlock(DelimitedBlock {
+                    inner: DelimitedBlockType::DelimitedTable(table),
+                    ..
+                }) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        assert_eq!((table.body_format(), table.separator()), (body_format, separator), "{input:?}");
+    }
+    Ok(())
+}

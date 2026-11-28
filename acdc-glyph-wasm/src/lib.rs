@@ -274,15 +274,19 @@ fn annotate_unset_attributes(value: &mut serde_json::Value, document: DocumentRe
 /// text, and the style its own specifier writes.
 type CellExtra = (serde_json::Value, serde_json::Value, String, serde_json::Value);
 
+/// What the serialized tree leaves out of one table: its cells' extras, its body format and
+/// its separator.
+type TableExtra = (Vec<CellExtra>, &'static str, String);
+
 /// Each table's cells (header, body rows, footer, in order) by where the table stands.
-fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, Vec<CellExtra>> {
+fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, TableExtra> {
     StructuralRef::Document(document)
         .descendants()
         .filter_map(|node| match node {
             StructuralRef::Block(block) => match block.kind() {
                 BlockKind::Table(table) => Some((
                     span_key(block.location()),
-                    table
+                    (table
                         .header()
                         .into_iter()
                         .chain(table.rows())
@@ -294,7 +298,7 @@ fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, Vec<CellE
                             cell.text().to_string(),
                             cell.own_style().map_or(serde_json::Value::Null, |s| serde_json::to_value(s).unwrap_or(serde_json::Value::Null)),
                         ))
-                        .collect(),
+                        .collect(), table.body_format(), table.separator().to_string()),
                 )),
                 _ => None,
             },
@@ -305,9 +309,9 @@ fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, Vec<CellE
 
 /// Writes each table cell's `location` (its trimmed content; an empty cell's range is empty, its
 /// end the character before its start), `specLocation` (its specifier and delimiter) and `text`
-/// (its content as read: trimmed, escaped separators unescaped), which the parser's serialized
-/// tree leaves out.
-fn annotate_table_cells(value: &mut serde_json::Value, cells: &HashMap<SpanKey, Vec<CellExtra>>) {
+/// (its content as read: trimmed, escaped separators unescaped), and each table's `format` and
+/// `separator` (how its body was read), which the parser's serialized tree leaves out.
+fn annotate_table_cells(value: &mut serde_json::Value, cells: &HashMap<SpanKey, TableExtra>) {
     match value {
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_table_cells(v, cells)),
         serde_json::Value::Object(map) => {
@@ -315,7 +319,11 @@ fn annotate_table_cells(value: &mut serde_json::Value, cells: &HashMap<SpanKey, 
                 .then(|| json_span_key(map.get("location")))
                 .flatten()
                 .and_then(|key| cells.get(&key));
-            if let (Some(found), Some(content)) = (found, map.get_mut("content")) {
+            if let (Some((found, body_format, separator)), Some(content)) = (found, map.get_mut("content")) {
+                if let Some(content) = content.as_object_mut() {
+                    content.insert("format".to_string(), serde_json::Value::String((*body_format).to_string()));
+                    content.insert("separator".to_string(), serde_json::Value::String(separator.clone()));
+                }
                 let mut locations = found.iter();
                 let mut put = |row: &mut serde_json::Value| {
                     for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
