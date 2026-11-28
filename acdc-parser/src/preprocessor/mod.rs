@@ -810,6 +810,64 @@ fn decode_bytes(bytes: &[u8], encoding: Option<&str>, source: &str) -> Result<St
 /// All public entry points take the handle explicitly; the struct is
 /// a carrier so nested `&self` helpers can report warnings and retain include
 /// context across recursive preprocessing.
+/// Where a parsed position stands in the input it was parsed from. The preprocessor
+/// drops each line's `\r` and trailing whitespace before parsing, and every location
+/// counts lines and columns in that text: a column past a line as parsed is the line's
+/// break, never the dropped bytes before it.
+#[derive(Debug)]
+pub struct SourcePositions<'a> {
+    input: &'a str,
+    starts: Vec<usize>,
+    utf16_starts: Vec<usize>,
+    read: Option<Vec<usize>>,
+}
+
+impl<'a> SourcePositions<'a> {
+    #[must_use]
+    pub fn new(input: &'a str) -> Self {
+        let starts: Vec<usize> = std::iter::once(0).chain(input.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let mut utf16_starts = Vec::with_capacity(starts.len());
+        let mut units = 0;
+        for (index, &start) in starts.iter().enumerate() {
+            utf16_starts.push(units);
+            let next = starts.get(index + 1).copied().unwrap_or(input.len());
+            units += input[start..next].encode_utf16().count();
+        }
+        let read = match Preprocessor::normalize(input) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(text) => Some(text.split('\n').map(|line| line.chars().count()).collect()),
+        };
+        Self { input, starts, utf16_starts, read }
+    }
+
+    /// The byte offset of the character at `line` and `column` (1-based; columns count
+    /// characters; column 0, an empty element's end, is the line's start). A column past the
+    /// line as parsed is its break: the `\n`, or the end of the input after the last line.
+    /// `None` for a line the input does not have.
+    #[must_use]
+    pub fn byte(&self, line: usize, column: usize) -> Option<usize> {
+        let index = line.checked_sub(1)?;
+        let column = column.saturating_sub(1);
+        let start = *self.starts.get(index)?;
+        let next = self.starts.get(index + 1).copied().unwrap_or(self.input.len());
+        let line_text = &self.input[start..next];
+        let content = line_text.strip_suffix('\n').unwrap_or(line_text);
+        let read = self.read.as_ref().and_then(|read| read.get(index).copied()).unwrap_or_else(|| content.chars().count());
+        if column >= read {
+            return Some(start + content.len());
+        }
+        content.char_indices().nth(column).map(|(at, _)| start + at)
+    }
+
+    /// [`Self::byte`] counted in UTF-16 code units.
+    #[must_use]
+    pub fn utf16(&self, line: usize, column: usize) -> Option<usize> {
+        let byte = self.byte(line, column)?;
+        let index = line - 1;
+        Some(self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Preprocessor {
     warnings: Rc<RefCell<WarningCollection>>,
@@ -1921,6 +1979,39 @@ mod tests {
             assert_eq!(result.result.text, expected, "{input:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn source_positions_name_the_input_bytes_the_parser_read() {
+        // (input, line, column, byte, utf16): the column one past line 1 as parsed is its break.
+        for (input, line, column, byte, utf16) in [
+            ("ab\ncd", 1, 2, Some(1), Some(1)),
+            ("ab\ncd", 2, 0, Some(3), Some(3)),
+            ("ab\ncd", 3, 1, None, None),
+            ("ab\ncd", 1, 3, Some(2), Some(2)),
+            ("ab\ncd", 2, 2, Some(4), Some(4)),
+            ("ab\ncd", 2, 3, Some(5), Some(5)),
+            ("ab\ncd", 2, 9, Some(5), Some(5)),
+            ("ab \ncd \u{1F600}", 2, 5, Some(11), Some(9)),
+            ("ab\ncd\n", 3, 1, Some(6), Some(6)),
+            ("ab \ncd", 1, 3, Some(3), Some(3)),
+            ("ab\t\ncd", 1, 3, Some(3), Some(3)),
+            ("ab\r\ncd", 1, 3, Some(3), Some(3)),
+            ("ab\r\ncd", 2, 1, Some(4), Some(4)),
+            ("ab   \r\ncd \n", 1, 3, Some(6), Some(6)),
+            ("ab\u{a0}\ncd", 1, 3, Some(2), Some(2)),
+            ("ab\u{a0}\ncd ", 1, 3, Some(2), Some(2)),
+            ("ab\u{a0}\ncd ", 1, 4, Some(4), Some(3)),
+            ("\u{1F600} \ncd", 1, 2, Some(5), Some(3)),
+            ("\u{1F600} \ncd", 2, 1, Some(6), Some(4)),
+            ("é\r\n\r\nb", 2, 1, Some(5), Some(4)),
+            ("é\r\n\r\nb", 3, 1, Some(6), Some(5)),
+            ("a\rb\n", 1, 2, Some(1), Some(1)),
+            ("a\rb\n", 1, 4, Some(3), Some(3)),
+        ] {
+            let at = super::SourcePositions::new(input);
+            assert_eq!((at.byte(line, column), at.utf16(line, column)), (byte, utf16), "{input:?} {line}:{column}");
+        }
     }
 
     #[test]

@@ -556,6 +556,32 @@ fn err_envelope(error: impl std::fmt::Display) -> Result<JsValue, JsValue> {
     to_js(&serde_json::json!({ "ok": false, "error": error.to_string() }))
 }
 
+/// Every position `{ line, col }` in this source gets `offset`: the UTF-16 offset of
+/// that character in the caller's text, from acdc's own reading of it. A position in an
+/// included file (`file` set) has none.
+fn annotate_offsets(value: &mut serde_json::Value, positions: &acdc_parser::SourcePositions<'_>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let at = match (object.get("line"), object.get("col"), object.get("file")) {
+                (Some(line), Some(col), None) => line.as_u64().zip(col.as_u64()),
+                _ => None,
+            };
+            if let Some(offset) = at.and_then(|(line, col)| positions.utf16(usize::try_from(line).ok()?, usize::try_from(col).ok()?)) {
+                object.insert("offset".into(), serde_json::json!(offset));
+            }
+            for child in object.values_mut() {
+                annotate_offsets(child, positions);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                annotate_offsets(item, positions);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn document_envelope(
     source: &str,
     file: Option<&str>,
@@ -586,6 +612,7 @@ fn document_envelope(
             );
             annotate_unset_attributes(&mut json, result.document());
             annotate_table_cells(&mut json, &table_cell_locations(result.document()));
+            annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
             to_js(&serde_json::json!({ "ok": true, "value": json, "warnings": warnings }))
         }
         Err(e) => err_envelope(e),
