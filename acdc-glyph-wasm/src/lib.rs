@@ -762,6 +762,13 @@ pub fn resolve_substitutions(entries: Vec<String>, baseline: &str) -> Result<Vec
 }
 
 /// Return the underlying `acdc-parser` version.
+/// Where each line of `source` ends, in UTF-16 code units: its content's end, then the next
+/// line's start, two values per line (`SourcePositions::utf16_line_ends`).
+#[wasm_bindgen]
+pub fn line_ends(source: &str) -> Vec<u32> {
+    acdc_parser::SourcePositions::new(source).utf16_line_ends()
+}
+
 #[wasm_bindgen]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()

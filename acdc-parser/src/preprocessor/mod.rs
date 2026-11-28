@@ -866,6 +866,25 @@ impl<'a> SourcePositions<'a> {
         let index = line - 1;
         Some(self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count())
     }
+
+    /// Where each line ends, in UTF-16 code units: its content's end, then the next line's
+    /// start, two values per line. A line's break is its `\n` with the `\r` right before it
+    /// (the reader chomps both); blanks before the break are the line's own bytes.
+    #[must_use]
+    pub fn utf16_line_ends(&self) -> Vec<u32> {
+        let total = self.input.encode_utf16().count();
+        let mut out = Vec::with_capacity(self.starts.len() * 2);
+        for (index, &start) in self.starts.iter().enumerate() {
+            let next = self.starts.get(index + 1).copied().unwrap_or(self.input.len());
+            let line = &self.input[start..next];
+            let content = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+            let at = self.utf16_starts[index];
+            let next16 = self.utf16_starts.get(index + 1).copied().unwrap_or(total);
+            out.push(u32::try_from(at + content.encode_utf16().count()).unwrap_or(u32::MAX));
+            out.push(u32::try_from(next16).unwrap_or(u32::MAX));
+        }
+        out
+    }
 }
 
 #[derive(Debug)]
@@ -1979,6 +1998,28 @@ mod tests {
             assert_eq!(result.result.text, expected, "{input:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn source_positions_name_where_each_line_ends() {
+        // (input, [content end, next line start] per line, in UTF-16 units): a line's break is
+        // its `\n` with the `\r` right before it; blanks before the break are the line's.
+        for (input, ends) in [
+            ("", vec![(0, 0)]),
+            ("ab", vec![(2, 2)]),
+            ("ab\ncd", vec![(2, 3), (5, 5)]),
+            ("ab\r\ncd", vec![(2, 4), (6, 6)]),
+            ("ab\r\ncd\r\n", vec![(2, 4), (6, 8), (8, 8)]),
+            ("ab  \r\n\r\ncd\n", vec![(4, 6), (6, 8), (10, 11), (11, 11)]),
+            ("a\rb\n", vec![(3, 4), (4, 4)]),
+            ("ab\r", vec![(3, 3)]),
+            ("\u{1F600}\r\né\n", vec![(2, 4), (5, 6), (6, 6)]),
+            ("|a\n|===", vec![(2, 3), (7, 7)]),
+        ] {
+            let at = super::SourcePositions::new(input);
+            let got: Vec<(usize, usize)> = at.utf16_line_ends().chunks(2).map(|p| (p[0] as usize, p[1] as usize)).collect();
+            assert_eq!(got, ends, "{input:?}");
+        }
     }
 
     #[test]
