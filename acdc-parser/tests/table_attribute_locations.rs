@@ -69,6 +69,15 @@ fn table_attribute_spans() -> Result<(), Error> {
         ("empty cols value", "[cols=\"\"]\n", Some(""), &["cols=\"\""]),
         ("empty attribute list", "[]\n", None, &[""]),
     ];
+    // The first positional attribute, where `%option` / `#id` / `.role` shorthand is written.
+    let first_cases: &[(&str, &str, Option<&str>)] = &[
+        ("options shorthand", "[%header]\n", Some("%header")),
+        ("two options", "[%header%footer]\n", Some("%header%footer")),
+        ("shorthand before named", "[%autowidth,cols='1,~']\n", Some("%autowidth")),
+        ("style with options", "[horizontal%header]\n", Some("horizontal%header")),
+        ("named only", "[options=\"header\"]\n", None),
+        ("no attribute list", "", None),
+    ];
     // Every container a table may sit in: the spans must land on the same bytes.
     let containers: &[(&str, &str, &str)] = &[
         ("top level", "", ""),
@@ -84,6 +93,19 @@ fn table_attribute_spans() -> Result<(), Error> {
         ("list item after a paragraph", "Intro.\n\n* step\n+\n", ""),
     ];
     for (container, open, close) in containers {
+        for (name, meta, want_first) in first_cases {
+            let source = format!("{open}{meta}{body}{close}");
+            let parsed = parse(&source, &Options::default())?;
+            let table = parsed.document().descendants().find_map(|node| match node {
+                StructuralRef::Block(block) => match block.kind() {
+                    BlockKind::Table(table) => Some(table),
+                    _ => None,
+                },
+                _ => None,
+            }).ok_or("no table")?;
+            let first = table.first_positional_location().map(|l| source[l.absolute_start()..=l.absolute_end()].to_string());
+            assert_eq!(first.as_deref(), *want_first, "{container} / {name}: first positional in {source:?}");
+        }
         for (name, meta, want_cols, want_lists) in cases {
             let source = format!("{open}{meta}{body}{close}");
             let (cols, lists) = table_spans(&source)?;

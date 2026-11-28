@@ -97,6 +97,18 @@ impl<'doc> TableRef<'doc> {
             .flat_map(|positions| positions.lists.iter().map(LocationRef::from))
     }
 
+    /// The source span of the first positional attribute (where `%option`, `#id` and
+    /// `.role` shorthand is written), quotes excluded; None when the table has none.
+    #[must_use]
+    pub fn first_positional_location(self) -> Option<LocationRef<'doc>> {
+        self.block
+            .metadata
+            .attribute_positions
+            .as_deref()
+            .and_then(|positions| positions.first_value.as_ref())
+            .map(LocationRef::from)
+    }
+
     /// The span from the opening table delimiter through its end, excluding metadata and title.
     #[must_use]
     pub fn delimited_location(self) -> LocationRef<'doc> {

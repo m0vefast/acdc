@@ -698,7 +698,7 @@ where
             }
         }
         if let Some(positions) = &mut metadata.attribute_positions {
-            for location in positions.values.values_mut().chain(positions.lists.iter_mut()) {
+            for location in positions.values.values_mut().chain(positions.lists.iter_mut()).chain(positions.first_value.iter_mut()) {
                 (self.visit_location)(location)?;
             }
         }

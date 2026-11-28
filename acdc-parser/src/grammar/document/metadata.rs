@@ -347,6 +347,9 @@ fn merge_attribute_metadata<'input>(
         if positions.first.is_some() {
             target.first = positions.first;
         }
+        if positions.first_value.is_some() {
+            target.first_value = positions.first_value;
+        }
         target.named.extend(positions.named);
         target.values.extend(positions.values);
         target.lists.extend(positions.lists);
@@ -924,6 +927,9 @@ pub(super) fn parse_block_attribute_list<'input>(
             }
             store_named_block_attribute(state, &mut parsed.metadata, name, value, location);
         } else if slot == 0 {
+            if matches!(mode, BlockAttributeMode::Block) && !span.is_empty() {
+                parsed.metadata.attribute_positions.get_or_insert_with(Default::default).first_value = location.clone();
+            }
             store_first_block_slot(
                 state,
                 &mut parsed.metadata,
