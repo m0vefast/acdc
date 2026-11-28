@@ -31,6 +31,12 @@ impl<'a> LineIndex<'a> {
         (start <= end).then_some(start..end)
     }
 
+    /// The line holding byte `at` of the text (`SourcePositions::line_around`).
+    #[must_use]
+    pub fn line_around(&self, at: usize) -> Option<crate::LineSpan> {
+        self.positions.line_around(at)
+    }
+
     fn byte_at(&self, position: &Position) -> Option<usize> {
         if position.file.is_some() {
             return None;

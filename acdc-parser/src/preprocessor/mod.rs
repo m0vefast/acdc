@@ -874,17 +874,47 @@ impl<'a> SourcePositions<'a> {
     pub fn utf16_line_ends(&self) -> Vec<u32> {
         let total = self.input.encode_utf16().count();
         let mut out = Vec::with_capacity(self.starts.len() * 2);
-        for (index, &start) in self.starts.iter().enumerate() {
-            let next = self.starts.get(index + 1).copied().unwrap_or(self.input.len());
-            let line = &self.input[start..next];
-            let content = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+        for (index, line) in self.lines().enumerate() {
             let at = self.utf16_starts[index];
             let next16 = self.utf16_starts.get(index + 1).copied().unwrap_or(total);
-            out.push(u32::try_from(at + content.encode_utf16().count()).unwrap_or(u32::MAX));
+            out.push(u32::try_from(at + self.input[line.start..line.content_end].encode_utf16().count()).unwrap_or(u32::MAX));
             out.push(u32::try_from(next16).unwrap_or(u32::MAX));
         }
         out
     }
+
+    /// Each line's bytes: where it starts, where its content ends (its break is its `\n`
+    /// with the `\r` right before it), where the next line starts.
+    pub fn lines(&self) -> impl Iterator<Item = LineSpan> + '_ {
+        self.starts.iter().enumerate().map(|(index, &start)| {
+            let next = self.starts.get(index + 1).copied().unwrap_or(self.input.len());
+            let line = &self.input[start..next];
+            let content = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+            LineSpan { start, content_end: start + content.len(), next }
+        })
+    }
+
+    /// The line holding byte `at` (a byte in its break belongs to it).
+    #[must_use]
+    pub fn line_around(&self, at: usize) -> Option<LineSpan> {
+        if at > self.input.len() {
+            return None;
+        }
+        let index = self.starts.partition_point(|&s| s <= at).saturating_sub(1);
+        self.lines().nth(index)
+    }
+}
+
+/// One line's bytes in the text: `start..content_end` its content, `content_end..next` its
+/// break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineSpan {
+    pub start: usize,
+    pub content_end: usize,
+    pub next: usize,
+}
+
+impl SourcePositions<'_> {
 }
 
 #[derive(Debug)]
@@ -2019,6 +2049,34 @@ mod tests {
             let at = super::SourcePositions::new(input);
             let got: Vec<(usize, usize)> = at.utf16_line_ends().chunks(2).map(|p| (p[0] as usize, p[1] as usize)).collect();
             assert_eq!(got, ends, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn source_positions_name_each_lines_bytes_and_the_line_around_a_byte() {
+        // (input, [start, content end, next line start] per line, in bytes).
+        for (input, lines) in [
+            ("", vec![(0, 0, 0)]),
+            ("ab", vec![(0, 2, 2)]),
+            ("ab\ncd", vec![(0, 2, 3), (3, 5, 5)]),
+            ("ab\r\ncd", vec![(0, 2, 4), (4, 6, 6)]),
+            ("ab\r\ncd\r\n", vec![(0, 2, 4), (4, 6, 8), (8, 8, 8)]),
+            ("ab  \r\n\r\ncd\n", vec![(0, 4, 6), (6, 6, 8), (8, 10, 11), (11, 11, 11)]),
+            ("a\rb\n", vec![(0, 3, 4), (4, 4, 4)]),
+            ("ab\r", vec![(0, 3, 3)]),
+            ("\u{1F600}\r\né\n", vec![(0, 4, 6), (6, 8, 9), (9, 9, 9)]),
+            ("|a\n|===", vec![(0, 2, 3), (3, 7, 7)]),
+        ] {
+            let at = super::SourcePositions::new(input);
+            let got: Vec<(usize, usize, usize)> = at.lines().map(|l| (l.start, l.content_end, l.next)).collect();
+            assert_eq!(got, lines, "{input:?}");
+            // Every byte, the end of the text included, lies on exactly the line whose span
+            // holds it; past the end there is none.
+            for byte in 0..=input.len() {
+                let want = got.iter().rev().find(|l| l.0 <= byte).map(|&(start, content_end, next)| super::LineSpan { start, content_end, next });
+                assert_eq!(at.line_around(byte), want, "{input:?} byte {byte}");
+            }
+            assert_eq!(at.line_around(input.len() + 1), None, "{input:?}");
         }
     }
 
