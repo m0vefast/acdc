@@ -1096,7 +1096,12 @@ impl Table<'_> {
             .first()
             .and_then(|row| row.last())
             .is_some_and(|cell| cell.end < first_line_end || (cell.content.is_empty() && cell.start <= first_line_end));
-        if first_record_on_first_line && text.lines().nth(1).is_some_and(|line| line.trim_matches(crate::is_ruby_space).is_empty()) {
+        // A one-line body that ends in another line break had a blank line after its row,
+        // before the closing delimiter: the implicit header stands, as in the line formats.
+        let blank_after_only_line = text.lines().count() == 1 && text.ends_with('\n');
+        if first_record_on_first_line
+            && (blank_after_only_line || text.lines().nth(1).is_some_and(|line| line.trim_matches(crate::is_ruby_space).is_empty()))
+        {
             *has_header = true;
         }
 

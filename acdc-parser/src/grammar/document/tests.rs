@@ -2784,6 +2784,44 @@ fn test_unterminated_example_through_parse_entry() {
     );
 }
 
+/// A table whose body is its first row alone: a header when a blank line follows that row,
+/// even right before the closing delimiter, in every format (Asciidoctor 2.0.26 `parse_table`,
+/// parser.rb 2304-2345: the implicit header is the first line followed by an empty line).
+#[test]
+fn test_table_implicit_header_before_the_closing_delimiter() -> Result<(), Error> {
+    let rows: [(&str, bool); 12] = [
+        ("|===\n|A |B\n\n|===\n", true),
+        ("|===\n|A |B\n|===\n", false),
+        ("[format=csv]\n|===\nA,B\n\n|===\n", true),
+        ("[format=csv]\n|===\nA,B\n|===\n", false),
+        (",===\nA,B\n\n,===\n", true),
+        (",===\nA,B\n,===\n", false),
+        ("[format=dsv]\n|===\nA:B\n\n|===\n", true),
+        ("[format=dsv]\n|===\nA:B\n|===\n", false),
+        ("[format=tsv]\n|===\nA\tB\n\n|===\n", true),
+        ("[format=tsv]\n|===\nA\tB\n|===\n", false),
+        ("[format=csv,separator=;]\n|===\nA;B\n\n|===\n", true),
+        ("[format=csv,separator=;]\n|===\nA;B\n|===\n", false),
+    ];
+    for (input, header) in rows {
+        let mut state = ParserState::new_for_test(input);
+        let doc = document_parser::document(input, &mut state)??;
+        let table = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::DelimitedBlock(DelimitedBlock {
+                    inner: DelimitedBlockType::DelimitedTable(table),
+                    ..
+                }) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        assert_eq!(table.header.is_some(), header, "{input:?}");
+    }
+    Ok(())
+}
+
 /// How a table's body is read (Asciidoctor `Table::ParserContext#initialize`): the `format`
 /// attribute, else the delimiter line; `separator` replaces only the format's own, `\t`
 /// naming a tab. The editors read these two answers, and work out neither.
