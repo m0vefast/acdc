@@ -258,6 +258,12 @@ impl<'doc> TableCellRef<'doc> {
         self.cell.text
     }
 
+    /// The style the cell's own specifier writes, without the column's.
+    #[must_use]
+    pub fn own_style(self) -> Option<ColumnStyle> {
+        self.cell.own_style
+    }
+
     /// The cell's trimmed content in the source. An empty cell's location is empty:
     /// it starts just past the separator and ends on the character before that.
     #[must_use]

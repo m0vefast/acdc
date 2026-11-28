@@ -237,3 +237,41 @@ fn a_table_after_an_include_keeps_cell_locations_in_the_main_source() -> Result<
     );
     Ok(())
 }
+
+/// A cell's own style is what its specifier writes; the column's style reaches `style` alone.
+#[test]
+fn own_style_is_the_cells_specifier_alone() -> Result<(), Error> {
+    use acdc_parser::ColumnStyle;
+    let source = "[cols=\"1h,1m,1\"]\n|===\n| A | B | C\n\n| d\ns| e\na| f\n\nd| g\n| h\n| i\n|===\n";
+    let parsed = parse(source, &Options::builder().with_safe_mode(SafeMode::Unsafe).build()?)?;
+    let table = parsed
+        .document()
+        .blocks()
+        .find_map(|block| match block.kind() {
+            BlockKind::Table(table) => Some(table),
+            _ => None,
+        })
+        .ok_or("missing table")?;
+    let got: Vec<Vec<(Option<ColumnStyle>, Option<ColumnStyle>)>> = table
+        .rows()
+        .map(|row| row.cells().map(|c| (c.style(), c.own_style())).collect())
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            vec![
+                (Some(ColumnStyle::Header), None),
+                (Some(ColumnStyle::Strong), Some(ColumnStyle::Strong)),
+                (Some(ColumnStyle::AsciiDoc), Some(ColumnStyle::AsciiDoc)),
+            ],
+            vec![
+                (Some(ColumnStyle::Default), Some(ColumnStyle::Default)),
+                (Some(ColumnStyle::Monospace), None),
+                (None, None),
+            ],
+        ]
+    );
+    let header: Vec<Option<ColumnStyle>> = table.header().ok_or("no header")?.cells().map(|c| c.own_style()).collect();
+    assert_eq!(header, vec![None, None, None]);
+    Ok(())
+}

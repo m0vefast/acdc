@@ -486,6 +486,9 @@ pub struct TableCell<'a> {
     /// The cell's text as read: its content trimmed and its escaped separators unescaped.
     #[serde(skip)]
     pub(crate) text: &'a str,
+    /// The style the cell's own specifier writes; `style` also carries the column's.
+    #[serde(skip)]
+    pub(crate) own_style: Option<ColumnStyle>,
 }
 
 #[allow(
@@ -538,6 +541,7 @@ impl<'a> TableCell<'a> {
             location: Location::default(),
             spec_location: Location::default(),
             text: "",
+            own_style: None,
         }
     }
 }

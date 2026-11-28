@@ -412,6 +412,7 @@ pub(super) fn parse_table_block_impl<'input>(
                     &mut prepared,
                 )?;
                 parsed.text = cell_content;
+                parsed.own_style = cell.spec.style;
                 parsed.location = if cell.content.is_empty() {
                     state.create_empty_location(cell.start)
                 } else {
