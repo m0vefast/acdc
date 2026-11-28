@@ -156,6 +156,8 @@ use tracing::instrument;
 pub mod asg;
 pub mod ast;
 mod author_attributes;
+mod line_index;
+pub use line_index::LineIndex;
 
 /// What Ruby's `String#strip` / `#rstrip` strip, which Asciidoctor reads lines and table cells
 /// with: NUL and ASCII whitespace. A no-break space or another Unicode space is text.
