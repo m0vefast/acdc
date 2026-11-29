@@ -103,7 +103,7 @@
 
 #context link(query(<id-746172676574>).first().location())[#text("Before ")#strong[#text("bold ")#counter(footnote).update(7)#footnote[#text("Bold note.")]#text(" after")]#text(" tail")]
 
-#context link(query(<id-746172676574>).first().location())[#text("Before ")#counter(footnote).update(8)#footnote[#text("Note with [nested] brackets.")]#text(" after")]
+#context link(query(<id-746172676574>).first().location())[#text("Before ")#counter(footnote).update(8)#footnote[#text("Note with [nested")]#text(" brackets.")]#text(" after]")
 
 #context link(query(<id-746172676574>).first().location())[#text("Before ")#counter(footnote).update(9)#footnote[#text("Note for ")#text("Éva")#text(".")]#text(" after")]
 
@@ -125,6 +125,6 @@
 
 #context link(query(<id-746172676574>).first().location())[#text("Before xref:target[inner")]#text(" after]")
 
-#context link(query(<id-746172676574>).first().location())[#text("Before footnote:[")]#text(" after]")
+#context link(query(<id-746172676574>).first().location())[#text("Before footnote:[] after")]
 
 #context link(query(<id-746172676574>).first().location())[#text("Target")]

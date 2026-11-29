@@ -144,7 +144,7 @@
 
 #link("https://outer.example")[#text("Before ")#counter(footnote).update(0)#footnote[#text("Footnote with ")#link("https://note.example")[#text("Note")]#text(".")]<id-666f6f746e6f74653a6e6573746564>#text(" ")#metadata(none)<id-6c6162656c2d616e63686f72>#link("mailto:test@example.org")[#text("Inner")]#text(" after")]#text(".")
 
-#link("https://outer.example")[#text("Début ")#link("https://unicode.example")[#text("Été & soleil")]#text(" fin")]#text(".")
+#link("https://outer.example")[#text("Début https://unicode.example[Été & soleil")]#text(" fin].")
 
 #heading(level: 2)[#text("Target ")#link("mailto:title@example.org")[#text("Title link")]] <id-746172676574>
 

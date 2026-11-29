@@ -108,8 +108,8 @@
     }
   }
   let links = (
-    ((47, 51, body => [#strong[#body]]), (56, 77, body => link("https://valid.example", body)), ),
-    ((47, 52, body => link("https://inner.example", body)), ),
+    ((4, 15, body => link("https://unfinished.example", body)), (15, 19, body => [#strong[#link("https://unfinished.example", body)]]), (19, 46, body => link("https://unfinished.example", body)), ),
+    ((0, 74, body => link("https://unfinished.example", body)), ),
     (),
     ((4, 12, body => link("https://complete.example", body)), ),
   )
@@ -124,7 +124,7 @@
     body + code-slice(line.body, start, line.text.len()).first()
   }
   show raw.line: line => code-links(line)
-  raw(block: true, "S01 link:https://unfinished.example[Unfinished bold and https://valid.example.\nS02 link:https://unfinished.example[Unfinished Inner\nS03 link:user@example.org\nS04 Complete")
+  raw(block: true, "S01 Unfinished bold and https://valid.example.\nS02 link:https://unfinished.example[Unfinished https://inner.example[Inner\nS03 link:user@example.org\nS04 Complete")
 }
 #raw(block: true, "S05 link:https://unfinished.example[Unfinished")
 

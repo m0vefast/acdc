@@ -31,11 +31,8 @@
 incomplete\-link\-subs \- respect enabled link substitutions
 .SH "SYNOPSIS"
 .EX
-S01 link:https://unfinished.example[Unfinished \fBbold\fR and \c
-.URL "https://valid.example" "" "\fR\c"
-\&.
-S02 link:https://unfinished.example[Unfinished \c
-.URL "https://inner.example" "Inner" "\fR\c"
+S01 \c
+.URL "https://unfinished.example" "Unfinished \fBbold\fR and https://valid.example. S02 link:https://unfinished.example[Unfinished https://inner.example[Inner" "\fR\c"
 
 S03 link:user@example.org
 S04 \c

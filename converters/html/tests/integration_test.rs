@@ -646,22 +646,32 @@ fn incomplete_links_keep_only_complete_targets_active() -> Result<(), Error> {
         .join("tests/fixtures/source/html/embedded/incomplete_links.adoc");
     for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
         let output = render_fixture(&path, variant, true)?;
-        check_link_structure(&output, "incomplete_links")?;
-        for target in [
-            "https://complete.example",
-            "https://inner.example",
-            "https://other.example",
-        ] {
-            assert!(output.contains(&format!("href=\"{target}\"")), "{target}");
-        }
-        for tag in output.split('<').filter(|part| part.starts_with("a ")) {
-            let attributes = tag.split_once('>').ok_or("unterminated anchor")?.0;
-            assert!(!attributes.contains("unfinished.example"), "{attributes}");
-            assert!(
-                !attributes.contains("mailto:user@example.org"),
-                "{attributes}"
-            );
-        }
+        check_link_targets(&output, "incomplete_links")?;
+        // The link targets Asciidoctor 2.0.26 makes of this document: a label holding a URL or
+        // a mailto that never closes ends the outer link at the inner `]`.
+        let mut targets: Vec<&str> = output
+            .split("href=\"")
+            .skip(1)
+            .map(|tail| tail.split_once('"').map_or(tail, |(target, _)| target))
+            .collect();
+        targets.sort_unstable();
+        assert_eq!(
+            targets,
+            [
+                "https://angle.example",
+                "https://angle.example",
+                "https://bare.example",
+                "https://complete.example",
+                "https://implicit.example",
+                "https://inner.example",
+                "https://other.example",
+                "https://separate.example",
+                "https://suffix.example",
+                "https://unfinished.example",
+                "https://unfinished.example",
+                "https://unfinished.example",
+            ]
+        );
     }
     Ok(())
 }

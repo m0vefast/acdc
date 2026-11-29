@@ -120,12 +120,8 @@ Before \c
 \&.
 .sp
 \c
-.URL "https://outer.example" "Début" "\fR \c"
-\c
-.URL "https://unicode.example" "Été & soleil" "\fR\c"
- \c
-.URL "https://outer.example" "fin" "\fR\c"
-\&.
+.URL "https://outer.example" "Début https://unicode.example[Été & soleil" "\fR\c"
+ fin].
 .SS "Target Title link"
 .sp
 See Target \c

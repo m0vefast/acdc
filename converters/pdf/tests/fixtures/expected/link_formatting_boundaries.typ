@@ -133,7 +133,7 @@
 
 #text("L24 ")#strong[#text("Before ")#link("https://example.org/role")[#strong[#text("Role")]#text(" after")]#text(" end")]#text(".")
 
-#text("L25 ")#strong[#text("Before ")#link("https://example.org/brackets")[#text("Before [")#strong[#text("nested")]#text("] after")]#text(" end")]#text(".")
+#text("L25 ")#strong[#text("Before ")#link("https://example.org/brackets")[#text("Before [")#strong[#text("nested")]]#text(" after] end")]#text(".")
 
 #text("L26 ")#strong[#text("Before ")#link("https://example.org/control")[#text("Plain")]#text(" end")]#text(".")
 

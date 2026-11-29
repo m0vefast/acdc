@@ -115,7 +115,7 @@
 
 #text("Escaped: \\")#link("https://example.org")[#text("One ")#text("]")#text(" two")]#text(".")
 
-#text("Control: ")#link("https://example.org")[#text("Plain")]#text(" and ")#link("https://example.org")[#text("One [two] three")]#text(".")
+#text("Control: ")#link("https://example.org")[#text("Plain")]#text(" and ")#link("https://example.org")[#text("One [two")]#text(" three].")
 
 #link("https://example.org")[#text("One ")#text("]")#text(" ")#metadata(none)<__indexterm-1>#text("term")#text(" two")]
 

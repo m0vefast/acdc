@@ -117,7 +117,7 @@
 
 #text("L16 ")#link("https://suffix.example")[#text("path")]#text("suffix")
 
-#text("L17 ")#text("link:https://unfinished.example")#text("[Unfinished ")#link("https://inner.example")[#text("Inner")]
+#text("L17 ")#link("https://unfinished.example")[#text("Unfinished https://inner.example[Inner")]
 
 #text("L18 ")#strong[#text("link:https://unfinished.example")]
 
@@ -141,11 +141,11 @@
 
 #text("L28 ")#text("link:https://unfinished.example")#text("[Unfinished ")#strong[#text("bold")]#text(" and ")#link("https://other.example")[#text("https://other.example")]#text(".")
 
-#text("L29 ")#text("link:https://unfinished.example")#text("[Unfinished ")#link("mailto:inner@example.org")[#text("Mail")]#text(".")
+#text("L29 ")#link("https://unfinished.example")[#text("Unfinished mailto:inner@example.org[Mail")]#text(".")
 
-#text("L30 ")#text("link:https://unfinished.example")#text("[Unfinished ")#metadata(none)<__indexterm-1>#text("Term")#text(" ")#counter(footnote).update(0)#footnote[#text("Only note.")]<id-666f6f746e6f74653a6f6e65>
+#text("L30 ")#link("https://unfinished.example")[#text("Unfinished ")#metadata(none)<__indexterm-1>#text("Term")#text(" footnote:one[Only note.")]
 
-#text("Reuse ")#footnote(<id-666f6f746e6f74653a6f6e65>)#text(".")
+#text("Reuse ")#text("[one]")#text(".")
 
 #text("L31 ")#text("link:\\\\https://unfinished.example")#text("[Unfinished")
 

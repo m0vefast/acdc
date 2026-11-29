@@ -132,8 +132,8 @@ L24 \fBBefore \c
  end\fR\&.
 .sp
 L25 \fBBefore \c
-.URL "https://example.org/brackets" "\fBBefore [\fBnested\fB] after" "\fB\c"
- end\fR\&.
+.URL "https://example.org/brackets" "\fBBefore [\fBnested\fB" "\fB\c"
+ after] end\fR\&.
 .sp
 L26 \fBBefore \c
 .URL "https://example.org/control" "\fBPlain" "\fB\c"

@@ -107,7 +107,7 @@
 
 #text("P11 ")#metadata(none)<id-666f726d61747465642d6964>#strong[#link("https://example.org/formatted")[#raw("Bold")]]#link("https://example.org/formatted")[#raw(" and ")]#emph[#link("https://example.org/formatted")[#raw("Italic")]]#raw("")#text(".")
 
-#text("P12 ")#link("https://example.org/outer")[#raw("Outer ")]#link("https://example.org/inner")[#raw("Inner")]#link("https://example.org/outer")[#raw(" tail")]#raw("")#text(".")
+#text("P12 ")#link("https://example.org/outer")[#raw("Outer https://example.org/inner[Inner")]#raw(" tail]")#text(".")
 
 #text("P13 ")#link("https://example.org/anchor")[#raw("Before ")]#metadata(none)<id-6c6162656c2d746172676574>#link("https://example.org/anchor")[#raw("after")]#raw("")#text(".")
 

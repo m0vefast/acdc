@@ -82,8 +82,8 @@ Escaped: \e\c
 Control: \c
 .URL "https://example.org" "Plain" "\fR\c"
  and \c
-.URL "https://example.org" "One [two] three" "\fR\c"
-\&.
+.URL "https://example.org" "One [two" "\fR\c"
+ three].
 .sp
 \c
 .URL "https://example.org" "One ] term two" "\fR\c"

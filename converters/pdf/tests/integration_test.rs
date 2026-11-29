@@ -1242,22 +1242,24 @@ fn incomplete_links_omit_pdf_annotations_for_unfinished_targets() -> Result<(), 
                 .map(|(uri, _)| uri),
         );
     }
-    for target in [
-        "https://complete.example",
-        "https://inner.example",
-        "https://other.example",
-    ] {
-        assert!(targets.iter().any(|uri| uri == target), "{targets:?}");
-    }
-    assert!(
-        targets
-            .iter()
-            .all(|uri| !uri.contains("unfinished.example")),
-        "{targets:?}"
-    );
-    assert!(
-        !targets.iter().any(|uri| uri == "mailto:user@example.org"),
-        "{targets:?}"
+    // The link targets Asciidoctor 2.0.26 makes of this document (one annotation per drawn
+    // piece): a label holding a URL or a mailto that never closes ends the outer link at the
+    // inner `]`.
+    targets.sort_unstable();
+    targets.dedup();
+    assert_eq!(
+        targets,
+        [
+            "https://angle.example",
+            "https://bare.example",
+            "https://complete.example",
+            "https://implicit.example",
+            "https://inner.example",
+            "https://other.example",
+            "https://separate.example",
+            "https://suffix.example",
+            "https://unfinished.example",
+        ]
     );
     Ok(())
 }
@@ -1641,7 +1643,6 @@ fn inline_verbatim_links_keep_pdf_uri_annotations_and_ids() -> Result<(), Error>
         "other.pdf#chapter",
         "https://example.org/formatted",
         "https://example.org/outer",
-        "https://example.org/inner",
         "https://example.org/anchor",
         "https://example.org/empty",
         "https://example.org/one",
@@ -1662,6 +1663,8 @@ fn inline_verbatim_links_keep_pdf_uri_annotations_and_ids() -> Result<(), Error>
             .iter()
             .any(|uri| uri.ends_with("/escaped") || uri.ends_with("/raw"))
     );
+    // P12: a URL inside a URL's label is label text (Asciidoctor 2.0.26).
+    assert!(!uris.iter().any(|uri| uri == "https://example.org/inner"), "{uris:?}");
     let targets = named_destinations(&pdf)?;
     for id in [
         "label-id",
@@ -1838,14 +1841,15 @@ fn inline_verbatim_links_keep_glyph_positions_and_disjoint_rectangles() -> Resul
             }
         }
     }
-    for content in [
-        "`https://outer.example[Left https://inner.example[Middle] right]`",
-        "https://outer.example[Left `https://inner.example[Middle]` right]",
+    // A URL inside a URL's label ends the outer link at its `]` (Asciidoctor 2.0.26).
+    for (content, links) in [
+        ("`https://outer.example[Left https://inner.example[Middle] right]`", 1),
+        ("https://outer.example[Left `https://inner.example[Middle]` right]", 3),
     ] {
         let pdf = render_input(&format!("= Links\n\n{content}.\n"))?;
         let mut rectangles = external_link_rects(&pdf, 1)?;
         rectangles.sort_by(|(_, [left, ..]), (_, [right, ..])| left.total_cmp(right));
-        assert_eq!(rectangles.len(), 3, "{content}: {rectangles:?}");
+        assert_eq!(rectangles.len(), links, "{content}: {rectangles:?}");
         for pair in rectangles.windows(2) {
             let [(_, [_, _, right, _]), (_, [left, _, _, _])] = pair else {
                 return Err("missing link pair".into());

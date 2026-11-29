@@ -71,8 +71,8 @@ L16 \c
 .URL "https://suffix.example" "path" "\fR\c"
 suffix
 .sp
-L17 link:https://unfinished.example[Unfinished \c
-.URL "https://inner.example" "Inner" "\fR\c"
+L17 \c
+.URL "https://unfinished.example" "Unfinished https://inner.example[Inner" "\fR\c"
 
 .sp
 L18 \fBlink:https://unfinished.example\fR
@@ -108,17 +108,16 @@ L28 link:https://unfinished.example[Unfinished \fBbold\fR and \c
 .URL "https://other.example" "" "\fR\c"
 \&.
 .sp
-L29 link:https://unfinished.example[Unfinished \c
-.MTO "inner\(atexample.org" "Mail" "\fR\c"
+L29 \c
+.URL "https://unfinished.example" "Unfinished mailto:inner@example.org[Mail" "\fR\c"
 \&.
 .sp
-L30 link:https://unfinished.example[Unfinished Term [1]
+L30 \c
+.URL "https://unfinished.example" "Unfinished Term footnote:one[Only note." "\fR\c"
+
 .sp
-Reuse [1]\&.
+Reuse [one]\&.
 .sp
 L31 link:\e\ehttps://unfinished.example[Unfinished
 .sp
 L32 \e\elink:https://unfinished.example[Unfinished
-.SH "NOTES"
-.IP [1] 4
-Only note.
