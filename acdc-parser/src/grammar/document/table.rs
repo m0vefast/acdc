@@ -341,6 +341,10 @@ pub(super) fn parse_table_block_impl<'input>(
     // Each entry: (column_position, remaining_rows, colspan_width)
     let mut active_rowspans: Vec<(usize, usize, usize)> = Vec::new();
 
+    // Cells the preprocessor changed: the written span each reads; whether one's bytes are
+    // not all in the document as written.
+    let mut redrawn: Vec<(usize, usize)> = Vec::new();
+    let mut unwritten = false;
     let last_row = raw_rows.iter().rposition(|row| !row.is_empty());
     for (i, row) in raw_rows.iter().enumerate() {
         if row.is_empty() {
@@ -369,7 +373,7 @@ pub(super) fn parse_table_block_impl<'input>(
             let mut prepared = None;
             // Duplicates share source text, but each parse must apply its own
             // footnote and document-attribute effects.
-            for _ in 0..cell_count {
+            for copy in 0..cell_count {
                 // Column defaults follow generated cell order; spans do not
                 // advance this source-row index in asciidoctor.
                 let column_index = columns.len();
@@ -427,6 +431,19 @@ pub(super) fn parse_table_block_impl<'input>(
                 } else {
                     state.create_location(content_start, cell.end)
                 };
+                if !cell.content.is_empty() {
+                    match written(state, content_start, cell.end, &removed) {
+                        Written::Same => {}
+                        Written::Span(span, dropped) => {
+                            if copy == 0 {
+                                redrawn.push(span);
+                            }
+                            let at = (parsed.location.absolute_start, parsed.location.absolute_end);
+                            state.written_cells.push(crate::grammar::state::WrittenCell { at, span, dropped });
+                        }
+                        Written::Elsewhere => unwritten = true,
+                    }
+                }
                 parsed.spec_location = if cell.spec_start < cell.start {
                     state.create_location(
                         cell.spec_start,
@@ -544,6 +561,18 @@ pub(super) fn parse_table_block_impl<'input>(
         }
 
         rows.push(TableRow { columns });
+    }
+
+    let shared = redrawn.iter().enumerate().any(|(i, span)| redrawn.iter().skip(i + 1).any(|other| other == span));
+    // A table written in another file is that file's to edit, not this document's.
+    let written_here = state.source_ranges.is_empty()
+        || crate::model::SourceRange::find_containing(&state.source_ranges, table_location.absolute_start)
+            .is_some_and(|range| range.file_chain.is_empty());
+    if (shared || unwritten) && written_here {
+        state.add_warning(Warning::new(
+            WarningKind::TableCellsFromInclude,
+            Some(state.create_error_source_location(table_location.clone())),
+        ));
     }
 
     let table = Table::new(rows, table_location.clone())
@@ -766,6 +795,73 @@ fn parse_normal_cell<'a>(
         );
         Ok(Vec::new())
     })
+}
+
+/// A cell's bytes as written, against the text the grammar read.
+enum Written {
+    /// The preprocessor changed nothing inside the cell: its text is what is written.
+    Same,
+    /// Its span in the document as written, inclusive, and the escape bytes dropped from
+    /// it (offsets from the span's start).
+    Span((usize, usize), Vec<usize>),
+    /// The cell reads bytes that are not all in the document as written (another file).
+    Elsewhere,
+}
+
+/// What the preprocessed cell `from..=to` (escape bytes at content offsets `removed` dropped)
+/// is in the document as written.
+fn written(state: &ParserState<'_>, from: usize, to: usize, removed: &[usize]) -> Written {
+    if state.source_ranges.is_empty() {
+        return Written::Same;
+    }
+    let primary = |at: usize| {
+        crate::model::SourceRange::find_containing(&state.source_ranges, at)
+            .filter(|range| range.file_chain.is_empty())
+    };
+    let (Some(first), Some(_)) = (primary(from), primary(to)) else {
+        return Written::Elsewhere;
+    };
+    let gaps = state.text_gaps();
+    if first.stands_for.is_none() && gaps.get(gaps.partition_point(|&g| g <= from)).is_none_or(|&g| g > to) {
+        return Written::Same;
+    }
+    let span = state.create_error_source_location(state.create_location(from, to)).location;
+    let start = span.absolute_start;
+    let dropped = removed
+        .iter()
+        .enumerate()
+        .filter_map(|(k, at)| {
+            let at = from + at + k;
+            primary(at).and_then(|range| range.source_offset(at).checked_sub(start))
+        })
+        .collect();
+    Written::Span((start, span.absolute_end), dropped)
+}
+
+/// Give each cell `written` recorded the bytes of `origin` (the document as written) its
+/// span names, without the escape bytes its format drops.
+pub(crate) fn apply_written_texts<'a>(blocks: &mut [Block<'a>], state: &ParserState<'a>, origin: &str) {
+    if state.written_cells.is_empty() {
+        return;
+    }
+    location_walk::try_walk_table_cells_mut(blocks, &mut |cell| {
+        let at = (cell.location.absolute_start, cell.location.absolute_end);
+        if let Some(written) = state.written_cells.iter().find(|written| written.at == at) {
+            let (start, end) = written.span;
+            let bytes = origin.get(start..).map(|rest| {
+                rest.char_indices()
+                    .take_while(|(at, _)| start + at <= end)
+                    .filter(|(at, _)| !written.dropped.contains(at))
+                    .map(|(_, c)| c)
+                    .collect::<String>()
+            });
+            if let Some(bytes) = bytes {
+                cell.text = state.intern_str(&bytes);
+            }
+        }
+        Ok::<bool, std::convert::Infallible>(true)
+    })
+    .unwrap_or_else(|never| match never {});
 }
 
 /// A cell whose escapes collapsed is parsed in its content's coordinates and

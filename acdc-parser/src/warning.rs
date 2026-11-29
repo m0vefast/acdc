@@ -38,6 +38,7 @@ impl Warning {
             WarningKind::UnterminatedDelimitedBlock { .. } => "unterminated-delimited-block",
             WarningKind::TableUnknownFormat { .. } => "table-unknown-format",
             WarningKind::TableIncompleteRow => "table-incomplete-row",
+            WarningKind::TableCellsFromInclude => "table-cells-from-include",
             WarningKind::TableMissingLeadingSeparator => "table-missing-leading-separator",
             WarningKind::TableCellBreakUnmapped => "table-cell-break-unmapped",
             WarningKind::TableCellOverflow { .. } => "table-cell-overflow",
@@ -107,6 +108,9 @@ impl Warning {
             ),
             WarningKind::TableIncompleteRow => Some(
                 "Complete the final table row or remove the trailing cells that do not fill the configured column count.",
+            ),
+            WarningKind::TableCellsFromInclude => Some(
+                "Edit the table in its source: its cells are read from an include, not written in the table.",
             ),
             WarningKind::TableMissingLeadingSeparator => {
                 Some("Open the table body with its cell separator.")
@@ -255,6 +259,12 @@ pub enum WarningKind {
     /// trailing cells were dropped.
     #[error("dropping cells from incomplete row detected end of table")]
     TableIncompleteRow,
+
+    /// A table cell has no written bytes of its own in this document: it is read from
+    /// another file an include brought in, or several cells are read from one line the
+    /// preprocessor drew in place of an include it did not read.
+    #[error("table cells are read from an include")]
+    TableCellsFromInclude,
 
     /// A PSV table body did not open with its separator: the text before it is a cell
     /// (asciidoctor `close_cell`).

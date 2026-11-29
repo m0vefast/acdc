@@ -19,6 +19,7 @@ mod table;
 mod verbatim;
 
 pub(crate) use peg::document_parser;
+pub(crate) use table::apply_written_texts;
 
 #[cfg(test)]
 #[allow(

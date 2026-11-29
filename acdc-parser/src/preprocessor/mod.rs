@@ -80,6 +80,9 @@ pub(crate) struct PreprocessorResult<'input> {
     /// Front matter captured from the primary input. Included front matter does not replace it.
     pub(crate) front_matter: Option<String>,
     comment_context: comment::BlockContext,
+    /// The input as written, when the preprocessor changed it: the bytes the primary
+    /// ranges' source offsets name.
+    pub(crate) origin: Option<Cow<'input, str>>,
 }
 
 impl PreprocessorResult<'_> {
@@ -97,6 +100,7 @@ impl PreprocessorResult<'_> {
             include_directives: self.include_directives,
             front_matter: self.front_matter,
             comment_context: self.comment_context,
+            origin: self.origin.map(|origin| Cow::Owned(origin.into_owned())),
         }
     }
 }
@@ -583,6 +587,7 @@ impl<'input> PreprocessorState<'input> {
             include_directives: self.include_directives,
             front_matter,
             comment_context,
+            origin: None,
         }
     }
 
@@ -1626,7 +1631,9 @@ impl Preprocessor {
         // drops it from a string as from a file). Every location still names the input's bytes:
         // the buffer is read as the input past the mark.
         let Some(rest) = input.strip_prefix('\u{feff}') else {
-            return self.process_unmarked(input, source_origin, options);
+            let mut result = self.process_unmarked(input, source_origin, options)?;
+            result.origin = (!result.source_ranges.is_empty()).then_some(Cow::Borrowed(input));
+            return Ok(result);
         };
         let mark = input.len() - rest.len();
         let mut result = self.process_unmarked(rest, source_origin, options)?;
@@ -1646,6 +1653,7 @@ impl Preprocessor {
             column_shift: 0,
             stands_for: None,
         });
+        result.origin = Some(Cow::Borrowed(input));
         Ok(result)
     }
 
@@ -1680,6 +1688,7 @@ impl Preprocessor {
                 include_directives: Vec::new(),
                 front_matter: None,
                 comment_context: scanner.block_context(),
+                origin: None,
             });
         }
 
@@ -1742,6 +1751,7 @@ impl Preprocessor {
                 include_directives: Vec::new(),
                 front_matter: None,
                 comment_context: scanner.block_context(),
+                origin: None,
             };
             return Ok(NestedPreprocessorResult {
                 result,

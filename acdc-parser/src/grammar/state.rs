@@ -59,6 +59,18 @@ pub(super) struct UntitledHeaderEntries<'a> {
     pub(super) attributes: Option<Rc<DocumentAttributes<'a>>>,
 }
 
+/// A table cell the preprocessor changed: where the grammar read it, and what it is in the
+/// document as written.
+#[derive(Debug)]
+pub(crate) struct WrittenCell {
+    /// The cell's location as parsed (`absolute_start`, `absolute_end`).
+    pub(crate) at: (usize, usize),
+    /// Its span in the document as written, inclusive.
+    pub(crate) span: (usize, usize),
+    /// Offsets, from the span's start, of the escape bytes its format drops.
+    pub(crate) dropped: Vec<usize>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ParserState<'a> {
     pub(super) attribute_sources: Rc<RefCell<Vec<super::attributes::ResolvedContentAttribute<'a>>>>,
@@ -159,6 +171,9 @@ pub(crate) struct ParserState<'a> {
     /// follow each other in the source; no text node spans one. Sorted; read
     /// through [`Self::text_gaps`].
     pub(crate) text_gaps: Option<Rc<[usize]>>,
+    /// Table cells whose text is the document's written bytes rather than what the grammar
+    /// read: each cell's location, the written span and the escape bytes dropped from it.
+    pub(crate) written_cells: Vec<WrittenCell>,
     /// Full include names used by document-level cross-reference resolution.
     pub(crate) included_files: HashSet<String>,
     /// Inline owners share this buffer, map their newly collected diagnostics,
@@ -840,6 +855,7 @@ impl<'a> ParserState<'a> {
             leveloffset_scopes: Vec::new(),
             source_ranges: Vec::new(),
             text_gaps: None,
+            written_cells: Vec::new(),
             included_files: HashSet::new(),
             warnings: Rc::default(),
             warnings_start: 0,
@@ -901,6 +917,7 @@ impl<'a> ParserState<'a> {
             leveloffset_scopes: Vec::new(),
             source_ranges: Vec::new(),
             text_gaps: None,
+            written_cells: Vec::new(),
             included_files: HashSet::new(),
             warnings: Rc::default(),
             warnings_start: 0,
@@ -964,6 +981,7 @@ impl<'a> ParserState<'a> {
             leveloffset_scopes: Vec::new(),
             source_ranges: Vec::new(),
             text_gaps: None,
+            written_cells: Vec::new(),
             included_files: HashSet::new(),
             // Each inline owner maps only the diagnostics appended in its scope.
             warnings: Rc::clone(&parent.warnings),

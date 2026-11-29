@@ -562,6 +562,7 @@ fn parse_input(
     let input = result.text.into_owned().into_boxed_str();
     let _span = tracing::info_span!("grammar_parse", input_len = input.len()).entered();
     let source_ranges = result.source_ranges;
+    let origin = result.origin;
     let mut leveloffset_scopes = result.leveloffset_scopes;
     leveloffset_scopes.sort_unstable_by_key(|scope| scope.range.start);
     tracing::trace!(input_len = input.len(), "post preprocessor");
@@ -604,6 +605,9 @@ fn parse_input(
             }
             let result = match grammar::document_parser::document(&owner.source, &mut state) {
                 Ok(Ok(mut doc)) => {
+                    if let Some(origin) = &origin {
+                        grammar::apply_written_texts(&mut doc.blocks, &state, origin);
+                    }
                     grammar::reference_text::finish_document(&mut state, &mut doc)?;
                     // Rewrite every node's location from preprocessed coordinates to the
                     // original source (file + line + byte offset). No-op when the
@@ -741,7 +745,14 @@ mod tests {
                 .references
                 .contains_key("hidden-table")
         );
-        assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());
+        // T09-T11: each cell is read from table_comment_cell.asciidoc, not written in the table.
+        let warned: Vec<(String, u32)> = parsed
+            .warnings()
+            .iter()
+            .map(|w| (w.kind.to_string(), w.location.as_ref().map_or(0, |l| l.location.start.line)))
+            .collect();
+        let from_include = WarningKind::TableCellsFromInclude.to_string();
+        assert_eq!(warned, [(from_include.clone(), 114), (from_include.clone(), 122), (from_include, 130)]);
         Ok(())
     }
 
