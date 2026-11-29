@@ -6,7 +6,7 @@ use crate::{
     grammar::{
         ParserState,
         attributes::AttributeQuote,
-        brackets::{escaped_bracket_end, unescaped_bracket_end},
+        brackets::{Nesting, escaped_bracket_end, outer_rank, unescaped_bracket_end},
         helpers::{
             BlockParsingMetadata, PositionWithOffset, is_valid_bibliography_id, restore_url_path,
         },
@@ -619,7 +619,7 @@ peg::parser! {
 
         rule footnote_match() -> (usize, Option<&'input str>, usize, &'input str, usize)
         = "footnote:"
-        id:id()? "[" content_start:position!() content:escaped_balanced_bracket_content() "]"
+        id:id()? "[" content_start:position!() content:macro_bracket_body(10) "]"
         {?
             (id.is_some() || !content.is_empty())
                 .then_some((span_start, id, content_start, content, span_end))
@@ -661,13 +661,35 @@ peg::parser! {
 
         // Nested macro delimiters belong to their child nodes, not the outer
         // attribute list. Keep their spans relative to this bracket content.
-        rule link_macro_content() -> LinkContent<'input>
-        = start:position!() parts:link_macro_content_part()* end:position!() {
+        rule link_macro_content(rank: u8) -> LinkContent<'input>
+        = asciidoctor_mode() end:asciidoctor_bracket_end(rank) start:position!()
+          parts:(before(end) part:bracketed_macro_part(end) { part })* at(end) {
             LinkContent {
                 raw: &state.input[start..end],
                 protected: parts.into_iter().flatten().map(|range| range.start - start..range.end - start).collect(),
             }
         }
+        / !asciidoctor_mode() start:position!() parts:link_macro_content_part()* end:position!() {
+            LinkContent {
+                raw: &state.input[start..end],
+                protected: parts.into_iter().flatten().map(|range| range.start - start..range.end - start).collect(),
+            }
+        }
+
+        /// A piece of a macro's bracketed text in Asciidoctor mode: an inner macro (its span,
+        /// kept whole) or one character. Plain brackets do not nest.
+        rule bracketed_macro_part(end: usize) -> Option<Range<usize>>
+        = "\\]" { None }
+        / span:inner_macro_span() {? (span.end <= end).then_some(Some(span)).ok_or("inner macro inside the brackets") }
+        / [_] { None }
+
+        rule inner_macro_span() -> Range<usize>
+        = start:position!() (
+            &['(' | 'i'] check_index_terms() index_term_match()
+            / &['<'] cross_reference_shorthand_match()
+            / &['x'] cross_reference_macro_match()
+            / bracket_label_macro_match()
+        ) stop:position!() { start..stop }
 
         rule link_macro_content_part() -> Option<Range<usize>>
         = "\\]" { None }
@@ -842,9 +864,10 @@ peg::parser! {
         // preserve the legacy interpretation, including escaped child brackets.
         // Index terms themselves stay disabled inside an index label.
         rule index_term_macro_body() -> &'input str
-        = content:$(("\\]" / formatting_link_match() / bracket_label_macro_match()
+        = asciidoctor_mode() end:asciidoctor_bracket_end(4) content:$((before(end) [_])*) index_term_macro_close() { content }
+        / !asciidoctor_mode() content:$(("\\]" / formatting_link_match() / bracket_label_macro_match()
             / !index_term_macro_close() [_])*) index_term_macro_close() { content }
-        / content:$(("\\]" / !index_term_macro_close() [_])*) index_term_macro_close() { content }
+        / !asciidoctor_mode() content:$(("\\]" / !index_term_macro_close() [_])*) index_term_macro_close() { content }
 
         rule index_term_macro_close() = start:position!() "]" check_index_token(start, 1)
 
@@ -954,7 +977,7 @@ peg::parser! {
         rule url_macro() -> InlineNode<'input>
         = check_url_opening(false, false) target_start:position!() target:url() target_end:position!()
         "["
-        content_start:position!() content:link_macro_content() "]"
+        content_start:position!() content:link_macro_content(5) "]"
         {?
             tracing::debug!("Found url macro");
             let bm = BlockParsingMetadata {
@@ -1006,7 +1029,7 @@ peg::parser! {
         rule mailto_macro() -> InlineNode<'input>
         = target_start:position!() target:$("mailto:" email_address() ("?" url_path_char()*)?) target_end:position!()
         "["
-        content_start:position!() content:link_macro_content() "]"
+        content_start:position!() content:link_macro_content(6) "]"
         {?
             tracing::debug!("Found mailto macro");
             let bm = BlockParsingMetadata {
@@ -1207,7 +1230,7 @@ peg::parser! {
         = " + \\" &eol()
 
         rule inline_icon() -> InlineNode<'input>
-        = "icon:" source:source() "[" start:position!() content:link_macro_content() "]"
+        = "icon:" source:source() "[" start:position!() content:link_macro_content(3) "]"
         {?
             let parsed = process_media_content(state, &content, start, true).map_err(|_| "invalid icon content")?;
             Ok(InlineNode::Macro(InlineMacro::Icon(Box::new(Icon {
@@ -1233,27 +1256,47 @@ peg::parser! {
         // asciidoctor `InlineStemMacroRx` / `InlineKbdBtnMacroRx` / `InlineMenuMacroRx`:
         // `(CC_ALL*?[^\\])\]`, so an empty `[]` runs to the next `]`. Only UI labels nest the
         // macros substituted after them; a formula is extracted before any macro.
-        rule asciidoctor_bracket_body(nest_later_macros: bool) -> &'input str
-        = #{|input, start| match unescaped_bracket_end(input, start, nest_later_macros) {
+        rule asciidoctor_bracket_body(nesting: Nesting) -> &'input str
+        = #{|input, start| match unescaped_bracket_end(input, start, nesting) {
             Some(end) => peg::RuleResult::Matched(end, &input[start..end]),
             None => peg::RuleResult::Failed,
         }}
 
+        /// Where the bracketed text of a macro of `rank` (`macro_rank`) ends, consuming
+        /// nothing (`unescaped_bracket_end`); it may be empty.
+        rule asciidoctor_bracket_end(rank: u8) -> usize
+        = #{|input, start| match input[start..].starts_with(']').then_some(start).or_else(|| unescaped_bracket_end(input, start, Nesting::Except(rank))) {
+            Some(end) => peg::RuleResult::Matched(start, end),
+            None => peg::RuleResult::Failed,
+        }}
+
+        rule before(end: usize)
+        = at:position!() {? (at < end).then_some(()).ok_or("the macro's closing bracket") }
+
+        rule at(end: usize)
+        = at:position!() {? (at == end).then_some(()).ok_or("the macro's closing bracket") }
+
+        /// A footnote's bracketed text: Asciidoctor's in its mode, nested brackets kept in
+        /// draft mode, which follows the AsciiDoc Language draft instead.
+        rule macro_bracket_body(rank: u8) -> &'input str
+        = asciidoctor_mode() end:asciidoctor_bracket_end(rank) content:$((before(end) [_])*) { content }
+        / !asciidoctor_mode() content:escaped_balanced_bracket_content() { content }
+
         // asciidoctor `normalize_text(text, nil, true)` unescapes only `\]`.
         rule stem_body() -> &'input str
-        = asciidoctor_mode() content:asciidoctor_bracket_body(false) {
+        = asciidoctor_mode() content:asciidoctor_bracket_body(Nesting::Literal) {
             if content.contains("\\]") { state.intern_str(&content.replace("\\]", "]")) } else { content }
         }
         / !asciidoctor_mode() content:escaped_bracket_content() { content }
 
         rule ui_body() -> &'input str
-        = asciidoctor_mode() content:asciidoctor_bracket_body(true) { content }
+        = asciidoctor_mode() content:asciidoctor_bracket_body(Nesting::Except(1)) { content }
         / !asciidoctor_mode() content:escaped_balanced_bracket_content() { content }
 
         // The menu's `\[ *(?:|...)\]` also accepts blank brackets.
         rule menu_body() -> &'input str
         = asciidoctor_mode() content:$(" "*) &"]" { content }
-        / asciidoctor_mode() content:asciidoctor_bracket_body(true) { content }
+        / asciidoctor_mode() content:asciidoctor_bracket_body(Nesting::Except(2)) { content }
         / !asciidoctor_mode() content:escaped_balanced_bracket_content() { content }
 
         rule inline_stem() -> InlineNode<'input>
@@ -1285,7 +1328,7 @@ peg::parser! {
         = ("latexmath" / "asciimath" / "stem") ":[" stem_body() "]"
 
         rule inline_image() -> InlineNode<'input>
-        = "image:" source:media_source() "[" start:position!() content:link_macro_content() "]"
+        = "image:" source:media_source() "[" start:position!() content:link_macro_content(3) "]"
         {?
             let parsed = process_media_content(state, &content, start, false).map_err(|_| "invalid image content")?;
             Ok(InlineNode::Macro(InlineMacro::Image(Box::new(crate::InlineImage {
@@ -1311,7 +1354,7 @@ peg::parser! {
         /// Parse a link target and its optional label or named attributes.
         rule link_macro() -> InlineNode<'input>
         = "link:" target_start:position!() target:link_macro_source() open:position!() "["
-        content_start:position!() content:link_macro_content() close:position!() "]" check_macro_delimiters(open, close)
+        content_start:position!() content:link_macro_content(outer_rank(&state.input[target_start.saturating_sub(5)..open]).unwrap_or(6)) close:position!() "]" check_macro_delimiters(open, close)
         {?
             tracing::debug!("Found link macro inline");
             let bm = BlockParsingMetadata {
@@ -1543,7 +1586,8 @@ peg::parser! {
         /// Escaped closing brackets and supported nested macros belong to the label.
         /// Other closing brackets end the xref.
         rule cross_reference_macro_text() -> &'input str
-        = text:$(cross_reference_macro_text_part()*) { text }
+        = asciidoctor_mode() end:asciidoctor_bracket_end(9) text:$((before(end) bracketed_macro_part(end))*) at(end) { text }
+        / !asciidoctor_mode() text:$(cross_reference_macro_text_part()*) { text }
 
         rule cross_reference_macro_text_part()
         = "\\]"
@@ -2295,8 +2339,12 @@ peg::parser! {
         rule anchor_macro_pattern() -> (&'input str, &'input str, usize)
         = start:position!() "anchor:" id:anchor_macro_id() "["
           open_end:position!() check_anchor_macro_token(start, open_end - start)
-          text_start:position!() text:$(("\\]" / !anchor_macro_close() !eol() [_])*) anchor_macro_close()
+          text_start:position!() text:anchor_macro_text() anchor_macro_close()
         { (id, text, text_start) }
+
+        rule anchor_macro_text() -> &'input str
+        = asciidoctor_mode() end:asciidoctor_bracket_end(8) text:$((before(end) !eol() [_])*) at(end) { text }
+        / !asciidoctor_mode() text:$(("\\]" / !anchor_macro_close() !eol() [_])*) { text }
 
         // Keep combining marks and other non-ASCII ID characters without category
         // tables. This is broader than Asciidoctor's word class; ASCII syntax,

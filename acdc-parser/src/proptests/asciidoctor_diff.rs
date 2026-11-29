@@ -25,10 +25,11 @@ use proptest::strategy::{Strategy, ValueTree};
 use serde_json::{Map, Value};
 
 use super::documents::{diff_document, env_u64, fixture_sources, seeded_tree};
-use super::generators::table_diff_document;
+use super::generators::{macro_bracket_document, table_diff_document};
 use crate::{
     Options, SafeMode,
     asg::{Profile, export_document_with_profile},
+    grammar::brackets::{macro_rank, outer_rank},
     parse,
 };
 
@@ -793,6 +794,114 @@ fn asciidoctor_diff_tables() {
     assert!(new.is_empty(), "{} differences no ledger entry names:\n{}", new.len(), new.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"));
 }
 
+/// Every string in a tree but node names, depth first: text, keys, menu items, labels.
+fn texts(node: &Value, out: &mut String) {
+    match node {
+        Value::Object(m) => {
+            for (key, value) in m {
+                match value {
+                    Value::String(s) if key != "name" && key != "type" => {
+                        out.push_str(s);
+                        out.push(' ');
+                    }
+                    other => texts(other, out),
+                }
+            }
+        }
+        Value::String(s) => {
+            out.push_str(s);
+            out.push(' ');
+        }
+        Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
+        _ => {}
+    }
+}
+
+fn keeps(asg: &Value, words: &[&str]) -> bool {
+    let mut all = String::new();
+    texts(asg, &mut all);
+    words.iter().all(|word| all.contains(word))
+}
+
+/// Inline macros holding a plain `[..]` or another macro in their brackets, read as
+/// Asciidoctor reads them, except a macro inside that Asciidoctor substitutes after the
+/// outer one (`macro_rank`): there its `]` closes the outer macro and the words after it
+/// are lost or move, where acdc keeps every word and the outer macro does not end at the
+/// inner `]` (user decision 2026-11-29, DECISIONS 211).
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_macro_brackets() {
+    let seed_from = env_u64("ADOC_DIFF_SEED_FROM", 1);
+    let seeds = env_u64("ADOC_DIFF_SEEDS", 500);
+    let ledger = ledger();
+    let strategy = macro_bracket_document();
+    let mut asciidoctor = Asciidoctor::spawn();
+    let mut red: BTreeMap<String, String> = BTreeMap::new();
+    let (mut agreed, mut no_oracle, mut unexported, mut nested_kept) = (0, 0, 0, 0);
+    for seed in seed_from..seed_from + seeds {
+        let (src, inner, words) = seeded_tree(&strategy, seed).current();
+        let ours = match acdc(&src) {
+            AcdcRead::Read(asg) => asg,
+            AcdcRead::ParseError(e) => {
+                red.entry(format!("acdc failed: {e}")).or_insert(src);
+                continue;
+            }
+            AcdcRead::Unexported(_) => {
+                unexported += 1;
+                continue;
+            }
+        };
+        let outer = src.split("\nx ").nth(1).and_then(|line| line.split('[').next()).unwrap_or("").to_string();
+        let shape = inner.map_or_else(|| format!("plain brackets inside {outer}["), |opener| format!("{opener} inside {outer}["));
+        if inner.is_some() && !keeps(&ours, &words) {
+            red.entry(format!("{shape}: a word around it is lost")).or_insert(src);
+            continue;
+        }
+        // Substituted after the outer macro, an inner one's `]` closes it in Asciidoctor.
+        let later = inner.and_then(|opener| macro_rank(opener.trim_end_matches('[')))
+            .zip(outer_rank(&outer))
+            .is_some_and(|(inner, outer)| inner > outer);
+        if later {
+            let mut text = String::new();
+            texts(&ours, &mut text);
+            if text.contains(&format!("{}]", words[1])) {
+                // The outer close shows as text: the outer macro ended at the inner one's `]`.
+                red.entry(format!("{shape}: the inner `]` closed the outer macro")).or_insert(src);
+            } else {
+                nested_kept += 1;
+            }
+            continue;
+        }
+        let oracle = match asciidoctor.read(&src) {
+            Oracle::Read(asg) => asg,
+            Oracle::NoReading => {
+                no_oracle += 1;
+                continue;
+            }
+        };
+        match first_difference("", &canonical(&ours), &canonical(&oracle)) {
+            None => agreed += 1,
+            Some(d) if ledger.contains_key(&d.signature()) => agreed += 1,
+            Some(d) => {
+                red.entry(format!("{shape}: {}", d.signature())).or_insert(src);
+            }
+        }
+    }
+    let mut md = format!(
+        "# acdc / asciidoctor macro bracket differential\n\nseeds {seed_from}..{} · agree {agreed} · asciidoctor warned {no_oracle} · acdc export refused {unexported} · a later macro inside kept its brackets and every word {nested_kept} · red {}\n\n",
+        seed_from + seeds,
+        red.len()
+    );
+    for (signature, src) in &red {
+        let _ = write!(md, "## {signature}\n\n```adoc\n{src}```\n\n");
+    }
+    if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
+        std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    println!("{md}");
+    assert!(red.is_empty(), "{} macro bracket readings differ:\n{}", red.len(), red.keys().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"));
+}
+
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_fixtures() {
@@ -809,10 +918,13 @@ fn asciidoctor_diff_fixtures() {
             None if matches!(verdict, Verdict::NoOracle) => no_oracle += 1,
             None => agreed += 1,
             Some(signature) => {
-                let status = if ledger.contains_key(&signature) { "ledgered" } else { "**NEW**" };
+                // An entry may name the fixture (`<file>: <signature>`) so it excuses that file only.
+                let scoped = format!("{name}: {signature}");
+                let known = ledger.contains_key(&signature) || ledger.contains_key(&scoped);
+                let status = if known { "ledgered" } else { "**NEW**" };
                 let _ = write!(md, "## {name}\n\n{status} · {signature}\n\n{}\n\n", describe(&verdict));
-                if !ledger.contains_key(&signature) {
-                    new.push(format!("{name}: {signature}"));
+                if !known {
+                    new.push(scoped);
                 }
             }
         }

@@ -270,6 +270,43 @@ fn line_field(csv: bool) -> impl Strategy<Value = String> {
     ]
 }
 
+/// An inline macro whose bracketed text holds a plain `[..]` (`false`) or another macro
+/// (its opener), for the asciidoctor bracket differential, with the words written around
+/// the inner brackets: each is distinct, so a reading that loses one is visible.
+pub(super) fn macro_bracket_document() -> impl Strategy<Value = (String, Option<&'static str>, [&'static str; 3])> {
+    let outer = prop::sample::select(vec![
+        "link:https://a.com[", "https://a.com[", "xref:scope[", "indexterm2:[", "anchor:a1[", "footnote:[",
+        "kbd:[", "menu:File[",
+    ]);
+    let inner = prop_oneof![
+        3 => Just(("[", "]")),
+        1 => Just(("anchor:a2[", "]")),
+        1 => Just(("footnote:[", "]")),
+        1 => Just(("kbd:[", "]")),
+        1 => Just(("xref:other[", "]")),
+        1 => Just(("link:https://b.org[", "]")),
+        1 => Just(("pass:[", "]")),
+        1 => Just(("stem:[", "]")),
+        1 => Just(("indexterm2:[", "]")),
+        1 => Just(("menu:Edit[", "]")),
+    ];
+    let word = |words: &'static [&'static str]| prop::sample::select(words.to_vec());
+    (
+        outer,
+        inner,
+        word(&["Alpha", "Avon"]),
+        word(&["Bravo", "Bern"]),
+        word(&["Carol", "Cove"]),
+        word(&["Delta", "Dune"]),
+        prop::bool::ANY,
+    )
+        .prop_map(|(outer, (open, close), a, b, c, d, tight)| {
+            let gap = if tight { "" } else { " " };
+            let doc = format!(":experimental:\n\nx {outer}{a} {open}{b}{close}{gap}{c}] {d}.\n");
+            (doc, (open != "[").then_some(open), [a, c, d])
+        })
+}
+
 /// Tables over the whole cell grammar, for the asciidoctor differential: PSV with
 /// `|` or `!`, CSV and DSV; `cols` with alignments, widths and styles; a header
 /// made by a blank line or `options`; a footer; cells with spans, duplication,
