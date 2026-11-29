@@ -78,16 +78,36 @@ pub(super) fn unescaped_bracket_end(
     syntax: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let Nesting::Except(outer) = nesting else {
-        return bracket_end(input, start, &syntax, |_| false);
+        return bracket_end(input, start, &syntax, |_| false, |_| false);
     };
-    bracket_end(input, start, &syntax, |rank| rank != outer)
-        .or_else(|| bracket_end(input, start, &syntax, |rank| rank < outer))
+    // `[[id]]` keeps its brackets only when Asciidoctor substitutes it first: its pattern
+    // cannot reach past the outer macro's close, so a later one is plain text there.
+    let earlier = |rank| rank < outer;
+    // An anchor is catalogued from the raw text (`Parser.catalog_inline_anchors`,
+    // `InlineAnchorScanRx`), where no macro has been substituted yet.
+    bracket_end(input, start, &syntax, |rank| rank != outer, earlier)
+        .or_else(|| bracket_end(input, start, &syntax, earlier, earlier))
+        .or_else(|| (outer == ANCHOR_RANK).then(|| bracket_end(input, start, &syntax, |_| false, |_| false)).flatten())
 }
 
-fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, keeps: impl Fn(u8) -> bool) -> Option<usize> {
+fn bracket_end(
+    input: &str,
+    start: usize,
+    syntax: &impl Fn(usize) -> bool,
+    keeps: impl Fn(u8) -> bool,
+    keeps_anchor: impl Fn(u8) -> bool,
+) -> Option<usize> {
     let bytes = input.as_bytes();
     let mut depth = 0usize;
-    for index in start..bytes.len() {
+    let mut index = start;
+    while index < bytes.len() {
+        let shorthand = anchor_shorthand_end(input, index)
+            .filter(|_| keeps_anchor(ANCHOR_RANK))
+            .or_else(|| xref_shorthand_end(input, index).filter(|_| keeps(XREF_RANK)));
+        if let Some(after) = shorthand.filter(|_| syntax(index)) {
+            index = after;
+            continue;
+        }
         match bytes[index] {
             b'[' if syntax(index) && opened_rank(&input[start..index]).is_some_and(&keeps) => depth += 1,
             b']' if index > start && bytes[index - 1] != b'\\' && syntax(index) => {
@@ -98,8 +118,48 @@ fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, keeps
             }
             _ => {}
         }
+        index += 1;
     }
     None
+}
+
+const ANCHOR_RANK: u8 = 8;
+const XREF_RANK: u8 = 9;
+
+/// Past the `>>` of an `<<id>>` / `<<id,text>>` cross reference at `at` (`InlineXrefMacroRx`:
+/// `<<([\w#/.:{].*?)>>`), substituted with the xref macro.
+fn xref_shorthand_end(input: &str, at: usize) -> Option<usize> {
+    let rest = input.get(at..)?.strip_prefix("<<")?;
+    let first = rest.chars().next()?;
+    if !(first.is_alphanumeric() || matches!(first, '_' | '#' | '/' | '.' | ':' | '{')) {
+        return None;
+    }
+    Some(at + 2 + first.len_utf8() + rest[first.len_utf8()..].find(">>")? + 2)
+}
+
+/// Past the `]]` of an `[[id]]` / `[[id, label]]` anchor at `at` (`InlineAnchorRx`:
+/// `\[\[([\p{Alpha}_:][\w:.-]*)(?:, *(.+?))? ?\]\]`), substituted with the anchor macro.
+fn anchor_shorthand_end(input: &str, at: usize) -> Option<usize> {
+    let rest = input.get(at..)?.strip_prefix("[[")?;
+    let first = rest.chars().next()?;
+    if !(first.is_alphabetic() || first == '_' || first == ':') {
+        return None;
+    }
+    let id_len = rest
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-')))
+        .unwrap_or(rest.len());
+    let tail = &rest[id_len..];
+    let close = if let Some(space) = ["]]", " ]]"].iter().find(|close| tail.starts_with(**close)) {
+        space.len() - 2
+    } else {
+        let label = tail.strip_prefix(',')?.trim_start_matches(' ');
+        let end = label.get(1..)?.find("]]")? + 1;
+        if label[..end].contains('\n') {
+            return None;
+        }
+        tail.len() - label.len() + end
+    };
+    Some(at + 2 + id_len + close + 2)
 }
 
 /// The rank of the macro whose name and target end the text before a `[`, if any.

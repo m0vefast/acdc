@@ -7,24 +7,22 @@ use acdc_parser::{
 type Error = Box<dyn std::error::Error>;
 
 #[test]
-fn incomplete_links_do_not_duplicate_nested_notes() -> Result<(), Error> {
+fn a_footnote_after_an_unfinished_link_label_is_label_text() -> Result<(), Error> {
+    // Asciidoctor 2.0.26 ends `link:…[Unfinished ((Term)) footnote:one[Only note.]` at the
+    // note's `]`: the footnote is label text and the document has no footnote.
     let parsed = acdc_parser::parse(
         include_str!("../../fixtures/tests/incomplete_links.adoc"),
         &Options::default(),
     )?;
-    let [note] = &*parsed.document().footnotes().collect::<Vec<_>>() else {
-        return Err("expected one note from the incomplete link's remaining text".into());
+    assert_eq!(parsed.document().footnotes().count(), 0);
+    // `Reuse footnote:one[].` then names no note; Asciidoctor warns the same.
+    let [warning] = parsed.warnings() else {
+        return Err(format!("expected one warning: {:?}", parsed.warnings()).into());
     };
-    let [InlineKind::Plain(body)] = &*note
-        .content()
-        .inlines()
-        .map(InlineRef::kind)
-        .collect::<Vec<_>>()
-    else {
-        return Err("expected plain note body".into());
-    };
-    assert_eq!(body.text(), "Only note.");
-    assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());
+    assert!(
+        matches!(&warning.kind, acdc_parser::WarningKind::ContentRecovery { message } if message == "invalid footnote reference: one"),
+        "{warning:?}"
+    );
     Ok(())
 }
 
@@ -69,14 +67,16 @@ fn incomplete_links_keep_targets_literal_and_source_spans(
 }
 
 #[test]
-fn incomplete_links_preserve_complete_nested_macros() -> Result<(), Error> {
+fn a_url_inside_a_link_label_ends_the_label_at_its_bracket() -> Result<(), Error> {
+    // Asciidoctor 2.0.26: one link to the outer target, labelled
+    // `Before https://valid.example[Valid` (a URL inside does not nest).
     let source = "link:https://unfinished.example[Before https://valid.example[Valid]";
     let parsed = parse_inline(source, &Options::default())?;
     let links: Vec<_> = parsed
         .content()
         .inlines()
         .filter_map(|node| {
-            if let InlineKind::UrlMacro(link) = node.kind() {
+            if let InlineKind::Link(link) = node.kind() {
                 Some(link)
             } else {
                 None
@@ -84,12 +84,16 @@ fn incomplete_links_preserve_complete_nested_macros() -> Result<(), Error> {
         })
         .collect();
     let [link] = links.as_slice() else {
-        return Err("expected the complete inner link".into());
+        return Err(format!("expected the outer link: {:?}", parsed.content()).into());
     };
-    assert_eq!(link.target().to_string(), "https://valid.example");
+    assert_eq!(link.target().to_string(), "https://unfinished.example");
+    let [InlineKind::Plain(label)] = &*link.text().inlines().map(InlineRef::kind).collect::<Vec<_>>() else {
+        return Err("expected a plain label".into());
+    };
+    assert_eq!(label.text(), "Before https://valid.example[Valid");
     assert_eq!(
         &source[link.location().absolute_start()..=link.location().absolute_end()],
-        "https://valid.example[Valid]"
+        source
     );
     Ok(())
 }

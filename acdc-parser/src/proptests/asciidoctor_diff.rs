@@ -858,7 +858,9 @@ fn asciidoctor_diff_macro_brackets() {
             continue;
         }
         // Substituted after the outer macro, an inner one's `]` closes it in Asciidoctor.
-        let later = inner.and_then(|opener| macro_rank(opener.trim_end_matches('[')))
+        // `[[id]]` keeps Asciidoctor's reading on both sides of the outer macro.
+        let later = inner
+            .and_then(|opener| macro_rank(opener.trim_end_matches('[')))
             .zip(outer_rank(&outer))
             .is_some_and(|(inner, outer)| inner > outer);
         if later {

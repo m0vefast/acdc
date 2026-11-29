@@ -292,6 +292,7 @@ pub(super) fn macro_bracket_document() -> impl Strategy<Value = (String, Option<
         1 => Just(("Saindexterm2:[", "]")),
         1 => Just(("Sakbd:[", "]")),
         1 => Just(("Safootnote:[", "]")),
+        1 => Just(("[[a2,", "]]")),
     ];
     let word = |words: &'static [&'static str]| prop::sample::select(words.to_vec());
     (
