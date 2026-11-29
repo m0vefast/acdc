@@ -65,41 +65,55 @@ fn trimmed_cell(
     }
 }
 
-/// Split a line by separator, respecting backslash escapes.
+/// Split `text` at each separator a backslash does not escape (asciidoctor `match_delimiter`,
+/// `skip_past_escaped_delimiter`), with each part's byte positions.
 ///
-/// For PSV (`|`) and DSV (`:`), a backslash before the separator escapes it.
-/// Returns parts with their original byte positions for accurate source mapping.
-fn split_escaped(line: &str, separator: char) -> Vec<CellPart> {
+/// With `line_start` (PSV), a line opening with the separator is split after its first
+/// character only, the rest of the separator is text (`parse_table`: `line.slice 1, line.length`).
+fn split_escaped(text: &str, separator: &str, line_start: bool) -> Vec<CellPart> {
     let mut parts = Vec::new();
     let mut current = CellPart::plain(String::new(), 0);
-    let mut chars = line.char_indices().peekable();
-
-    while let Some((byte_idx, ch)) = chars.next() {
-        if ch == '\\' {
-            // Check if next char is the separator
-            if let Some(&(_, next_ch)) = chars.peek()
-                && next_ch == separator
-            {
-                current.removed.push(current.content.len());
-                current.content.push(separator);
-                chars.next();
-                continue;
-            }
-            // Not an escape - add backslash literally
-            current.content.push(ch);
-        } else if ch == separator {
-            // Unescaped separator - end current part
-            let next = CellPart::plain(String::new(), byte_idx + ch.len_utf8());
-            parts.push(std::mem::replace(&mut current, next));
-        } else {
-            current.content.push(ch);
-        }
+    if separator.is_empty() {
+        current.content.push_str(text);
+        return vec![current];
     }
-
-    // Add final part
+    let mut line_from = 0;
+    while line_from < text.len() {
+        let line_end = text[line_from..].find('\n').map_or(text.len(), |n| line_from + n);
+        let mut at = line_from;
+        if line_start && text[line_from..line_end].starts_with(separator) {
+            at += separator.chars().next().map_or(1, char::len_utf8);
+            parts.push(std::mem::replace(&mut current, CellPart::plain(String::new(), at)));
+        }
+        while let Some(found) = text[at..line_end].find(separator).map(|n| at + n) {
+            let before = &text[at..found];
+            if let Some(kept) = before.strip_suffix('\\') {
+                current.content.push_str(kept);
+                current.removed.push(current.content.len());
+                current.content.push_str(separator);
+            } else {
+                current.content.push_str(before);
+                let next = CellPart::plain(String::new(), found + separator.len());
+                parts.push(std::mem::replace(&mut current, next));
+            }
+            at = found + separator.len();
+        }
+        let next_line = (line_end + 1).min(text.len());
+        current.content.push_str(&text[at..next_line]);
+        line_from = next_line;
+    }
     parts.push(current);
-
     parts
+}
+
+/// The bytes of the separator that ends at `end`: all of it, or its first character where it
+/// opened a line (`split_escaped`'s `line_start`).
+fn separator_width(text: &str, end: usize, separator: &str) -> usize {
+    if text[..end].ends_with(separator) {
+        separator.len()
+    } else {
+        separator.chars().next().map_or(1, char::len_utf8)
+    }
 }
 
 /// Split a single line into cell parts for line-per-row formats (DSV, TSV, or a
@@ -107,7 +121,7 @@ fn split_escaped(line: &str, separator: char) -> Vec<CellPart> {
 /// escapes; multi-character separators are matched literally.
 fn split_row_line(line: &str, separator: &str) -> Vec<CellPart> {
     match separator.chars().next() {
-        Some(sep_char) if separator.len() == 1 => split_escaped(line, sep_char),
+        Some(_) if separator.len() == 1 => split_escaped(line, separator, false),
         Some(_) => split_multi_char(line, separator),
         None => vec![CellPart::plain(line.to_string(), 0)],
     }
@@ -709,12 +723,18 @@ fn extract_trailing_spec(content: &str, allow_at_start: bool) -> (&str, Option<(
 /// content runs until the next unescaped delimiter, spanning as many physical
 /// lines as needed. This mirrors asciidoctor's PSV model and is what makes
 /// multi-line cells and rows split across lines parse correctly.
-fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell> {
-    let Some(sep_char) = separator.chars().next() else {
+///
+/// A cell takes the oldest specifier read (`close_cell`'s `take_cellspec`). Text before the
+/// first separator that is no specifier is a cell none was read for: from it on, each cell
+/// takes the specifier before the separator that ends it, the last none, and `missing_lead`
+/// names where the body starts ("table missing leading separator; recovering automatically").
+fn scan_cells(text: &str, separator: &str, base_offset: usize, missing_lead: &mut Option<usize>) -> Vec<ParsedCell> {
+    if separator.is_empty() {
         return Vec::new();
-    };
-    let parts = split_escaped(text, sep_char);
+    }
+    let parts = split_escaped(text, separator, true);
     let last_idx = parts.len().saturating_sub(1);
+    let mut recovering = false;
 
     let mut cells = Vec::new();
     // The specifier the next cell opens with, and where it starts in the document.
@@ -737,14 +757,24 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
         // The leading part (before the first delimiter) is not a cell — only
         // its trailing line-leading specifier matters.
         if i == 0 {
-            carried_spec = trailing_spec;
-            continue;
+            if kept.trim_matches(crate::is_ruby_space).is_empty() {
+                carried_spec = trailing_spec;
+                continue;
+            }
+            recovering = true;
+            *missing_lead = Some(base_offset);
         }
 
         let cell_start = base_offset + part.start;
-        let (spec, spec_start) = match carried_spec.take() {
-            Some((spec, at)) => (spec, at),
-            None => (CellSpecifier::default(), cell_start - sep_char.len_utf8()),
+        let (spec, spec_start) = if recovering {
+            (trailing_spec.map_or_else(CellSpecifier::default, |(spec, _)| spec), cell_start)
+        } else {
+            let taken = match carried_spec.take() {
+                Some((spec, at)) => (spec, at),
+                None => (CellSpecifier::default(), cell_start - separator_width(text, part.start, separator)),
+            };
+            carried_spec = trailing_spec;
+            taken
         };
         cells.push(trimmed_cell(
             kept,
@@ -754,7 +784,6 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
             spec,
             Some(spec_start),
         ));
-        carried_spec = trailing_spec;
     }
 
     cells
@@ -766,11 +795,11 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
 /// closes when a later line opens a cell, which closes the open cell at its end
 /// of line (`close_open_cell`), or at the end of the table.
 fn first_row_column_count(cells: &[ParsedCell], text: &str, base_offset: usize, separator: &str) -> usize {
-    let separator_len = separator.chars().next().map_or(1, char::len_utf8);
     // `parse_cellspec line, :start` reads the text before a line's first separator only: a cell
     // whose separator follows another on its line does not open the line (`separator=" "`).
     let opens_line = |cell: &ParsedCell| {
-        let delimiter = cell.start - base_offset - separator_len;
+        let end = cell.start - base_offset;
+        let delimiter = end - separator_width(text, end, separator);
         let line_start = text[..delimiter].rfind('\n').map_or(0, |n| n + 1);
         let before = &text[line_start..delimiter];
         if before.contains(separator) {
@@ -961,6 +990,7 @@ impl Table<'_> {
         base_offset: usize,
         ncols: Option<usize>,
         dropped: &mut Option<(usize, usize)>,
+        missing_lead: &mut Option<usize>,
     ) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
         // CSV (and TSV) quoted values may span lines. The CSV reader takes a
         // one-byte delimiter; a longer separator is read line-per-row.
@@ -1008,7 +1038,7 @@ impl Table<'_> {
             return by_column_count(Self::parse_delimited_rows(&lines, separator, base_offset), dropped);
         }
 
-        let cells = scan_cells(text, separator, base_offset);
+        let cells = scan_cells(text, separator, base_offset, missing_lead);
         validate_cell_specifiers(&cells)?;
         let ncols = ncols
             .filter(|&n| n > 0)
@@ -1128,7 +1158,7 @@ mod tests {
         has_header: &mut bool,
         ncols: Option<usize>,
     ) -> Vec<Vec<ParsedCell>> {
-        match Table::parse_rows_with_positions(input, format, separator, has_header, 0, ncols, &mut None) {
+        match Table::parse_rows_with_positions(input, format, separator, has_header, 0, ncols, &mut None, &mut None) {
             Ok(rows) => rows,
             Err(error) => panic!("table should parse: {error:?}"),
         }
@@ -1151,7 +1181,7 @@ mod tests {
 
     #[test]
     fn split_escaped_psv_no_escapes() {
-        let parts = split_escaped("| cell1 | cell2 |", '|');
+        let parts = split_escaped("| cell1 | cell2 |", "|", true);
         let [p0, p1, p2, p3] = parts.as_slice() else {
             panic!("expected 4 parts, got {}", parts.len());
         };
@@ -1163,7 +1193,7 @@ mod tests {
 
     #[test]
     fn split_escaped_psv_with_escape() {
-        let parts = split_escaped(r"| cell with \| pipe | normal |", '|');
+        let parts = split_escaped(r"| cell with \| pipe | normal |", "|", true);
         let [p0, p1, p2, p3] = parts.as_slice() else {
             panic!("expected 4 parts, got {}", parts.len());
         };
@@ -1175,7 +1205,7 @@ mod tests {
 
     #[test]
     fn split_escaped_dsv_no_escapes() {
-        let parts = split_escaped("cell1:cell2:cell3", ':');
+        let parts = split_escaped("cell1:cell2:cell3", ":", false);
         let [p0, p1, p2] = parts.as_slice() else {
             panic!("expected 3 parts, got {}", parts.len());
         };
@@ -1186,7 +1216,7 @@ mod tests {
 
     #[test]
     fn split_escaped_dsv_with_escape() {
-        let parts = split_escaped(r"cell with \: colon:normal", ':');
+        let parts = split_escaped(r"cell with \: colon:normal", ":", false);
         let [p0, p1] = parts.as_slice() else {
             panic!("expected 2 parts, got {}", parts.len());
         };
@@ -1197,7 +1227,7 @@ mod tests {
     #[test]
     fn split_escaped_backslash_not_before_separator() {
         // Backslash before non-separator should be preserved
-        let parts = split_escaped(r"cell\n with backslash|next", '|');
+        let parts = split_escaped(r"cell\n with backslash|next", "|", true);
         let [p0, p1] = parts.as_slice() else {
             panic!("expected 2 parts, got {}", parts.len());
         };
@@ -1207,7 +1237,7 @@ mod tests {
 
     #[test]
     fn split_escaped_multiple_escapes() {
-        let parts = split_escaped(r"\|start\|middle\|end", '|');
+        let parts = split_escaped(r"\|start\|middle\|end", "|", true);
         let [p0] = parts.as_slice() else {
             panic!("expected 1 part, got {}", parts.len());
         };
@@ -1216,7 +1246,7 @@ mod tests {
 
     #[test]
     fn split_escaped_positions_tracked() {
-        let parts = split_escaped("ab|cd|ef", '|');
+        let parts = split_escaped("ab|cd|ef", "|", true);
         let [p0, p1, p2] = parts.as_slice() else {
             panic!("expected 3 parts, got {}", parts.len());
         };

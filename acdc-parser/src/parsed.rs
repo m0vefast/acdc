@@ -208,6 +208,7 @@ impl ParseResult {
                         | WarningKind::UnterminatedTable { .. }
                         | WarningKind::TableUnknownFormat { .. }
                         | WarningKind::TableIncompleteRow
+                        | WarningKind::TableMissingLeadingSeparator
                         | WarningKind::TableCellOverflow { .. }
                         | WarningKind::TableColumnCount { .. }
                 )

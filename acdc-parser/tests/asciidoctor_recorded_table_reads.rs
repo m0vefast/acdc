@@ -44,7 +44,7 @@ fn rows(source: &str) -> Result<Vec<Vec<(String, usize)>>, Error> {
 #[test]
 fn tables_read_as_asciidoctor_reads_them() -> Result<(), Error> {
     let cell = |t: &str| (t.to_string(), 1);
-    let cases: Vec<(&str, String, Vec<Vec<(String, usize)>>)> = vec![
+    let mut cases: Vec<(&str, String, Vec<Vec<(String, usize)>>)> = vec![
         // A byte-order mark opens the file (a Windows save): one row, `A`, `B`.
         ("4 BOM", "\u{feff}|===\n| A | B\n|===".to_string(), vec![vec![cell("A"), cell("B")]]),
         // `0*` repeats a cell no times: it is dropped, `other` stays.
@@ -53,13 +53,73 @@ fn tables_read_as_asciidoctor_reads_them() -> Result<(), Error> {
         ("8a sep backslash", "[separator=\"\\\\\"]\n|===\n\\a \\b\n|===".to_string(), vec![vec![cell("\\a \\b")]]),
         // A space is a separator: ` a b` is two cells.
         ("8b sep space", "[separator=\" \"]\n|===\n a b\n|===".to_string(), vec![vec![cell("a"), cell("b")]]),
+        // A separator opening a line takes one character off it (`parse_table`'s `line.slice 1`),
+        // the rest is the cell's (`doc/mole-check/2026-11-29-asciidoctor-truth-multichar-sep.txt`).
+        (
+            "m1 || at line start",
+            "[separator=||]\n|===\n|| A || B\n|| 1 || 2\n|===".to_string(),
+            vec![vec![cell("| A"), cell("B")], vec![cell("| 1"), cell("2")]],
+        ),
+        ("m2 !! at line start", "[separator=!!]\n|===\n!! A !! B\n|===".to_string(), vec![vec![cell("! A"), cell("B")]]),
+        // Text before the first separator that is no specifier is a cell of its own.
+        ("m3 x before ||", "[separator=||]\n|===\nx || A || B\n|===".to_string(), vec![vec![cell("x"), cell("A"), cell("B")]]),
+        // `CellSpecStartRx` takes any letter as a style: `x` is a specifier, no text.
+        ("m4 x!", "[separator=!]\n|===\nx! A ! B\n|===".to_string(), vec![vec![cell("A"), cell("B")]]),
     ];
+    // Any separator is taken (`doc/mole-check/2026-11-29-asciidoctor-truth-separators.txt`): a
+    // body opening with it reads two columns; one written with `|` holds none of it and is one cell.
+    for (attr, sep) in SEPARATORS {
+        let with_lead = format!("{attr}\n|===\n{sep} A {sep} B\n{sep} 1 {sep} 2\n|===");
+        cases.push((sep, with_lead, vec![vec![cell("A"), cell("B")], vec![cell("1"), cell("2")]]));
+        cases.push((sep, no_lead(attr), vec![vec![cell("| A | B\n| 1 | 2")]]));
+    }
     let mut failed = Vec::new();
     for (name, source, want) in &cases {
         match rows(source) {
             Ok(got) if &got == want => {}
             Ok(got) => failed.push(format!("{name}: acdc {got:?}, Asciidoctor {want:?}")),
             Err(e) => failed.push(format!("{name}: acdc {e}, Asciidoctor {want:?}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    Ok(())
+}
+
+const SEPARATORS: [(&str, &str); 13] = [
+    ("[separator=`]", "`"),
+    ("[separator=<]", "<"),
+    ("[separator=>]", ">"),
+    ("[separator=^]", "^"),
+    ("[separator=+]", "+"),
+    ("[separator=*]", "*"),
+    ("[separator=_]", "_"),
+    ("[separator=~]", "~"),
+    ("[separator=[]", "["),
+    ("[separator=]]", "]"),
+    ("[separator=(]", "("),
+    ("[separator=)]", ")"),
+    ("[separator=\",\"]", ","),
+];
+
+fn no_lead(attr: &str) -> String {
+    format!("{attr}\n|===\n| A | B\n| 1 | 2\n|===")
+}
+
+/// Asciidoctor logs `table missing leading separator; recovering automatically` for a body that
+/// does not open with its separator (`close_cell` with no specifier taken).
+#[test]
+fn a_body_not_opening_with_its_separator_is_reported() -> Result<(), Error> {
+    const MESSAGE: &str = "table missing leading separator; recovering automatically";
+    let mut failed = Vec::new();
+    for (attr, sep) in SEPARATORS {
+        let reported = |source: &str| -> Result<bool, Error> {
+            Ok(parse(source, &Options::default())?.warnings().iter().any(|w| w.kind.to_string() == MESSAGE))
+        };
+        if !reported(&no_lead(attr))? {
+            failed.push(format!("{sep} no-lead: not reported"));
+        }
+        if reported(&format!("{attr}\n|===\n{sep} A {sep} B\n|==="))? {
+            failed.push(format!("{sep} with-lead: reported"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

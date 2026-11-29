@@ -291,6 +291,7 @@ pub(super) fn parse_table_block_impl<'input>(
 
     // Keep the source span of an incomplete row for the warning.
     let mut dropped_span = None;
+    let mut missing_lead = None;
     let raw_rows = Table::parse_rows_with_positions(
         content,
         format,
@@ -299,6 +300,7 @@ pub(super) fn parse_table_block_impl<'input>(
         content_start + offset,
         ncols,
         &mut dropped_span,
+        &mut missing_lead,
     )
     .map_err(|violation| {
         table_limit_error(
@@ -310,6 +312,12 @@ pub(super) fn parse_table_block_impl<'input>(
         )
     })?;
 
+    if let Some(start) = missing_lead {
+        state.add_warning(Warning::new(
+            WarningKind::TableMissingLeadingSeparator,
+            Some(state.create_error_source_location(state.create_location(start, start))),
+        ));
+    }
     if let Some((start, end)) = dropped_span {
         state.add_warning(Warning::new(
             WarningKind::TableIncompleteRow,

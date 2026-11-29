@@ -38,6 +38,7 @@ impl Warning {
             WarningKind::UnterminatedDelimitedBlock { .. } => "unterminated-delimited-block",
             WarningKind::TableUnknownFormat { .. } => "table-unknown-format",
             WarningKind::TableIncompleteRow => "table-incomplete-row",
+            WarningKind::TableMissingLeadingSeparator => "table-missing-leading-separator",
             WarningKind::TableCellOverflow { .. } => "table-cell-overflow",
             WarningKind::TableColumnCount { .. } => "table-column-count",
             WarningKind::NonStandardAuthorLine { .. } => "non-standard-author-line",
@@ -106,6 +107,9 @@ impl Warning {
             WarningKind::TableIncompleteRow => Some(
                 "Complete the final table row or remove the trailing cells that do not fill the configured column count.",
             ),
+            WarningKind::TableMissingLeadingSeparator => {
+                Some("Open the table body with its cell separator.")
+            }
             WarningKind::TableCellOverflow { .. } | WarningKind::TableColumnCount { .. } => Some(
                 "Adjust the `cols` attribute or the row's cells/spans so each row occupies the configured number of columns.",
             ),
@@ -247,6 +251,11 @@ pub enum WarningKind {
     /// trailing cells were dropped.
     #[error("dropping cells from incomplete row detected end of table")]
     TableIncompleteRow,
+
+    /// A PSV table body did not open with its separator: the text before it is a cell
+    /// (asciidoctor `close_cell`).
+    #[error("table missing leading separator; recovering automatically")]
+    TableMissingLeadingSeparator,
 
     /// A table row contained a cell/span that exceeded the configured column
     /// count, so the row was dropped.
