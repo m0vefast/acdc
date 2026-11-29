@@ -3626,7 +3626,7 @@ fn unresolved_table_decoration_matches_the_parsed_presentation() -> Result<(), E
                 return Err("expected table".into());
             };
             let location = acdc_parser::Location::from(source.delimited_location());
-            *table = Table::new(table.take_rows().collect(), location)
+            **table = Table::new(table.take_rows().collect(), location)
                 .with_header(table.take_header())
                 .with_footer(table.take_footer())
                 .with_columns(table.take_columns().collect());

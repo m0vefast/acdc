@@ -14,7 +14,7 @@ fn document(rows: Vec<TableRow<'static>>, width: usize) -> Document<'static> {
         Table::new(rows, Location::default()).with_columns(vec![ColumnFormat::new(); width]);
     let mut document = Document::default();
     document.push_block(Block::DelimitedBlock(DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(table),
+        DelimitedBlockType::DelimitedTable(Box::new(table)),
         "|===",
         Location::default(),
     )));

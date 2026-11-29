@@ -27,12 +27,12 @@ fn owner_table<'a>(block: &'a Block<'a>) -> TestResult<Table<'a>> {
     let DelimitedBlockType::DelimitedTable(table) = block.clone_body() else {
         return Err("expected table".into());
     };
-    Ok(table)
+    Ok(*table)
 }
 
 fn table_block(table: Table<'_>) -> Block<'_> {
     Block::DelimitedBlock(DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(table),
+        DelimitedBlockType::DelimitedTable(Box::new(table)),
         "|===",
         Location::default(),
     ))

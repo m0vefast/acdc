@@ -325,7 +325,7 @@ fn unresolved_tables_preserve_body_and_nested_cell_decoration() -> Result<(), Er
             let header = table.take_header().map(clear_row);
             let footer = table.take_footer().map(clear_row);
             let rows = table.take_rows().map(clear_row).collect();
-            *table = acdc_parser::Table::new(rows, location)
+            **table = acdc_parser::Table::new(rows, location)
                 .with_header(header)
                 .with_footer(footer)
                 .with_columns(table.take_columns().collect());

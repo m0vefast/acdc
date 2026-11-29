@@ -73,7 +73,7 @@ fn basic_tables_preserve_sections_cells_and_formatting() -> Result<(), Error> {
 fn with_table(table: Table<'_>) -> Document<'_> {
     let mut document = Document::default();
     document.push_block(Block::DelimitedBlock(DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(table),
+        DelimitedBlockType::DelimitedTable(Box::new(table)),
         "|===",
         Location::default(),
     )));

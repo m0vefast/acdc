@@ -39,10 +39,10 @@ fn prepared_cells_reject_foreign_bindings_and_duplicate_global_numbers() -> Resu
 
     let cell = TableCell::from(cell);
     document.set_blocks([Block::DelimitedBlock(DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(Table::new(
+        DelimitedBlockType::DelimitedTable(Box::new(Table::new(
             vec![TableRow::new(vec![cell.clone(), cell])],
             Location::default(),
-        )),
+        ))),
         "|===",
         Location::default(),
     ))]);

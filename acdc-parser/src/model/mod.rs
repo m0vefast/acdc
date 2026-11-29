@@ -1401,8 +1401,8 @@ pub enum DelimitedBlockType<'a> {
     DelimitedOpen(Vec<Block<'a>>),
     /// Sidebar block - supplementary content in a styled container.
     DelimitedSidebar(Vec<Block<'a>>),
-    /// Table block - structured tabular data.
-    DelimitedTable(Table<'a>),
+    /// Table block - structured tabular data. Boxed: a table outweighs every other variant.
+    DelimitedTable(Box<Table<'a>>),
     /// Passthrough block - content passed directly to output without processing.
     DelimitedPass(Vec<InlineNode<'a>>),
     /// Quote block - blockquote with optional attribution.

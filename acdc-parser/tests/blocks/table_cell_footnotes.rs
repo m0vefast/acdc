@@ -184,10 +184,10 @@ fn selected_includes_keep_cell_provenance(
 fn cell_table(cells: Vec<acdc_parser::TableCell<'_>>) -> acdc_parser::Block<'_> {
     use acdc_parser::{Block, DelimitedBlock, DelimitedBlockType, Table, TableRow};
     Block::DelimitedBlock(DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(Table::new(
+        DelimitedBlockType::DelimitedTable(Box::new(Table::new(
             vec![TableRow::new(cells)],
             Location::default(),
-        )),
+        ))),
         "|===",
         Location::default(),
     ))

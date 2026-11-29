@@ -19,7 +19,7 @@ fn constructed_tables_remain_unresolved_after_metadata_edits() -> Result<(), Err
     use acdc_parser::{BlockMetadata, DelimitedBlockType, Location, Table};
 
     let mut block = DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(Table::new(Vec::new(), Location::default())),
+        DelimitedBlockType::DelimitedTable(Box::new(Table::new(Vec::new(), Location::default()))),
         "|===",
         Location::default(),
     );

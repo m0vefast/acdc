@@ -248,7 +248,7 @@ fn empty_structures_still_keep_rows_and_early_breaks_can_resume() -> Result<(), 
         .with_header(Some(TableRow::new(Vec::new())))
         .with_footer(Some(TableRow::new(Vec::new())));
     let owner = DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(table),
+        DelimitedBlockType::DelimitedTable(Box::new(table)),
         "|===",
         Location::default(),
     );

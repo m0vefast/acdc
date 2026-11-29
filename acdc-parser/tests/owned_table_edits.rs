@@ -34,7 +34,7 @@ fn table(parsed: &ParseResult) -> Result<TableRef<'_>, Error> {
 
 fn block(table: Table<'_>) -> DelimitedBlock<'_> {
     DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(table),
+        DelimitedBlockType::DelimitedTable(Box::new(table)),
         "|===",
         Location::default(),
     )

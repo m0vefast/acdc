@@ -330,10 +330,10 @@ fn included_definition_provenance_survives_promotion_in_an_asciidoc_cell(
     let remaining = cell.take_blocks().skip(1);
     cell.set_blocks(remaining);
     edited.set_blocks([Block::DelimitedBlock(acdc_parser::DelimitedBlock::new(
-        acdc_parser::DelimitedBlockType::DelimitedTable(acdc_parser::Table::new(
+        acdc_parser::DelimitedBlockType::DelimitedTable(Box::new(acdc_parser::Table::new(
             vec![acdc_parser::TableRow::new(vec![cell])],
             Location::default(),
-        )),
+        ))),
         "|===",
         Location::default(),
     ))]);

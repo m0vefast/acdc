@@ -26,7 +26,7 @@ fn resolve(block: &DelimitedBlock<'_>, defaults: &DocumentAttributes<'_>) -> Tab
 
 fn empty_table() -> DelimitedBlock<'static> {
     DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(Table::new(Vec::new(), Location::default())),
+        DelimitedBlockType::DelimitedTable(Box::new(Table::new(Vec::new(), Location::default()))),
         "|===",
         Location::default(),
     )

@@ -558,7 +558,7 @@ pub(super) fn parse_table_block_impl<'input>(
         source_text: None,
         metadata: metadata.clone(),
         delimiter: state.intern_str(open_delim),
-        inner: DelimitedBlockType::DelimitedTable(table),
+        inner: DelimitedBlockType::DelimitedTable(Box::new(table)),
         title: block_metadata.title.clone(),
         location,
         open_delimiter_location: Some(open_delimiter_location),

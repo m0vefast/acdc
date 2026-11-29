@@ -253,7 +253,7 @@ fn constructed_tables_preserve_presence_and_exact_scalar_values() -> Result<(), 
             ColumnFormat::new().with_width(ColumnWidth::Percentage(75)),
         ]);
     let mut block = DelimitedBlock::new(
-        DelimitedBlockType::DelimitedTable(owner),
+        DelimitedBlockType::DelimitedTable(Box::new(owner)),
         "|===",
         Location::default(),
     )

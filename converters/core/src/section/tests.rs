@@ -250,7 +250,7 @@ fn index_detection_preserves_stored_cell_style_fallback_in_every_row_group() -> 
                         _ => table.set_footer(Some(row.clone())),
                     }
                     let block = Block::DelimitedBlock(DelimitedBlock::new(
-                        DelimitedBlockType::DelimitedTable(table),
+                        DelimitedBlockType::DelimitedTable(Box::new(table)),
                         "|===",
                         Location::default(),
                     ));
@@ -270,10 +270,10 @@ fn index_detection_preserves_stored_cell_style_fallback_in_every_row_group() -> 
                 .set_style(local);
             row.set_cells(cells);
             let block = Block::DelimitedBlock(DelimitedBlock::new(
-                DelimitedBlockType::DelimitedTable(Table::new(
+                DelimitedBlockType::DelimitedTable(Box::new(Table::new(
                     vec![row.clone()],
                     Location::default(),
-                )),
+                ))),
                 "|===",
                 Location::default(),
             ));

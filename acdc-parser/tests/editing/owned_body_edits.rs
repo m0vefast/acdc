@@ -35,7 +35,7 @@ fn every_delimited_body_round_trips_without_a_placeholder_api() -> Result<(), Er
         DelimitedBlockType::DelimitedLiteral(Vec::new()),
         DelimitedBlockType::DelimitedOpen(Vec::new()),
         DelimitedBlockType::DelimitedSidebar(Vec::new()),
-        DelimitedBlockType::DelimitedTable(Table::new(Vec::new(), Location::default())),
+        DelimitedBlockType::DelimitedTable(Box::new(Table::new(Vec::new(), Location::default()))),
         DelimitedBlockType::DelimitedPass(Vec::new()),
         DelimitedBlockType::DelimitedQuote(Vec::new()),
         DelimitedBlockType::DelimitedVerse(Vec::new()),
