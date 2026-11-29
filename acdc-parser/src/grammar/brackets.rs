@@ -21,25 +21,39 @@ pub(crate) enum Nesting {
 /// bare URLs (`InlineLinkRx`), link/mailto, anchors, xrefs and footnotes. A `link:` inside is
 /// reached by `InlineLinkMacroRx` even with a URL target, the outer text having taken it from
 /// `InlineLinkRx`. A passthrough the parser still sees came from an attribute, which
-/// Asciidoctor does not extract either: it has no rank.
+/// Asciidoctor does not extract either: it has no rank. A macro name needs no word boundary
+/// before it (`Saindexterm2:[m]` is an index term), as none of those patterns has one.
 pub(crate) fn macro_rank(token: &str) -> Option<u8> {
     let colon = token.find(':')?;
-    let name = &token[..colon];
-    if token[colon..].starts_with("://") && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return Some(5);
+    name_rank(&token[..colon], token[colon..].starts_with("://"))
+}
+
+const MACRO_NAMES: [(&str, u8); 16] = [
+    ("stem", 0),
+    ("latexmath", 0),
+    ("asciimath", 0),
+    ("kbd", 1),
+    ("btn", 1),
+    ("menu", 2),
+    ("image", 3),
+    ("icon", 3),
+    ("indexterm2", 4),
+    ("indexterm", 4),
+    ("link", 6),
+    ("mailto", 6),
+    ("anchor", 8),
+    ("xref", 9),
+    ("footnoteref", 10),
+    ("footnote", 10),
+];
+
+/// The rank of the macro whose name ends `head`, the text before a `:`.
+fn name_rank(head: &str, url: bool) -> Option<u8> {
+    if url {
+        let scheme = head.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+        return (!scheme.is_empty() && scheme.bytes().all(|b| b.is_ascii_alphabetic())).then_some(5);
     }
-    Some(match name {
-        "stem" | "latexmath" | "asciimath" => 0,
-        "kbd" | "btn" => 1,
-        "menu" => 2,
-        "image" | "icon" => 3,
-        "indexterm" | "indexterm2" => 4,
-        "link" | "mailto" => 6,
-        "anchor" => 8,
-        "xref" => 9,
-        "footnote" | "footnoteref" => 10,
-        _ => return None,
-    })
+    MACRO_NAMES.iter().find(|(name, _)| head.ends_with(name)).map(|&(_, rank)| rank)
 }
 
 /// The rank of the macro a token opens in the text itself: a `link:` with a URL target is a
@@ -53,14 +67,30 @@ pub(crate) fn outer_rank(token: &str) -> Option<u8> {
 
 /// asciidoctor's `(CC_ALL*?[^\\])\]`: the first `]` after at least one byte that no backslash
 /// precedes; plain brackets never nest, a macro opened inside takes its own `]` as `nesting`
-/// says.
-pub(super) fn unescaped_bracket_end(input: &str, start: usize, nesting: Nesting) -> Option<usize> {
+/// says. When that leaves the macro unclosed (a macro inside never closes), the answer is
+/// Asciidoctor's own: only the macros it substituted before this one keep their brackets.
+/// `syntax` says whether the bracket at a byte was written in the document by the time macros
+/// are substituted (one an attribute brings in after them is text).
+pub(super) fn unescaped_bracket_end(
+    input: &str,
+    start: usize,
+    nesting: Nesting,
+    syntax: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let Nesting::Except(outer) = nesting else {
+        return bracket_end(input, start, &syntax, |_| false);
+    };
+    bracket_end(input, start, &syntax, |rank| rank != outer)
+        .or_else(|| bracket_end(input, start, &syntax, |rank| rank < outer))
+}
+
+fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, keeps: impl Fn(u8) -> bool) -> Option<usize> {
     let bytes = input.as_bytes();
     let mut depth = 0usize;
     for index in start..bytes.len() {
         match bytes[index] {
-            b'[' if opens_macro(&input[start..index], nesting) => depth += 1,
-            b']' if index > start && bytes[index - 1] != b'\\' => {
+            b'[' if syntax(index) && opened_rank(&input[start..index]).is_some_and(&keeps) => depth += 1,
+            b']' if index > start && bytes[index - 1] != b'\\' && syntax(index) => {
                 if depth == 0 {
                     return Some(index);
                 }
@@ -72,27 +102,15 @@ pub(super) fn unescaped_bracket_end(input: &str, start: usize, nesting: Nesting)
     None
 }
 
-/// Whether the text before a `[` ends in the name and target of a macro that `nesting` lets
-/// keep its brackets.
-fn opens_macro(head: &str, nesting: Nesting) -> bool {
-    let Nesting::Except(outer) = nesting else {
-        return false;
-    };
+/// The rank of the macro whose name and target end the text before a `[`, if any.
+fn opened_rank(head: &str) -> Option<u8> {
     let token_start = head
         .char_indices()
         .rev()
         .find(|&(_, c)| c.is_whitespace() || c == '[' || c == ']')
         .map_or(0, |(index, c)| index + c.len_utf8());
     let token = &head[token_start..];
-    // The macro name starts the token or follows a non-alphanumeric byte (`x(link:…`).
-    token.match_indices(':').any(|(colon, _)| {
-        let name_start = token[..colon]
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !c.is_ascii_alphanumeric())
-            .map_or(0, |(index, c)| index + c.len_utf8());
-        macro_rank(&token[name_start..]).is_some_and(|rank| rank != outer)
-    })
+    token.match_indices(':').find_map(|(colon, _)| name_rank(&token[..colon], token[colon..].starts_with("://")))
 }
 
 /// Find the closing bracket after `start`, preserving nested and escaped brackets.

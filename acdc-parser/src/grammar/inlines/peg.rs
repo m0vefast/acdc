@@ -1257,7 +1257,7 @@ peg::parser! {
         // `(CC_ALL*?[^\\])\]`, so an empty `[]` runs to the next `]`. Only UI labels nest the
         // macros substituted after them; a formula is extracted before any macro.
         rule asciidoctor_bracket_body(nesting: Nesting) -> &'input str
-        = #{|input, start| match unescaped_bracket_end(input, start, nesting) {
+        = #{|input, start| match unescaped_bracket_end(input, start, nesting, |at| macro_token_allowed(state, at, 1)) {
             Some(end) => peg::RuleResult::Matched(end, &input[start..end]),
             None => peg::RuleResult::Failed,
         }}
@@ -1265,7 +1265,7 @@ peg::parser! {
         /// Where the bracketed text of a macro of `rank` (`macro_rank`) ends, consuming
         /// nothing (`unescaped_bracket_end`); it may be empty.
         rule asciidoctor_bracket_end(rank: u8) -> usize
-        = #{|input, start| match input[start..].starts_with(']').then_some(start).or_else(|| unescaped_bracket_end(input, start, Nesting::Except(rank))) {
+        = #{|input, start| match (input[start..].starts_with(']') && macro_token_allowed(state, start, 1)).then_some(start).or_else(|| unescaped_bracket_end(input, start, Nesting::Except(rank), |at| macro_token_allowed(state, at, 1))) {
             Some(end) => peg::RuleResult::Matched(start, end),
             None => peg::RuleResult::Failed,
         }}
