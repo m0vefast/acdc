@@ -895,12 +895,11 @@ fn validate_row_widths(rows: &[Vec<ParsedCell>]) -> Result<(), TableLimitViolati
 /// cell is placed copy by copy (`repeatcol`), so its copies may wrap onto the
 /// next row. A trailing row left incomplete is dropped too. A row dropped for
 /// overrunning `ncols` stays as an empty row, since the rowspans still pass
-/// over it. The inclusive `(start, end)` document offsets of a dropped row are
-/// written to `dropped` so the caller can warn about it.
+/// over it. The dropped rows are written to `dropped` so the caller can warn about them.
 fn group_cells_into_rows(
     cells: Vec<ParsedCell>,
     ncols: usize,
-    dropped: &mut Option<(usize, usize)>,
+    dropped: &mut Drops,
 ) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
     let ncols = ncols.max(1);
     let mut rows = Vec::new();
@@ -948,10 +947,8 @@ fn group_cells_into_rows(
                 }
                 rows.push(row_cells);
             } else {
-                if dropped.is_none()
-                    && let (Some(first), Some(last)) = (row_cells.first(), row_cells.last())
-                {
-                    *dropped = Some((first.start, last.end));
+                if let (Some(first), Some(last)) = (row_cells.first(), row_cells.last()) {
+                    dropped.past.push(PastRow { start: first.start, end: last.end, filled, ncols });
                 }
                 // The dropped row still ages the rowspans; an empty row marks it.
                 rows.push(Vec::new());
@@ -965,9 +962,29 @@ fn group_cells_into_rows(
     }
 
     if let (Some(first), Some(last)) = (row.first(), row.last()) {
-        *dropped = Some((first.start, last.end));
+        dropped.short = Some((first.start, last.end));
     }
     Ok(rows)
+}
+
+/// A row dropped for overrunning the columns (asciidoctor `close_cell`: "dropping cell because
+/// it exceeds specified number of columns"): its inclusive document offsets, the columns it
+/// fills and the table's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PastRow {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) filled: usize,
+    pub(crate) ncols: usize,
+}
+
+/// The rows a table drops: those overrunning the columns, and a trailing row short of them
+/// (inclusive document offsets; asciidoctor "dropping cells from incomplete row detected end
+/// of table").
+#[derive(Debug, Default)]
+pub(crate) struct Drops {
+    pub(crate) past: Vec<PastRow>,
+    pub(crate) short: Option<(usize, usize)>,
 }
 
 /// Adds one copy of `cell` to `row`: a further copy of a `k*` cell already
@@ -994,7 +1011,7 @@ impl Table<'_> {
         has_header: &mut bool,
         base_offset: usize,
         ncols: Option<usize>,
-        dropped: &mut Option<(usize, usize)>,
+        dropped: &mut Drops,
         missing_lead: &mut Option<usize>,
     ) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
         // CSV (and TSV) quoted values may span lines. The CSV reader takes a
@@ -1002,7 +1019,7 @@ impl Table<'_> {
         // A line format's rows close when the column count (`cols`, else the first
         // record) is reached, not at a line end: short records flow on, long ones wrap
         // (asciidoctor `ParserContext#close_cell`), as PSV cells do.
-        let by_column_count = |records: Vec<Vec<ParsedCell>>, dropped: &mut Option<(usize, usize)>| {
+        let by_column_count = |records: Vec<Vec<ParsedCell>>, dropped: &mut Drops| {
             let ncols = ncols.filter(|&n| n > 0).unwrap_or_else(|| records.first().map_or(1, Vec::len));
             let rows = group_cells_into_rows(records.into_iter().flatten().collect(), ncols, dropped)?;
             validate_row_widths(&rows)?;
@@ -1163,7 +1180,7 @@ mod tests {
         has_header: &mut bool,
         ncols: Option<usize>,
     ) -> Vec<Vec<ParsedCell>> {
-        match Table::parse_rows_with_positions(input, format, separator, has_header, 0, ncols, &mut None, &mut None) {
+        match Table::parse_rows_with_positions(input, format, separator, has_header, 0, ncols, &mut Drops::default(), &mut None) {
             Ok(rows) => rows,
             Err(error) => panic!("table should parse: {error:?}"),
         }

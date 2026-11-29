@@ -289,8 +289,8 @@ pub(super) fn parse_table_block_impl<'input>(
 
     let mut has_header = block_metadata.metadata.options.contains(&"header");
 
-    // Keep the source span of an incomplete row for the warning.
-    let mut dropped_span = None;
+    // Keep the source spans of the dropped rows for the warnings.
+    let mut dropped = crate::blocks::table::Drops::default();
     let mut missing_lead = None;
     let raw_rows = Table::parse_rows_with_positions(
         content,
@@ -299,7 +299,7 @@ pub(super) fn parse_table_block_impl<'input>(
         &mut has_header,
         content_start + offset,
         ncols,
-        &mut dropped_span,
+        &mut dropped,
         &mut missing_lead,
     )
     .map_err(|violation| {
@@ -318,7 +318,13 @@ pub(super) fn parse_table_block_impl<'input>(
             Some(state.create_error_source_location(state.create_location(start, start))),
         ));
     }
-    if let Some((start, end)) = dropped_span {
+    for row in &dropped.past {
+        state.add_warning(Warning::new(
+            WarningKind::TableCellOverflow { actual: row.filled, expected: row.ncols },
+            Some(state.create_error_source_location(state.create_location(row.start, row.end))),
+        ));
+    }
+    if let Some((start, end)) = dropped.short {
         state.add_warning(Warning::new(
             WarningKind::TableIncompleteRow,
             Some(state.create_error_source_location(state.create_location(start, end))),
@@ -568,6 +574,12 @@ pub(super) fn parse_table_block_impl<'input>(
     let written_here = state.source_ranges.is_empty()
         || crate::model::SourceRange::find_containing(&state.source_ranges, table_location.absolute_start)
             .is_some_and(|range| range.file_chain.is_empty());
+    if header.is_none() && footer.is_none() && rows.is_empty() && written_here {
+        state.add_warning(Warning::new(
+            WarningKind::TableNoCells,
+            Some(state.create_error_source_location(table_location.clone())),
+        ));
+    }
     if (shared || unwritten) && written_here {
         state.add_warning(Warning::new(
             WarningKind::TableCellsFromInclude,

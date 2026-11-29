@@ -39,6 +39,7 @@ impl Warning {
             WarningKind::TableUnknownFormat { .. } => "table-unknown-format",
             WarningKind::TableIncompleteRow => "table-incomplete-row",
             WarningKind::TableCellsFromInclude => "table-cells-from-include",
+            WarningKind::TableNoCells => "table-no-cells",
             WarningKind::TableMissingLeadingSeparator => "table-missing-leading-separator",
             WarningKind::TableCellBreakUnmapped => "table-cell-break-unmapped",
             WarningKind::TableCellOverflow { .. } => "table-cell-overflow",
@@ -109,6 +110,7 @@ impl Warning {
             WarningKind::TableIncompleteRow => Some(
                 "Complete the final table row or remove the trailing cells that do not fill the configured column count.",
             ),
+            WarningKind::TableNoCells => Some("Write the table's cells between its delimiters, or remove the table."),
             WarningKind::TableCellsFromInclude => Some(
                 "Edit the table in its source: its cells are read from an include, not written in the table.",
             ),
@@ -265,6 +267,11 @@ pub enum WarningKind {
     /// preprocessor drew in place of an include it did not read.
     #[error("table cells are read from an include")]
     TableCellsFromInclude,
+
+    /// A table holds no cell (asciidoctor reads it as a table of no columns and no rows, and
+    /// says nothing).
+    #[error("table has no cells")]
+    TableNoCells,
 
     /// A PSV table body did not open with its separator: the text before it is a cell
     /// (asciidoctor `close_cell`).
