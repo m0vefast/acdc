@@ -3801,7 +3801,10 @@
         "kind": "struct",
         "fields": [
           "first",
-          "named"
+          "named",
+          "values",
+          "first_value",
+          "lists"
         ],
         "variants": {}
       },
@@ -3812,7 +3815,16 @@
         "first": {
           "policy": "source-state"
         },
+        "first_value": {
+          "policy": "source-state"
+        },
+        "lists": {
+          "policy": "source-state"
+        },
         "named": {
+          "policy": "source-state"
+        },
+        "values": {
           "policy": "source-state"
         }
       },
@@ -5645,6 +5657,9 @@
           "columns",
           "presentation",
           "format",
+          "body_format",
+          "separator",
+          "missing_lead",
           "location"
         ],
         "variants": {}
@@ -5671,6 +5686,15 @@
         "format": {
           "policy": "source-state"
         },
+        "body_format": {
+          "policy": "source-state"
+        },
+        "separator": {
+          "policy": "source-state"
+        },
+        "missing_lead": {
+          "policy": "source-state"
+        },
         "location": {
           "policy": "named-basic-table-structure"
         }
@@ -5689,7 +5713,11 @@
           "halign",
           "valign",
           "style",
-          "location"
+          "location",
+          "spec_location",
+          "taken_spec_location",
+          "text",
+          "own_style"
         ],
         "variants": {}
       },
@@ -5722,6 +5750,18 @@
           "policy": "named-basic-table-structure"
         },
         "location": {
+          "policy": "source-state"
+        },
+        "spec_location": {
+          "policy": "source-state"
+        },
+        "taken_spec_location": {
+          "policy": "source-state"
+        },
+        "text": {
+          "policy": "source-state"
+        },
+        "own_style": {
           "policy": "source-state"
         }
       },

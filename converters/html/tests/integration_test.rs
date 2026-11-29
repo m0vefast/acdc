@@ -3530,7 +3530,9 @@ fn table_paragraphs_keep_boundaries_in_both_variants() -> Result<(), Error> {
     )?;
     for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
         let output = render_fixture_document(parsed.document(), variant, true)?;
-        assert!(output.contains(">First.\nSecond.</th>"), "{output}");
+        // A head cell is not partitioned: Asciidoctor 2.0.26 draws its text whole,
+        // `<th …>First.\n\nSecond.</th>` (table.rb:362-370, html5.rb:902-903).
+        assert!(output.contains(">First.\n\nSecond.</th>"), "{output}");
     }
     Ok(())
 }
