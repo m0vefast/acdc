@@ -743,6 +743,9 @@ where
                     for col in &mut row.columns {
                         (self.visit_location)(&mut col.location)?;
                         (self.visit_location)(&mut col.spec_location)?;
+                        if let Some(taken) = &mut col.taken_spec_location {
+                            (self.visit_location)(taken)?;
+                        }
                         if (self.visit_cell)(col)? {
                             self.blocks(&mut col.content)?;
                             if self.include_derived

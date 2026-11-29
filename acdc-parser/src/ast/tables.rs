@@ -76,6 +76,13 @@ impl<'doc> TableRef<'doc> {
         self.table.separator()
     }
 
+    /// The body does not open with its separator: the table recovers as Asciidoctor does
+    /// (`TableMissingLeadingSeparator`).
+    #[must_use]
+    pub fn missing_lead(self) -> bool {
+        self.table.missing_lead()
+    }
+
     /// The source span of a named block attribute's value, quotes excluded.
     #[must_use]
     pub fn attribute_value_location(self, name: &str) -> Option<LocationRef<'doc>> {
@@ -303,6 +310,14 @@ impl<'doc> TableCellRef<'doc> {
     #[must_use]
     pub fn spec_location(self) -> LocationRef<'doc> {
         LocationRef::new(&self.cell.spec_location)
+    }
+
+    /// While the table recovers ([`TableRef::missing_lead`]): the specifier the cell takes,
+    /// written before the separator that ends it; empty, at that separator, when there is none.
+    /// None for the last cell and in a table that does not recover.
+    #[must_use]
+    pub fn taken_spec_location(self) -> Option<LocationRef<'doc>> {
+        self.cell.taken_spec_location.as_ref().map(LocationRef::new)
     }
 }
 

@@ -434,6 +434,13 @@ pub(super) fn parse_table_block_impl<'input>(
                 } else {
                     state.create_empty_location(cell.start)
                 };
+                parsed.taken_spec_location = cell.taken_spec.map(|(from, to)| {
+                    if from < to {
+                        state.create_location(from, crate::grammar::utf8_utils::safe_decrement_offset(state.input, to))
+                    } else {
+                        state.create_empty_location(to)
+                    }
+                });
                 columns.push(parsed);
             }
         }
@@ -544,6 +551,7 @@ pub(super) fn parse_table_block_impl<'input>(
         .with_columns(column_formats)
         .with_format(format)
         .with_body(format_name, &separator)
+        .with_missing_lead(missing_lead.is_some())
         .with_presentation(&metadata, presentation_defaults);
 
     Ok(Block::DelimitedBlock(DelimitedBlock {

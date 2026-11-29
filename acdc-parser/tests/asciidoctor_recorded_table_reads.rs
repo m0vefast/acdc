@@ -91,6 +91,50 @@ fn tables_read_as_asciidoctor_reads_them() -> Result<(), Error> {
     Ok(())
 }
 
+/// While a table recovers, a cell takes the specifier before the separator that ends it
+/// (`close_cell`'s `take_cellspec`): the table says it recovers, each cell where that specifier
+/// is and where its closing separator starts; the last cell, closed by the table's end, takes
+/// none. A table opening with its separator says neither.
+#[test]
+fn a_recovering_table_names_the_specifier_each_cell_takes() -> Result<(), Error> {
+    type Taken = Option<(String, usize)>;
+    let read = |source: &str| -> Result<(bool, Vec<Taken>), Error> {
+        let parsed = parse(source, &Options::default())?;
+        let table = parsed
+            .document()
+            .descendants()
+            .find_map(|node| match node {
+                StructuralRef::Block(block) => match block.kind() {
+                    BlockKind::Table(table) => Some(table),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .ok_or("no table")?;
+        let taken = table
+            .header()
+            .into_iter()
+            .chain(table.rows())
+            .chain(table.footer())
+            .flat_map(|row| row.cells())
+            .map(|cell| {
+                cell.taken_spec_location().map(|loc| {
+                    let (start, end) = (loc.absolute_start(), loc.absolute_end());
+                    let text = if end < start { String::new() } else { source.get(start..=end).unwrap_or_default().to_string() };
+                    (text, end + 1)
+                })
+            })
+            .collect();
+        Ok((table.missing_lead(), taken))
+    };
+    let t = |s: &str, at: usize| Some((s.to_string(), at));
+    let recovering = "|===\nA ^| here 2+| a | b\n| x | y | z | w | v\n|===";
+    let want = vec![t("^", 8), t("2+", 17), t("", 21), t("", 25), t("", 29), t("", 33), t("", 37), t("", 41), None];
+    assert_eq!(read(recovering)?, (true, want));
+    assert_eq!(read("|===\n| A ^| B\n|===")?, (false, vec![None, None]));
+    Ok(())
+}
+
 const SEPARATORS: [(&str, &str); 13] = [
     ("[separator=`]", "`"),
     ("[separator=<]", "<"),

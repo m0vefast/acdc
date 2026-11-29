@@ -62,6 +62,7 @@ fn trimmed_cell(
         removed,
         spec,
         lead,
+        taken_spec: None,
     }
 }
 
@@ -623,6 +624,9 @@ pub(crate) struct ParsedCell {
     pub(crate) spec: CellSpecifier,
     /// Bytes of whitespace just before `content_start` that a literal PSV cell keeps.
     pub(crate) lead: usize,
+    /// While the table recovers: the specifier the cell takes, `[start, end)` before the
+    /// separator that ends it (empty at that separator when none); None for the last cell.
+    pub(crate) taken_spec: Option<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -766,7 +770,13 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize, missing_lead: &mu
         }
 
         let cell_start = base_offset + part.start;
+        // Where the separator that ends this cell starts; the last part has none.
+        let closing = parts
+            .get(i + 1)
+            .map(|next| base_offset + next.start - separator_width(text, next.start, separator));
+        let mut taken_spec = None;
         let (spec, spec_start) = if recovering {
+            taken_spec = closing.map(|end| (trailing_spec.as_ref().map_or(end, |(_, at)| *at), end));
             (trailing_spec.map_or_else(CellSpecifier::default, |(spec, _)| spec), cell_start)
         } else {
             let taken = match carried_spec.take() {
@@ -776,14 +786,9 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize, missing_lead: &mu
             carried_spec = trailing_spec;
             taken
         };
-        cells.push(trimmed_cell(
-            kept,
-            &part.removed,
-            cell_start,
-            Some(cell_start),
-            spec,
-            Some(spec_start),
-        ));
+        let mut cell = trimmed_cell(kept, &part.removed, cell_start, Some(cell_start), spec, Some(spec_start));
+        cell.taken_spec = taken_spec;
+        cells.push(cell);
     }
 
     cells

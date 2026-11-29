@@ -343,6 +343,10 @@ pub struct Table<'a> {
     /// What separates the body's cells, as the table was read.
     #[serde(skip)]
     separator: String,
+    /// The body does not open with its separator: Asciidoctor recovers
+    /// (`TableMissingLeadingSeparator`), each cell taking the specifier that follows it.
+    #[serde(skip)]
+    missing_lead: bool,
     pub(crate) location: Location,
 }
 
@@ -365,8 +369,22 @@ impl<'a> Table<'a> {
             format: crate::blocks::table::TableFormat::Psv,
             body_format: "psv",
             separator: "|".to_string(),
+            missing_lead: false,
             location,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_missing_lead(mut self, missing_lead: bool) -> Self {
+        self.missing_lead = missing_lead;
+        self
+    }
+
+    /// The body does not open with its separator: the table recovers as Asciidoctor does,
+    /// each cell taking the specifier written before the separator that ends it.
+    #[must_use]
+    pub fn missing_lead(&self) -> bool {
+        self.missing_lead
     }
 
     #[must_use]
@@ -512,6 +530,12 @@ pub struct TableCell<'a> {
     /// specifier opens no cell: an empty location at the cell's start.
     #[serde(skip)]
     pub(crate) spec_location: Location,
+    /// While its table recovers (`missing_lead`): the specifier the cell takes, written before
+    /// the separator that ends it, an empty location at that separator when there is none.
+    /// None for the last cell, which the table's end closes, and in a table that does not
+    /// recover.
+    #[serde(skip)]
+    pub(crate) taken_spec_location: Option<Location>,
     /// The cell's text as read: its content trimmed and its escaped separators unescaped.
     #[serde(skip)]
     pub(crate) text: &'a str,
@@ -569,6 +593,7 @@ impl<'a> TableCell<'a> {
             style,
             location: Location::default(),
             spec_location: Location::default(),
+            taken_spec_location: None,
             text: "",
             own_style: None,
         }
