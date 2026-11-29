@@ -1,13 +1,13 @@
-use std::{alloc::System, hint::black_box, sync::Arc};
+use std::{hint::black_box, sync::Arc};
 
 use acdc_parser::{
     Location, Position,
     ast::{LocationRef, PositionRef},
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 #[test]
 fn source_span_equality_retains_offsets_endpoints_and_include_chains_without_copying() {

@@ -1,14 +1,14 @@
-use std::{alloc::System, error::Error, hint::black_box};
+use std::{error::Error, hint::black_box};
 
 use acdc_parser::{
     Block, Bold, Document, FormattingForm, InlineNode, Location, Options, Paragraph,
     ast::{BlockKind, BlockRef, DocumentRef, StructuralRef},
     parse,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
+use acdc_thread_alloc::{Region, Stats, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 #[test]
 fn direct_field_reads_do_not_allocate() -> Result<(), Box<dyn Error>> {

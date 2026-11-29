@@ -1,6 +1,6 @@
 //! Concrete formatting owners transfer prepared content and retain identity presence.
 
-use std::{alloc::System, hint::black_box};
+use std::hint::black_box;
 
 use acdc_parser::{
     Bold, DoubleQuotedSpan, ElementId, FormattingForm, Highlight, InlineNode, Italic, Location,
@@ -10,10 +10,10 @@ use acdc_parser::{
         MonospaceRef, SingleQuotedSpanRef, SubscriptRef, SuperscriptRef,
     },
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

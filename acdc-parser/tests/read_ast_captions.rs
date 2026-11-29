@@ -1,4 +1,4 @@
-use std::{alloc::System, hint::black_box, num::NonZeroU32, ptr};
+use std::{hint::black_box, num::NonZeroU32, ptr};
 
 use acdc_parser::{
     Block, Caption, CaptionKind, CompatibilityMode, ContentAttribute, Document, Options,
@@ -6,10 +6,10 @@ use acdc_parser::{
     ast::{CaptionRef, DocumentRef, ReferenceTargetRef},
     parse,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

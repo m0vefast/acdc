@@ -6,13 +6,13 @@
 //! underlying work directly: allocation and reallocation counts plus requested
 //! bytes. Keep this file to one test because allocator regions are process-wide.
 
-use std::{alloc::System, fmt::Write as _, hint::black_box, path::Path};
+use std::{fmt::Write as _, hint::black_box, path::Path};
 
 use acdc_parser::{Error, Options, parse, parse_file};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
+use acdc_thread_alloc::{Region, Stats, ThreadCounting};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: ThreadCounting = ThreadCounting;
 
 // Requested allocation sizes can differ slightly across compiler targets due
 // to standard-library type layout. Keep this fixed tolerance small enough that

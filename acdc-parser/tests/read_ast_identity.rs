@@ -1,4 +1,4 @@
-use std::{alloc::System, hint::black_box};
+use std::hint::black_box;
 
 use acdc_parser::{
     Anchor, BlockMetadata, CompatibilityMode, Location, Options, Paragraph, SafeMode, Section,
@@ -9,10 +9,10 @@ use acdc_parser::{
     },
     parse, parse_file,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

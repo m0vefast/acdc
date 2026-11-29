@@ -1,6 +1,6 @@
 //! Detached catalog edits retain presence, derived snapshots and source lifetimes.
 
-use std::{alloc::System, fmt::Write, hint::black_box};
+use std::{fmt::Write, hint::black_box};
 
 use acdc_parser::{
     Block, Caption, Comment, CommentKind, CompatibilityMode, ContentAttribute, Location, Options,
@@ -8,10 +8,10 @@ use acdc_parser::{
     ast::{BlockKind, BlockRef, ReferenceTargetRef, TocEntryRef},
     parse,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

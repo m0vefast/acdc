@@ -5,12 +5,12 @@
 //! `#[global_allocator]` here does not affect other tests.
 
 use acdc_parser::{Options, parse, parse_file};
-use std::{alloc::System, error::Error, path::Path};
+use std::{error::Error, path::Path};
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: ThreadCounting = ThreadCounting;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -19,7 +19,7 @@ const MEASURED_ITERATIONS: usize = 200;
 // Allow fixed cache noise, but not one leaked collection per parse.
 const SLACK_BYTES: i64 = 1024;
 
-fn net_bytes_delta(region: &Region<'_, System>) -> i64 {
+fn net_bytes_delta(region: &Region) -> i64 {
     let change = region.change();
     let allocated = i64::try_from(change.bytes_allocated).unwrap_or(i64::MAX);
     let deallocated = i64::try_from(change.bytes_deallocated).unwrap_or(i64::MAX);

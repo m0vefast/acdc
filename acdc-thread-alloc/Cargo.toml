@@ -1,0 +1,13 @@
+[package]
+name = "acdc-thread-alloc"
+description = "Test allocator counting each thread's own allocations"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Not `[lints] workspace = true`: the workspace forbids `unsafe_code`, and a `GlobalAlloc` is an
+# `unsafe impl`. This crate is that one impl; every other crate keeps the forbid.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"

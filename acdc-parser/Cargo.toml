@@ -56,10 +56,9 @@ pretty_assertions.workspace = true
 proptest = "1.9"
 rstest.workspace = true
 tempfile.workspace = true
-# Tiny tracking global allocator for the `no_leak` integration test. Encapsulates
-# its own `unsafe impl GlobalAlloc` so the workspace `forbid(unsafe_code)` lint
-# stays untouched.
-stats_alloc = "0.1"
+# The allocation-counting tests' allocator: counts each thread's own allocations, and holds
+# the `unsafe impl GlobalAlloc` so the workspace `forbid(unsafe_code)` stays untouched here.
+acdc-thread-alloc = { path = "../acdc-thread-alloc" }
 # Integration tests must also capture events from the parser crate.
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 

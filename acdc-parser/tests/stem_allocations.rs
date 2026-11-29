@@ -1,10 +1,10 @@
-use std::{alloc::System, hint::black_box, process::Command};
+use std::{hint::black_box, process::Command};
 
 use acdc_parser::{Options, parse};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: ThreadCounting = ThreadCounting;
 
 #[test]
 fn stem_preprocessing_allocation_budgets() -> Result<(), Box<dyn std::error::Error>> {

@@ -53,6 +53,12 @@ fn tables_read_as_asciidoctor_reads_them() -> Result<(), Error> {
         ("8a sep backslash", "[separator=\"\\\\\"]\n|===\n\\a \\b\n|===".to_string(), vec![vec![cell("\\a \\b")]]),
         // A space is a separator: ` a b` is two cells.
         ("8b sep space", "[separator=\" \"]\n|===\n a b\n|===".to_string(), vec![vec![cell("a"), cell("b")]]),
+        // `| A | B` under a space: the `|` is text of its own cell, four of them.
+        (
+            "8c sep space no-lead",
+            "[separator=\" \"]\n|===\n| A | B\n|===".to_string(),
+            vec![vec![cell("|"), cell("A"), cell("|"), cell("B")]],
+        ),
         // A separator opening a line takes one character off it (`parse_table`'s `line.slice 1`),
         // the rest is the cell's (`doc/mole-check/2026-11-29-asciidoctor-truth-multichar-sep.txt`).
         (

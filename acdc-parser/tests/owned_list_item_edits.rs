@@ -1,11 +1,11 @@
 //! Selected item copies and transfers preserve prepared content and source state.
 
-use std::{alloc::System, hint::black_box};
+use std::hint::black_box;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

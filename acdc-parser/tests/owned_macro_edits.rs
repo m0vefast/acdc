@@ -1,16 +1,15 @@
 //! Prepared UI and reference edits preserve content and registration snapshots.
 
-use std::alloc::System;
 
 use acdc_parser::{
     Button, CompatibilityMode, ContentAttribute, InlineMacro, InlineNode, KeyboardShortcut,
     Location, MenuPath, Options, Plain,
     ast::{ButtonRef, ContentRef, InlineKind, KeyboardShortcutRef, MenuPathRef},
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

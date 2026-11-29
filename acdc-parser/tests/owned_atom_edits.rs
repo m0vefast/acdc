@@ -1,6 +1,6 @@
 //! Prepared atom edits retain text, interpretation flags, source spans and lifetimes.
 
-use std::{alloc::System, hint::black_box, sync::Arc};
+use std::{hint::black_box, sync::Arc};
 
 use acdc_parser::{
     CharacterReference, CharacterReferenceKind, CompatibilityMode, LineBreak, Location, Options,
@@ -12,10 +12,10 @@ use acdc_parser::{
     },
     parse,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

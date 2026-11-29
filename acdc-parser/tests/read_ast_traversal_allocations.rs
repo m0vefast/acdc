@@ -1,13 +1,13 @@
-use std::{alloc::System, hint::black_box};
+use std::hint::black_box;
 
 use acdc_parser::{
     Block, DelimitedBlock, DelimitedBlockType, Document, Location, Paragraph,
     ast::{BlockRef, DocumentRef},
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
+use acdc_thread_alloc::{Region, Stats, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 fn paragraph() -> Block<'static> {
     Block::Paragraph(Paragraph::new(Vec::new(), Location::default()))

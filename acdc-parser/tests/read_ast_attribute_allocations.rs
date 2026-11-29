@@ -1,10 +1,10 @@
-use std::{alloc::System, hint::black_box};
+use std::hint::black_box;
 
 use acdc_parser::{
     Bold, ContentAttribute, FormattingForm, Icon, InlineImage, InlineNode, Location, Plain, Source,
     ast::{AttributeValueRef, BoldRef, IconRef, InlineImageRef},
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[test]
 fn block_content_and_substitution_reads_do_not_allocate() -> Result<(), Box<dyn std::error::Error>>
@@ -48,7 +48,7 @@ fn block_content_and_substitution_reads_do_not_allocate() -> Result<(), Box<dyn 
 }
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 #[test]
 fn direct_attribute_reads_do_not_allocate_for_owned_text_or_content()

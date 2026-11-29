@@ -1,16 +1,16 @@
 //! Content copies and consuming transfers preserve inline values and title presence.
 
-use std::{alloc::System, fmt::Write, hint::black_box};
+use std::{fmt::Write, hint::black_box};
 
 use acdc_parser::{
     CompatibilityMode, ContentAttribute, InlineNode, Location, Options, Plain, Title,
     ast::{BlockKind, ContentRef, InlineKind},
     parse,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 

@@ -1,6 +1,6 @@
 //! Inline selection copies only the selected value; typed content exports native JSON.
 
-use std::{alloc::System, hint::black_box, process::ExitCode};
+use std::{hint::black_box, process::ExitCode};
 
 use acdc_parser::{
     self as parser, ContentAttribute, FormattingForm, InlineMacro, InlineNode, Location, Options,
@@ -8,10 +8,10 @@ use acdc_parser::{
     ast::{ContentRef, InlineKind, InlineRef},
 };
 use libtest_mimic::{Arguments, Trial};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use acdc_thread_alloc::{Region, ThreadCounting};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: ThreadCounting = ThreadCounting;
 
 type Error = Box<dyn std::error::Error>;
 
