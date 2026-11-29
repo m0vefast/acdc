@@ -1115,7 +1115,7 @@
                     {
                       "name": "text",
                       "type": "string",
-                      "value": "Note with [nested] brackets.",
+                      "value": "Note with [nested",
                       "location": [
                         {
                           "line": 29,
@@ -1123,7 +1123,7 @@
                         },
                         {
                           "line": 29,
-                          "col": 57
+                          "col": 46
                         }
                       ]
                     }
@@ -1135,22 +1135,22 @@
                     },
                     {
                       "line": 29,
-                      "col": 58
+                      "col": 47
                     }
                   ]
                 },
                 {
                   "name": "text",
                   "type": "string",
-                  "value": " after",
+                  "value": " brackets.",
                   "location": [
                     {
                       "line": 29,
-                      "col": 59
+                      "col": 48
                     },
                     {
                       "line": 29,
-                      "col": 64
+                      "col": 57
                     }
                   ]
                 }
@@ -1159,6 +1159,21 @@
                 {
                   "line": 29,
                   "col": 1
+                },
+                {
+                  "line": 29,
+                  "col": 58
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": " after]",
+              "location": [
+                {
+                  "line": 29,
+                  "col": 59
                 },
                 {
                   "line": 29,
@@ -2191,7 +2206,7 @@
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "Before footnote:[",
+                  "value": "Before footnote:[] after",
                   "location": [
                     {
                       "line": 52,
@@ -2199,7 +2214,7 @@
                     },
                     {
                       "line": 52,
-                      "col": 29
+                      "col": 36
                     }
                   ]
                 }
@@ -2208,21 +2223,6 @@
                 {
                   "line": 52,
                   "col": 1
-                },
-                {
-                  "line": 52,
-                  "col": 30
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": " after]",
-              "location": [
-                {
-                  "line": 52,
-                  "col": 31
                 },
                 {
                   "line": 52,

@@ -4122,21 +4122,6 @@
                           "col": 57
                         }
                       ]
-                    },
-                    {
-                      "name": "text",
-                      "type": "string",
-                      "value": "] after",
-                      "location": [
-                        {
-                          "line": 61,
-                          "col": 58
-                        },
-                        {
-                          "line": 61,
-                          "col": 64
-                        }
-                      ]
                     }
                   ],
                   "location": [
@@ -4146,18 +4131,18 @@
                     },
                     {
                       "line": 61,
-                      "col": 65
+                      "col": 58
                     }
                   ]
                 },
                 {
                   "name": "text",
                   "type": "string",
-                  "value": " end",
+                  "value": " after] end",
                   "location": [
                     {
                       "line": 61,
-                      "col": 66
+                      "col": 59
                     },
                     {
                       "line": 61,

@@ -293,6 +293,10 @@ pub(super) fn macro_bracket_document() -> impl Strategy<Value = (String, Option<
         1 => Just(("Sakbd:[", "]")),
         1 => Just(("Safootnote:[", "]")),
         1 => Just(("[[a2,", "]]")),
+        1 => Just(("[.r]#", "#")),
+        1 => Just(("[.r]*", "*")),
+        1 => Just(("footnote:[", "] https://e.org[Echo]")),
+        1 => Just(("anchor:a2[", "]xref:other[Echo]")),
     ];
     let word = |words: &'static [&'static str]| prop::sample::select(words.to_vec());
     (

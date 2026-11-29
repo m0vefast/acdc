@@ -867,8 +867,8 @@ fn asciidoctor_diff_macro_brackets() {
             let mut text = String::new();
             texts(&ours, &mut text);
             if text.contains(&format!("{}]", words[1])) {
-                // The outer close shows as text: the outer macro ended at the inner one's `]`.
-                red.entry(format!("{shape}: the inner `]` closed the outer macro")).or_insert(src);
+                // The outer close shows as text: the outer macro ended at an inner one's `]`.
+                red.entry(format!("{shape}: an inner `]` closed the outer macro")).or_insert(src);
             } else {
                 nested_kept += 1;
             }

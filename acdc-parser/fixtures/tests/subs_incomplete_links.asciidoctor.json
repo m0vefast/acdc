@@ -167,164 +167,100 @@
               ]
             },
             {
-              "name": "text",
-              "type": "string",
-              "value": "link:https://unfinished.example",
-              "location": [
-                {
-                  "line": 16,
-                  "col": 5
-                },
-                {
-                  "line": 16,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 16,
-                  "col": 36
-                },
-                {
-                  "line": 16,
-                  "col": 47
-                }
-              ]
-            },
-            {
-              "name": "span",
-              "type": "inline",
-              "variant": "strong",
-              "form": "constrained",
-              "inlines": [
-                {
-                  "name": "text",
-                  "type": "string",
-                  "value": "bold",
-                  "location": [
-                    {
-                      "line": 16,
-                      "col": 49
-                    },
-                    {
-                      "line": 16,
-                      "col": 52
-                    }
-                  ]
-                }
-              ],
-              "location": [
-                {
-                  "line": 16,
-                  "col": 48
-                },
-                {
-                  "line": 16,
-                  "col": 53
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": " and ",
-              "location": [
-                {
-                  "line": 16,
-                  "col": 54
-                },
-                {
-                  "line": 16,
-                  "col": 58
-                }
-              ]
-            },
-            {
-              "name": "ref",
-              "type": "inline",
-              "variant": "autolink",
-              "target": {
-                "type": "url",
-                "value": "https://valid.example"
-              },
-              "location": [
-                {
-                  "line": 16,
-                  "col": 59
-                },
-                {
-                  "line": 16,
-                  "col": 79
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": ".\nS02 ",
-              "location": [
-                {
-                  "line": 16,
-                  "col": 80
-                },
-                {
-                  "line": 17,
-                  "col": 4
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "link:https://unfinished.example",
-              "location": [
-                {
-                  "line": 17,
-                  "col": 5
-                },
-                {
-                  "line": 17,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 17,
-                  "col": 36
-                },
-                {
-                  "line": 17,
-                  "col": 47
-                }
-              ]
-            },
-            {
               "name": "ref",
               "type": "inline",
               "variant": "link",
               "target": {
                 "type": "url",
-                "value": "https://inner.example"
+                "value": "https://unfinished.example"
               },
               "inlines": [
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "Inner",
+                  "value": "Unfinished ",
+                  "location": [
+                    {
+                      "line": 16,
+                      "col": 37
+                    },
+                    {
+                      "line": 16,
+                      "col": 47
+                    }
+                  ]
+                },
+                {
+                  "name": "span",
+                  "type": "inline",
+                  "variant": "strong",
+                  "form": "constrained",
+                  "inlines": [
+                    {
+                      "name": "text",
+                      "type": "string",
+                      "value": "bold",
+                      "location": [
+                        {
+                          "line": 16,
+                          "col": 49
+                        },
+                        {
+                          "line": 16,
+                          "col": 52
+                        }
+                      ]
+                    }
+                  ],
+                  "location": [
+                    {
+                      "line": 16,
+                      "col": 48
+                    },
+                    {
+                      "line": 16,
+                      "col": 53
+                    }
+                  ]
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "value": " and https://valid.example.\nS02 ",
+                  "location": [
+                    {
+                      "line": 16,
+                      "col": 54
+                    },
+                    {
+                      "line": 17,
+                      "col": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "value": "link:https://unfinished.example",
                   "location": [
                     {
                       "line": 17,
-                      "col": 70
+                      "col": 5
+                    },
+                    {
+                      "line": 17,
+                      "col": 35
+                    }
+                  ]
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "value": "[Unfinished https://inner.example[Inner",
+                  "location": [
+                    {
+                      "line": 17,
+                      "col": 36
                     },
                     {
                       "line": 17,
@@ -335,8 +271,8 @@
               ],
               "location": [
                 {
-                  "line": 17,
-                  "col": 48
+                  "line": 16,
+                  "col": 5
                 },
                 {
                   "line": 17,

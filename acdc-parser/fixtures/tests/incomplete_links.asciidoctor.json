@@ -999,52 +999,22 @@
               ]
             },
             {
-              "name": "text",
-              "type": "string",
-              "value": "link:https://unfinished.example",
-              "location": [
-                {
-                  "line": 42,
-                  "col": 5
-                },
-                {
-                  "line": 42,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 42,
-                  "col": 36
-                },
-                {
-                  "line": 42,
-                  "col": 47
-                }
-              ]
-            },
-            {
               "name": "ref",
               "type": "inline",
               "variant": "link",
               "target": {
                 "type": "url",
-                "value": "https://inner.example"
+                "value": "https://unfinished.example"
               },
               "inlines": [
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "Inner",
+                  "value": "Unfinished https://inner.example[Inner",
                   "location": [
                     {
                       "line": 42,
-                      "col": 70
+                      "col": 37
                     },
                     {
                       "line": 42,
@@ -1056,7 +1026,7 @@
               "location": [
                 {
                   "line": 42,
-                  "col": 48
+                  "col": 5
                 },
                 {
                   "line": 42,
@@ -1890,52 +1860,22 @@
               ]
             },
             {
-              "name": "text",
-              "type": "string",
-              "value": "link:https://unfinished.example",
-              "location": [
-                {
-                  "line": 67,
-                  "col": 5
-                },
-                {
-                  "line": 67,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 67,
-                  "col": 36
-                },
-                {
-                  "line": 67,
-                  "col": 47
-                }
-              ]
-            },
-            {
               "name": "ref",
               "type": "inline",
-              "variant": "mailto",
+              "variant": "link",
               "target": {
                 "type": "url",
-                "value": "mailto:inner@example.org"
+                "value": "https://unfinished.example"
               },
               "inlines": [
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "Mail",
+                  "value": "Unfinished mailto:inner@example.org[Mail",
                   "location": [
                     {
                       "line": 67,
-                      "col": 73
+                      "col": 37
                     },
                     {
                       "line": 67,
@@ -1947,7 +1887,7 @@
               "location": [
                 {
                   "line": 67,
-                  "col": 48
+                  "col": 5
                 },
                 {
                   "line": 67,
@@ -2002,95 +1942,69 @@
               ]
             },
             {
-              "name": "text",
-              "type": "string",
-              "value": "link:https://unfinished.example",
-              "location": [
-                {
-                  "line": 69,
-                  "col": 5
-                },
-                {
-                  "line": 69,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 69,
-                  "col": 36
-                },
-                {
-                  "line": 69,
-                  "col": 47
-                }
-              ]
-            },
-            {
-              "name": "indexterm",
+              "name": "ref",
               "type": "inline",
-              "term": [
-                {
-                  "name": "text",
-                  "type": "string",
-                  "value": "Term",
-                  "location": [
-                    {
-                      "line": 69,
-                      "col": 50
-                    },
-                    {
-                      "line": 69,
-                      "col": 53
-                    }
-                  ]
-                }
-              ],
-              "visible": true,
-              "location": [
-                {
-                  "line": 69,
-                  "col": 48
-                },
-                {
-                  "line": 69,
-                  "col": 55
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": " ",
-              "location": [
-                {
-                  "line": 69,
-                  "col": 56
-                },
-                {
-                  "line": 69,
-                  "col": 56
-                }
-              ]
-            },
-            {
-              "name": "footnote",
-              "type": "inline",
-              "id": "one",
+              "variant": "link",
+              "target": {
+                "type": "url",
+                "value": "https://unfinished.example"
+              },
               "inlines": [
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "Only note.",
+                  "value": "Unfinished ",
                   "location": [
                     {
                       "line": 69,
-                      "col": 70
+                      "col": 37
+                    },
+                    {
+                      "line": 69,
+                      "col": 47
+                    }
+                  ]
+                },
+                {
+                  "name": "indexterm",
+                  "type": "inline",
+                  "term": [
+                    {
+                      "name": "text",
+                      "type": "string",
+                      "value": "Term",
+                      "location": [
+                        {
+                          "line": 69,
+                          "col": 50
+                        },
+                        {
+                          "line": 69,
+                          "col": 53
+                        }
+                      ]
+                    }
+                  ],
+                  "visible": true,
+                  "location": [
+                    {
+                      "line": 69,
+                      "col": 48
+                    },
+                    {
+                      "line": 69,
+                      "col": 55
+                    }
+                  ]
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "value": " footnote:one[Only note.",
+                  "location": [
+                    {
+                      "line": 69,
+                      "col": 56
                     },
                     {
                       "line": 69,
@@ -2102,7 +2016,7 @@
               "location": [
                 {
                   "line": 69,
-                  "col": 57
+                  "col": 5
                 },
                 {
                   "line": 69,
@@ -2145,6 +2059,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "one",
+              "unresolved": true,
               "location": [
                 {
                   "line": 71,
