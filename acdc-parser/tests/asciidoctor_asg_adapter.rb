@@ -225,6 +225,10 @@ module Blocks
                     elsif cell.style == :literal
                       # One <pre>, blank lines and all, even when empty (html5 converter).
                       [{ 'name' => 'paragraph', 'inlines' => Inlines.parse(cell.text) }]
+                    elsif section == :head
+                      # A head cell is not partitioned (table.rb:362-370: `content` is not for the
+                      # head row); the html5 converter draws its `text` whole (html5.rb:902-903).
+                      (text = cell.text).empty? ? [] : [{ 'name' => 'paragraph', 'inlines' => Inlines.parse(text) }]
                     else
                       # `Table::Cell#content` (table.rb:371): whether the cell splits is
                       # read on the RAW text, the split is made on the substituted text —

@@ -417,6 +417,7 @@ pub(super) fn parse_table_block_impl<'input>(
                     content_start,
                     &removed,
                     &spec,
+                    is_header_row,
                     &mut prepared,
                 )?;
                 parsed.text = cell_content;
@@ -654,11 +655,83 @@ fn simple_cell_nodes(nodes: &[InlineNode<'_>]) -> bool {
     })
 }
 
+/// One paragraph of a normal cell, `content[start..end]`; with `prepared`, kept for the
+/// cell's duplicates.
+pub(super) fn cell_paragraph<'a>(
+    state: &mut ParserState<'a>,
+    start: usize,
+    end: usize,
+    offset: usize,
+    content: &'a str,
+    prepared: &mut Option<Vec<PreparedTableCellParagraph<'a>>>,
+) -> Result<Block<'a>, Error> {
+    if let Some(prepared) = prepared.as_mut() {
+        let mut paragraph = PreparedTableCellParagraph::new(state, start, end, offset, content)?;
+        let parsed = paragraph.parse(state);
+        if let Ok(block) = &parsed {
+            paragraph.retain_simple_content(block);
+        }
+        prepared.push(paragraph);
+        parsed
+    } else {
+        let (content, _) = crate::grammar::inline_processing::process_inlines(
+            state,
+            &BlockParsingMetadata::new(state.options.compatibility_mode),
+            start,
+            end,
+            offset,
+            content,
+        )?;
+        Ok(Block::Paragraph(Paragraph::new(
+            content,
+            state.create_block_location(start, end, offset),
+        )))
+    }
+}
+
+/// Where a normal cell's paragraphs lie in `content`, as Asciidoctor 2.0.26 reads them
+/// (`Table::Cell#content`, table.rb:371-386): a head cell is one paragraph (table.rb:362-370,
+/// html5.rb:902-903 draw its `text` whole); a body or foot cell splits only when its source
+/// holds a blank line (table.rb:374), at the blank lines of its substituted text
+/// (table.rb:375). `None`: the grammar's split at the source's blank lines.
+fn normal_cell_paragraphs<'a>(
+    content: &'a str,
+    state: &mut ParserState<'a>,
+    offset: usize,
+    head: bool,
+) -> Result<Option<Vec<std::ops::Range<usize>>>, Error> {
+    let start = content.len() - content.trim_start_matches(['\n', '\r']).len();
+    let end = content.trim_end_matches(['\n', '\r']).len().max(start);
+    if start == end {
+        return Ok(Some(Vec::new()));
+    }
+    let text = &content[start..end];
+    let blank_line = text.contains("\n\n") || text.contains("\n\r\n");
+    if head || !blank_line {
+        return Ok(Some(vec![start..end]));
+    }
+    let metadata = BlockParsingMetadata::new(state.options.compatibility_mode);
+    let ranges = crate::grammar::inline_processing::substituted_paragraph_ranges(
+        state, &metadata, start, end, offset, content,
+    )?;
+    if ranges.is_none() {
+        state.add_warning(Warning::new(
+            WarningKind::TableCellBreakUnmapped,
+            Some(state.create_error_source_location(state.create_location(
+                start + offset,
+                crate::grammar::utf8_utils::safe_decrement_offset(state.input, end + offset),
+            ))),
+        ));
+    }
+    Ok(ranges)
+}
+
 fn parse_normal_cell<'a>(
     content: &'a str,
     state: &mut ParserState<'a>,
     offset: usize,
     reuse: bool,
+    head: bool,
     prepared: &mut Option<Vec<PreparedTableCellParagraph<'a>>>,
 ) -> Result<Vec<Block<'a>>, Error> {
     if let Some(paragraphs) = prepared {
@@ -671,7 +744,15 @@ fn parse_normal_cell<'a>(
             .collect();
     }
     let mut capture = reuse.then(Vec::new);
-    let result = document_parser::blocks_for_table_cell(content, state, offset, &mut capture);
+    let result = match normal_cell_paragraphs(content, state, offset, head)? {
+        Some(ranges) => Ok(ranges
+            .into_iter()
+            .map(|range| cell_paragraph(state, range.start, range.end, offset, &content[range], &mut capture))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect()),
+        None => document_parser::blocks_for_table_cell(content, state, offset, &mut capture),
+    };
     if result.as_ref().is_ok_and(Result::is_ok) {
         *prepared = capture;
     }
@@ -695,16 +776,17 @@ fn parse_table_cell<'a>(
     cell_start_offset: usize,
     removed: &[usize],
     spec: &CellSpecifier,
+    head: bool,
     prepared: &mut Option<Vec<PreparedTableCellParagraph<'a>>>,
 ) -> Result<TableCell<'a>, Error> {
     if removed.is_empty() {
-        return parse_table_cell_at(content, state, cell_start_offset, spec, prepared);
+        return parse_table_cell_at(content, state, cell_start_offset, spec, head, prepared);
     }
     let origin = ContentOrigin::new(removed.iter().map(|&at| (at, 1)), cell_start_offset);
     origin.parse(
         content,
         state,
-        |state| parse_table_cell_at(content, state, 0, spec, prepared),
+        |state| parse_table_cell_at(content, state, 0, spec, head, prepared),
         |cell, visit| {
             location_walk::walk_block_locations_mut(&mut cell.content, visit);
             for footnote in cell.footnotes.iter_mut().flatten() {
@@ -722,6 +804,7 @@ fn parse_table_cell_at<'a>(
     state: &mut ParserState<'a>,
     cell_start_offset: usize,
     spec: &CellSpecifier,
+    head: bool,
     prepared: &mut Option<Vec<PreparedTableCellParagraph<'a>>>,
 ) -> Result<TableCell<'a>, Error> {
     // Literal cells keep their source text intact. Unlike listing blocks, they
@@ -806,6 +889,7 @@ fn parse_table_cell_at<'a>(
             state,
             cell_start_offset,
             spec.is_duplication && spec.duplication_count > 1,
+            head,
             prepared,
         ))
     }

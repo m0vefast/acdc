@@ -346,6 +346,84 @@ fn preprocess_inline_content<'a>(
     Ok((location, processed))
 }
 
+/// Where a normal table cell splits into paragraphs, as Asciidoctor 2.0.26 reads it
+/// (`Table::Cell#content`, table.rb:374-375): at each run of blank lines in the cell's
+/// substituted text. `content[start..end]` is the cell's text; the caller has seen a
+/// blank line in its source (table.rb:374). Returns each paragraph's range in
+/// `content`, or `None` when a break does not land on line ends of the source (a
+/// passthrough or an attribute value holding the blank line).
+pub(super) fn substituted_paragraph_ranges<'a>(
+    state: &mut ParserState<'a>,
+    metadata: &BlockParsingMetadata,
+    start: usize,
+    end: usize,
+    offset: usize,
+    content: &'a str,
+) -> Result<Option<Vec<Range<usize>>>, Error> {
+    let (_, processed) = preprocess_inline_content(
+        state,
+        start,
+        end,
+        offset,
+        &content[start..end],
+        metadata.substitutions,
+    )?;
+    if processed
+        .passthroughs
+        .iter()
+        .any(|passthrough| passthrough.text.is_some_and(|text| text.contains("\n\n")))
+    {
+        return Ok(None);
+    }
+    let base = start + offset;
+    // A part ends before an empty attribute that closes it; a line feed or a part's
+    // first byte lies past the empty attributes before it.
+    let to_source = |at: usize| -> Result<usize, Error> {
+        Ok(processed.source_map.map_position(base + at)? - offset)
+    };
+    let to_source_past_empty = |at: usize| -> Result<usize, Error> {
+        Ok(processed.source_map.map_token_position(base + at)? - offset)
+    };
+    let text = processed.text.as_bytes();
+    let mut ranges = Vec::new();
+    let mut part_start = 0;
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] != b'\n' {
+            i += 1;
+            continue;
+        }
+        let run_start = if i > 0 && text[i - 1] == b'\r' { i - 1 } else { i };
+        let mut run_end = i;
+        let mut line_feeds = 0;
+        while run_end < text.len() && matches!(text[run_end], b'\n' | b'\r') {
+            line_feeds += usize::from(text[run_end] == b'\n');
+            run_end += 1;
+        }
+        if line_feeds >= 2 {
+            // Each line feed of the break is one of the source's own, not an attribute's value.
+            for at in (run_start..run_end).filter(|&at| text[at] == b'\n') {
+                if content.as_bytes().get(to_source_past_empty(at)?) != Some(&b'\n') {
+                    return Ok(None);
+                }
+            }
+            let (from, to) = (to_source(run_start)?, to_source_past_empty(run_end)?);
+            if from >= to {
+                return Ok(None);
+            }
+            if run_start > part_start {
+                ranges.push(to_source_past_empty(part_start)?..from);
+            }
+            part_start = run_end;
+        }
+        i = run_end;
+    }
+    if text.len() > part_start {
+        ranges.push(to_source_past_empty(part_start)?..end);
+    }
+    Ok(Some(ranges))
+}
+
 /// Extract the inline-parsable text from a `ProcessedContent` at `'a`.
 /// `Cow::Borrowed` preserves the outer lifetime directly; `Cow::Owned` is
 /// interned into the parser arena so downstream `InlineNode`s can carry `'a`.

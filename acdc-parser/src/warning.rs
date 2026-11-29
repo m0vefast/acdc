@@ -39,6 +39,7 @@ impl Warning {
             WarningKind::TableUnknownFormat { .. } => "table-unknown-format",
             WarningKind::TableIncompleteRow => "table-incomplete-row",
             WarningKind::TableMissingLeadingSeparator => "table-missing-leading-separator",
+            WarningKind::TableCellBreakUnmapped => "table-cell-break-unmapped",
             WarningKind::TableCellOverflow { .. } => "table-cell-overflow",
             WarningKind::TableColumnCount { .. } => "table-column-count",
             WarningKind::NonStandardAuthorLine { .. } => "non-standard-author-line",
@@ -110,6 +111,9 @@ impl Warning {
             WarningKind::TableMissingLeadingSeparator => {
                 Some("Open the table body with its cell separator.")
             }
+            WarningKind::TableCellBreakUnmapped => Some(
+                "Write the cell's paragraph breaks as blank lines of its own text, not inside a passthrough or an attribute value.",
+            ),
             WarningKind::TableCellOverflow { .. } | WarningKind::TableColumnCount { .. } => Some(
                 "Adjust the `cols` attribute or the row's cells/spans so each row occupies the configured number of columns.",
             ),
@@ -256,6 +260,12 @@ pub enum WarningKind {
     /// (asciidoctor `close_cell`).
     #[error("table missing leading separator; recovering automatically")]
     TableMissingLeadingSeparator,
+
+    /// A normal cell's substituted text breaks into paragraphs where its source has no
+    /// line ends (a passthrough or an attribute value holds the blank line), so the cell
+    /// was split at the blank lines of its source instead (asciidoctor table.rb:375).
+    #[error("table cell paragraph break falls inside substituted text; split at the source's blank lines")]
+    TableCellBreakUnmapped,
 
     /// A table row contained a cell/span that exceeded the configured column
     /// count, so the row was dropped.

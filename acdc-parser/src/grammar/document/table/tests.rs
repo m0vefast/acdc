@@ -36,8 +36,8 @@ fn repeated_cells_match_independent_parsing_and_semantic_effects(
         let mut repeated = state(source, mode)?;
         let mut prepared = None;
         for _ in 0..100 {
-            let expected = parse_normal_cell(source, &mut independent, 0, false, &mut None)?;
-            let actual = parse_normal_cell(source, &mut repeated, 0, true, &mut prepared)?;
+            let expected = parse_normal_cell(source, &mut independent, 0, false, false, &mut None)?;
+            let actual = parse_normal_cell(source, &mut repeated, 0, true, false, &mut prepared)?;
             assert_eq!(actual, expected, "{source}");
         }
         assert_eq!(

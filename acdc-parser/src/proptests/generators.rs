@@ -232,6 +232,8 @@ fn psv_cell(sep: char) -> impl Strategy<Value = String> {
         1 => (any_word(), any_word()).prop_map(|(a, b)| format!("{a}\n\n{b}")),
         1 => (any_word(), any_word()).prop_map(|(a, b)| format!("{a}\n{{blank}}\n{b}")),
         1 => (any_word(), any_word(), any_word()).prop_map(|(a, b, c)| format!("{a}\n{{blank}}\n{b}\n\n{c}")),
+        // A part that substitutes to nothing is no paragraph (table.rb:375 splits the substituted text).
+        1 => (any_word(), any_word()).prop_map(|(a, b)| format!("{a}\n\n{{blank}}\n\n{b}")),
         // Leading indentation: on the line after the separator, and on the separator's line.
         1 => any_word().prop_map(|a| format!("\n  {a}")),
         1 => any_word().prop_map(|a| format!("  {a}")),
