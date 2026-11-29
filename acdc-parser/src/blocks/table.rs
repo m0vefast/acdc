@@ -767,10 +767,16 @@ fn scan_cells(text: &str, separator: &str, base_offset: usize) -> Vec<ParsedCell
 /// of line (`close_open_cell`), or at the end of the table.
 fn first_row_column_count(cells: &[ParsedCell], text: &str, base_offset: usize, separator: &str) -> usize {
     let separator_len = separator.chars().next().map_or(1, char::len_utf8);
+    // `parse_cellspec line, :start` reads the text before a line's first separator only: a cell
+    // whose separator follows another on its line does not open the line (`separator=" "`).
     let opens_line = |cell: &ParsedCell| {
         let delimiter = cell.start - base_offset - separator_len;
         let line_start = text[..delimiter].rfind('\n').map_or(0, |n| n + 1);
-        let spec = text[line_start..delimiter].trim_start_matches([' ', '\t']);
+        let before = &text[line_start..delimiter];
+        if before.contains(separator) {
+            return false;
+        }
+        let spec = before.trim_start_matches([' ', '\t']);
         spec.is_empty() || CellSpecifier::parse(spec).1 == spec.len()
     };
     let row_end = cells.iter().skip(1).position(opens_line).map_or(cells.len(), |n| n + 1);
@@ -869,8 +875,9 @@ fn group_cells_into_rows(
     let mut row: Vec<ParsedCell> = Vec::new();
 
     for cell in cells {
+        // `0*` places no copy: asciidoctor's `1.upto(repeat)` with `repeat` 0 (`table.rb` `close_cell`).
         let copies = if cell.spec.is_duplication {
-            cell.spec.duplication_count.max(1)
+            cell.spec.duplication_count
         } else {
             1
         };

@@ -1622,6 +1622,39 @@ impl Preprocessor {
         source_origin: Option<&SourceOrigin>,
         options: &mut Options<'_>,
     ) -> Result<PreprocessorResult<'input>, Error> {
+        // A byte-order mark opening the input is no text (Asciidoctor `prepare_source_string`
+        // drops it from a string as from a file). Every location still names the input's bytes:
+        // the buffer is read as the input past the mark.
+        let Some(rest) = input.strip_prefix('\u{feff}') else {
+            return self.process_unmarked(input, source_origin, options);
+        };
+        let mark = input.len() - rest.len();
+        let mut result = self.process_unmarked(rest, source_origin, options)?;
+        for range in &mut result.source_ranges {
+            if range.file_chain.is_empty() {
+                range.source_start_offset += mark;
+            }
+        }
+        // Lowest priority: the ranges an include or an edit recorded stay the innermost.
+        result.source_ranges.insert(0, SourceRange {
+            start_offset: 0,
+            end_offset: result.text.len(),
+            file: source_origin.and_then(|origin| origin.as_path().map(Path::to_path_buf)),
+            file_chain: Vec::new(),
+            start_line: 1,
+            source_start_offset: mark,
+            column_shift: 0,
+            stands_for: None,
+        });
+        Ok(result)
+    }
+
+    fn process_unmarked<'input>(
+        &self,
+        input: &'input str,
+        source_origin: Option<&SourceOrigin>,
+        options: &mut Options<'_>,
+    ) -> Result<PreprocessorResult<'input>, Error> {
         let normalized = Preprocessor::normalize(input);
         let setext = crate::grammar::setext::is_enabled(options.compatibility_mode);
         let front_matter = options
