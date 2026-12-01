@@ -583,8 +583,23 @@ fn annotate_offsets(value: &mut serde_json::Value, positions: &acdc_parser::Sour
             }
         }
         serde_json::Value::Array(items) => {
-            for item in items {
+            for item in items.iter_mut() {
                 annotate_offsets(item, positions);
+            }
+            // A location of nothing (`[start, end]`, its end before its start) stands right after
+            // its end's character (`SourcePositions::span`).
+            let at = |p: &serde_json::Value| {
+                if p.get("file").is_some() {
+                    return None;
+                }
+                Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?))
+            };
+            if let [start, end] = items.as_mut_slice()
+                && let (Some(s), Some(e)) = (at(start), at(end))
+                && e < s
+                && let (Some(span), Some(object)) = (positions.utf16_span(s, e), start.as_object_mut())
+            {
+                object.insert("offset".into(), serde_json::json!(span.start));
             }
         }
         _ => {}

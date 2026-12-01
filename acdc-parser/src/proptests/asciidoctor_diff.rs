@@ -492,21 +492,20 @@ fn acdc_cell_sources(src: &str) -> Result<Vec<Vec<String>>, String> {
         for row in table.header().into_iter().chain(table.rows()).chain(table.footer()) {
             for cell in row.cells() {
                 let loc = cell.location();
-                // The input bytes a position stands at, as every reader of a location reads them.
-                let at = |p: crate::ast::PositionRef<'_>| positions.byte(usize::try_from(p.line()).ok()?, usize::try_from(p.column()).ok()?);
-                let start = at(loc.start()).ok_or("cell start out of range")?;
-                let end = at(loc.end()).ok_or("cell end out of range")?;
-                let text = if end < start {
+                // The input bytes the location covers, as every reader of a location reads them.
+                let at = |p: crate::ast::PositionRef<'_>| Some((usize::try_from(p.line()).ok()?, usize::try_from(p.column()).ok()?));
+                let span = at(loc.start()).zip(at(loc.end())).and_then(|(s, e)| positions.span(s, e)).ok_or("cell span out of range")?;
+                let start = span.start;
+                let text = if span.is_empty() {
                     // An empty cell is located right after the byte that opens it: its
                     // separator, a CSV field's opening quote, or the line break before a field.
-                    let opener = src.get(end..start).ok_or("cell span out of range")?;
-                    if opener.chars().count() != 1 || !(opener.starts_with(sep) || opener == "\n" || (sep == ',' && opener == "\"")) {
+                    let opener = src.get(..start).and_then(|s| s.chars().next_back()).ok_or("cell span out of range")?;
+                    if !(opener == sep || opener == '\n' || (sep == ',' && opener == '"')) {
                         return Err("an empty cell not located right after its separator".to_string());
                     }
                     String::new()
                 } else {
-                    let width = src.get(end..).and_then(|s| s.chars().next()).map_or(0, char::len_utf8);
-                    src.get(start..end + width).ok_or("cell span out of range")?.to_string()
+                    src.get(span).ok_or("cell span out of range")?.to_string()
                 };
                 let quoted = start > 0 && src.as_bytes().get(start - 1) == Some(&b'"');
                 let text = if sep == ',' && text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
@@ -806,6 +805,8 @@ fn asciidoctor_diff_blank_cells() {
         "|===\n|a |b |   \n|===\n",
         "|===\n|a |b |\n|===\n",
         "|===\n|a |b |\t\n|===\n",
+        "|===\r\n|a |b |\r\n|c ||d\r\n|===\r\n",
+        "|===\r\n|a |b |  \r\n|c |d |e\r\n|===\r\n",
         "[cols=\"3*\"]\n|===\n|  |a |b\n|===\n",
         "[cols=\"3*\"]\n|===\n|a 2+|   \n|===\n",
         "[cols=\"3*\"]\n|===\n|a 2+|\n|===\n",

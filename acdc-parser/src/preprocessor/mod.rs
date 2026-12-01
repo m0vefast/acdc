@@ -858,10 +858,10 @@ impl<'a> SourcePositions<'a> {
         let line_text = &self.input[start..next];
         let content = line_text.strip_suffix('\n').unwrap_or(line_text);
         let read = self.read.as_ref().and_then(|read| read.get(index).copied()).unwrap_or_else(|| content.chars().count());
-        if column > read {
+        if column >= read {
             return Some(start + content.len());
         }
-        Some(content.char_indices().nth(column).map_or(start + content.len(), |(at, _)| start + at))
+        content.char_indices().nth(column).map(|(at, _)| start + at)
     }
 
     /// [`Self::byte`] counted in UTF-16 code units.
@@ -870,6 +870,28 @@ impl<'a> SourcePositions<'a> {
         let byte = self.byte(line, column)?;
         let index = line - 1;
         Some(self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count())
+    }
+
+    /// The bytes a location from `start` to `end` (`(line, column)`, its end inclusive) covers,
+    /// end exclusive. A location of nothing (its end before its start) is empty right after its
+    /// end's character: where the parser read nothing, never past bytes it dropped there.
+    #[must_use]
+    pub fn span(&self, start: (usize, usize), end: (usize, usize)) -> Option<std::ops::Range<usize>> {
+        let from = self.byte(start.0, start.1)?;
+        let last = self.byte(end.0, end.1)?;
+        let to = if end.1 == 0 { last } else { last + self.input[last..].chars().next()?.len_utf8() };
+        Some(if end < start { to..to } else { from..to.max(from) })
+    }
+
+    /// [`Self::span`] counted in UTF-16 code units.
+    #[must_use]
+    pub fn utf16_span(&self, start: (usize, usize), end: (usize, usize)) -> Option<std::ops::Range<usize>> {
+        let span = self.span(start, end)?;
+        let utf16 = |byte: usize| {
+            let index = self.starts.partition_point(|&s| s <= byte).saturating_sub(1);
+            self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count()
+        };
+        Some(utf16(span.start)..utf16(span.end))
     }
 
     /// Where each line ends, in UTF-16 code units: its content's end, then the next line's
