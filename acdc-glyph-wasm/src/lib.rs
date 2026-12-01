@@ -648,10 +648,34 @@ fn document_envelope(
 /// Returns `{ ok: true, value: <Document ASG>, warnings: [...] }` on success,
 /// `{ ok: false, error }` on failure. `safe_mode` accepts `"unsafe"` (default),
 /// `"safe"`, `"server"`, `"secure"`.
+///
+/// `attributes`: the application's attributes (`Options::with_attributes`), a JS object of
+/// name → value, `false` for an attribute unset; absent for none.
 #[wasm_bindgen]
-pub fn parse_block(source: &str, safe_mode: Option<String>) -> Result<JsValue, JsValue> {
+pub fn parse_block(source: &str, safe_mode: Option<String>, attributes: Option<js_sys::Object>) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
-    document_envelope(source, None, options_builder(safe_mode.as_deref()).build())
+    let builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
+    document_envelope(source, None, builder.build())
+}
+
+/// `builder` with the application's attributes from a JS object of name → string, `true` for
+/// a bare one, `false` for one unset; unchanged with none.
+fn with_js_attributes(builder: OptionsBuilder<'static>, attributes: Option<js_sys::Object>) -> Result<OptionsBuilder<'static>, String> {
+    let Some(attributes) = attributes else { return Ok(builder) };
+    let map: serde_json::Map<String, serde_json::Value> = serde_wasm_bindgen::from_value(attributes.into()).map_err(|e| format!("attributes: {e}"))?;
+    let mut pairs = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        let value = match value {
+            serde_json::Value::String(s) => acdc_parser::AttributeValue::String(s.into()),
+            serde_json::Value::Bool(b) => acdc_parser::AttributeValue::Bool(b),
+            other => return Err(format!("attribute {name}: not a string or a boolean: {other}")),
+        };
+        pairs.push((name, value));
+    }
+    Ok(builder.with_attributes(pairs))
 }
 
 /// Parse a fragment of inline AsciiDoc and return the inline nodes, in the
@@ -694,12 +718,17 @@ pub fn parse_block_with_resolver(
     safe_mode: Option<String>,
     virtual_current_file: String,
     js_resolver: js_sys::Function,
+    attributes: Option<js_sys::Object>,
 ) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
+    let builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
     // The page is the file the vault holds (asciidoctor `load_file`): it sets `docfile`,
     // `docdir`, `docname`, anchors relative includes and names itself in an unresolved
     // include's line.
-    let options = options_builder(safe_mode.as_deref())
+    let options = builder
         .with_include_loader(IncludeLoader::custom(JsIncludeProvider {
             callback: js_resolver,
         }))
