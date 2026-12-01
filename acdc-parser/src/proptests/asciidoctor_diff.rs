@@ -531,6 +531,14 @@ fn acdc_cell_sources(src: &str) -> Result<Vec<Vec<String>>, String> {
                 } else {
                     src.get(span).ok_or("cell span out of range")?.to_string()
                 };
+                // A line comment the text runs over is not read (asciidoctor reads a table's
+                // lines with `skip_line_comments`); the location covers the bytes written.
+                let text = text
+                    .split_inclusive('\n')
+                    .enumerate()
+                    .filter(|(i, l)| *i == 0 || !(l.starts_with("//") && !l.starts_with("///")))
+                    .map(|(_, l)| l)
+                    .collect::<String>();
                 let quoted = start > 0 && src.as_bytes().get(start - 1) == Some(&b'"');
                 let text = if sep == ',' && text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
                     text[1..text.len() - 1].replace("\"\"", "\"")
@@ -860,6 +868,48 @@ fn asciidoctor_diff_blank_cells() {
         })
         .collect();
     assert!(wrong.is_empty(), "{} of {} blank-cell tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// A line comment wherever a table body can hold one — after a blank line or directly after a
+/// cell, commenting out whole cells (`//|x`), inside a cell's text, several in a row, first and
+/// last in the body, in an `a` cell, in CSV / TSV / DSV and under a custom separator — and `///`,
+/// which is no comment: asciidoctor drops every comment line before it reads the table
+/// (`read_lines_until` `skip_line_comments`).
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_line_comments() {
+    let cases = [
+        "|===\n|a |b\n\n|x\n|y\n\n//|p\n//|q\n\n|c\n|d\n|===\n",
+        "|===\n|a |b\n\n|x\n|y\n//|p\n//|q\n|c\n|d\n|===\n",
+        "|===\n|a\n|b\n// note\n|c\n|d\n|===\n",
+        "|===\n|a\n|b\n//\n\n|c\n|d\n|===\n",
+        "|===\n|one\ntwo\n// gone\nthree |b\n|===\n",
+        "|===\n|one\n\n// gone\n\nthree |b\n|===\n",
+        "|===\n// first\n|a |b\n|c |d\n// last\n|===\n",
+        "|===\n|a |b\n\n//|x |y\n\n|c |d\n|===\n",
+        "|===\n|a |b\n/// kept\n|c |d\n|===\n",
+        "[cols=\"5*\"]\n|===\n|h1 |h2 |h3 |h4 |h5\n\n|a\n|b\n|c\n|d\n|e +\nmore\n\n//|f\n//|g\n//|h\n//|i\n//|j\n\n|k\n|l\n|m\n|n\n|o\n|===\n",
+        "|===\na|first\n\n// gone\n\nsecond |b\n|===\n",
+        "[cols=\"a\"]\n|===\n|* Cell item\n+\n// Cell comment.\nCell paragraph.\n|===\n",
+        "[cols=\"a\"]\n|===\n|* one\n* two\n\n//-\n\n. three\n|===\n",
+        "[format=csv]\n|===\na,b\n// gone\nc,d\n|===\n",
+        "[format=csv]\n|===\na,\"x\n// gone\ny\"\nc,d\n|===\n",
+        "[format=tsv]\n|===\na\tb\n// gone\nc\td\n|===\n",
+        "[format=dsv]\n|===\na:b\n// gone\nc:d\n|===\n",
+        "[separator=!]\n|===\n!a !b\n\n//!x !y\n\n!c !d\n|===\n",
+    ];
+    let mut asciidoctor = Asciidoctor::spawn();
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|src| {
+            let verdict = judge_table(&mut asciidoctor, src);
+            match verdict {
+                Verdict::NoOracle => Some(format!("{src:?}: asciidoctor warned — not a case")),
+                _ => verdict_signature(&verdict).map(|s| format!("{src:?}: {s}")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{} of {} comment-line tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
 /// Every way a `cols` value is written — a count, a count with a leading zero (a width), a

@@ -623,7 +623,8 @@ pub(crate) struct ParsedCell {
     pub(crate) spec_start: usize,
     pub(crate) content_start: usize,
     pub(crate) end: usize,
-    /// Content offsets each preceded by one removed source byte (an escape).
+    /// Content offsets each preceded by one removed source byte (an escape, or a byte of a
+    /// line comment the cell's text runs over).
     pub(crate) removed: Vec<usize>,
     pub(crate) spec: CellSpecifier,
     /// Bytes of whitespace just before `content_start` that a literal PSV cell keeps.
@@ -631,6 +632,57 @@ pub(crate) struct ParsedCell {
     /// While the table recovers: the specifier the cell takes, `[start, end)` before the
     /// separator that ends it (empty at that separator when none); None for the last cell.
     pub(crate) taken_spec: Option<(usize, usize)>,
+}
+
+impl ParsedCell {
+    /// The cell read from a body without its line comments (`without_line_comments`), placed
+    /// in the body as written: each position through `at`, past `base`; a line comment its
+    /// text runs over is a run of removed bytes before the content byte after it.
+    fn placed(self, at: &[usize], base: usize) -> Self {
+        let mut removed = Vec::with_capacity(self.removed.len());
+        let mut escapes = self.removed.iter().copied().peekable();
+        let mut escaped = 0;
+        for k in 0..self.content.len() {
+            while let Some(r) = escapes.next_if(|&r| r <= k) {
+                removed.push(r);
+                escaped += 1;
+            }
+            let m = self.content_start + k + escaped;
+            if k > 0 {
+                removed.extend(std::iter::repeat_n(k, at[m] - at[m - 1] - 1));
+            }
+        }
+        removed.extend(escapes);
+        let place = |i: usize| base + at[i];
+        Self {
+            start: place(self.start),
+            spec_start: place(self.spec_start),
+            content_start: place(self.content_start),
+            end: place(self.end),
+            removed,
+            taken_spec: self.taken_spec.map(|(s, e)| (place(s), place(e))),
+            ..self
+        }
+    }
+}
+
+/// `text` without its line comments, and where each byte kept stands in `text` (one entry
+/// more: `text.len()`). asciidoctor reads a table's lines with `skip_line_comments`
+/// (`parser.rb` `read_lines_until`, `reader.rb`): a line opening `//` but not `///` is dropped
+/// with its line break, wherever it stands in the table.
+fn without_line_comments(text: &str) -> (String, Vec<usize>) {
+    let mut kept = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(text.len() + 1);
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        if !(line.starts_with("//") && !line.starts_with("///")) {
+            kept.push_str(line);
+            at.extend(pos..pos + line.len());
+        }
+        pos += line.len();
+    }
+    at.push(pos);
+    (kept, at)
 }
 
 #[derive(Debug)]
@@ -1008,7 +1060,34 @@ fn push_cell_copy(row: &mut Vec<ParsedCell>, cell: &ParsedCell) {
 }
 
 impl Table<'_> {
+    /// The rows of the table body `text`, which starts at `base_offset`. Its line comments are
+    /// not read (`without_line_comments`); every position stands in `text` as written.
     pub(crate) fn parse_rows_with_positions(
+        text: &str,
+        format: TableFormat,
+        separator: &str,
+        has_header: &mut bool,
+        base_offset: usize,
+        ncols: Option<usize>,
+        dropped: &mut Drops,
+        missing_lead: &mut Option<usize>,
+    ) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
+        let (kept, at) = without_line_comments(text);
+        if kept.len() == text.len() {
+            return Self::parse_kept_rows(text, format, separator, has_header, base_offset, ncols, dropped, missing_lead);
+        }
+        let place = |i: usize| base_offset + at[i];
+        let mut kept_dropped = Drops::default();
+        let mut kept_lead = None;
+        let rows = Self::parse_kept_rows(&kept, format, separator, has_header, 0, ncols, &mut kept_dropped, &mut kept_lead)
+            .map_err(|v| TableLimitViolation { start: place(v.start), end: place(v.end), ..v })?;
+        *missing_lead = kept_lead.map(place);
+        dropped.past.extend(kept_dropped.past.into_iter().map(|r| PastRow { start: place(r.start), end: place(r.end), ..r }));
+        dropped.short = kept_dropped.short.map(|(s, e)| (place(s), place(e)));
+        Ok(rows.into_iter().map(|row| row.into_iter().map(|c| c.placed(&at, base_offset)).collect()).collect())
+    }
+
+    fn parse_kept_rows(
         text: &str,
         format: TableFormat,
         separator: &str,
