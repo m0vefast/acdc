@@ -62,7 +62,10 @@ fn table_limit_error(
 /// Read a complete `[multiplier*][halign][.valign][width][style]` record.
 /// Invalid records contribute no columns, matching Asciidoctor.
 /// Oversized widths retain the default width and return the authored value for a warning.
-fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>)> {
+/// With them, where the record's specifier starts after any `k*`, and its width's byte range
+/// (empty where a width would go).
+fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>, usize, std::ops::Range<usize>)> {
+    let record_len = input.len();
     let (multiplier, input) = if let Some((count, rest)) = input.split_once('*') {
         if count.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -71,6 +74,7 @@ fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>)>
     } else {
         (1, input)
     };
+    let spec_start = record_len - input.len();
     let alignment_end = input.len() - input.trim_start_matches(['<', '^', '>', '.']).len();
     let (alignment, mut rest) = input.split_at(alignment_end);
     let (horizontal, vertical) = match alignment.as_bytes() {
@@ -94,13 +98,17 @@ fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>)>
         ..ColumnFormat::default()
     };
     let mut width_error = None;
+    let width_start = record_len - rest.len();
+    let width_range;
     if let Some(tail) = rest.strip_prefix('~') {
         format.width = ColumnWidth::Auto;
         rest = tail;
+        width_range = width_start..width_start + 1;
     } else {
         let width_end = rest.bytes().take_while(u8::is_ascii_digit).count();
         let (width, tail) = rest.split_at(width_end);
         let percentage = tail.starts_with('%') && !width.is_empty();
+        width_range = width_start..width_start + width_end + usize::from(percentage);
         rest = if percentage {
             tail.strip_prefix('%').unwrap_or(tail)
         } else {
@@ -132,7 +140,7 @@ fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>)>
         },
         _ => return None,
     };
-    Some((multiplier, format, width_error))
+    Some((multiplier, format, width_error, spec_start, width_range))
 }
 
 /// Parse a table block with the selected separator and source ranges.
@@ -225,10 +233,21 @@ pub(super) fn parse_table_block_impl<'input>(
 
     // A blank `cols` (`cols=""`, `cols=" "`) is ignored: the first line counts the
     // columns (Asciidoctor, tables_test.rb 'blank cols attribute should be ignored').
-    let (ncols, column_formats) = if let Some(AttributeValue::String(cols)) =
+    let (ncols, column_formats, column_sources) = if let Some(AttributeValue::String(cols)) =
         block_metadata.metadata.attributes.get("cols")
         && !cols.trim().is_empty()
     {
+        // The value's byte for each byte of the value read without its spaces.
+        let kept: Vec<usize> = cols.bytes().enumerate().filter(|&(_, b)| b != b' ').map(|(i, _)| i).collect();
+        let written = |r: std::ops::Range<usize>| -> std::ops::Range<usize> {
+            if r.start < r.end {
+                kept[r.start]..kept[r.end - 1] + 1
+            } else {
+                let at = r.start.checked_sub(1).map_or(0, |i| kept[i] + 1);
+                at..at
+            }
+        };
+        let mut sources = Vec::new();
         let cols = if cols.contains(' ') {
             Cow::Owned(cols.replace(' ', ""))
         } else {
@@ -253,8 +272,11 @@ pub(super) fn parse_table_block_impl<'input>(
         } else if !cols.is_empty() {
             // Asciidoctor splits with -1 (empty records kept), but `"".split(';', -1)` is `[]`:
             // an empty value is no specs, and the rows give the count (parser.rb:2298, 2445).
+            let mut at = 0;
             for input in cols.split(if cols.contains(',') { ',' } else { ';' }) {
-                let Some((multiplier, spec, width_error)) = parse_column_spec(input) else {
+                let record = at..at + input.len();
+                at = record.end + 1;
+                let Some((multiplier, spec, width_error, spec_start, width)) = parse_column_spec(input) else {
                     continue;
                 };
                 if let Some(width) = width_error {
@@ -279,12 +301,18 @@ pub(super) fn parse_table_block_impl<'input>(
                     ));
                 }
                 specs.extend(std::iter::repeat_n(spec, multiplier));
+                let source = crate::ColumnSource {
+                    record: written(record.clone()),
+                    spec: written(record.start + spec_start..record.end),
+                    width: written(record.start + width.start..record.start + width.end),
+                };
+                sources.extend(std::iter::repeat_n(source, multiplier));
             }
         }
 
-        ((!specs.is_empty()).then_some(specs.len()), specs)
+        ((!specs.is_empty()).then_some(specs.len()), specs, sources)
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
 
     let mut has_header = block_metadata.metadata.options.contains(&"header");
@@ -591,6 +619,7 @@ pub(super) fn parse_table_block_impl<'input>(
         .with_header(header)
         .with_footer(footer)
         .with_columns(column_formats)
+        .with_column_sources(column_sources)
         .with_format(format)
         .with_body(format_name, &separator)
         .with_missing_lead(missing_lead.is_some())

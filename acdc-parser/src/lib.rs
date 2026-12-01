@@ -192,7 +192,7 @@ pub use model::{
     Admonition, AdmonitionForm, AdmonitionVariant, Anchor, AttributeName, AttributeValue,
     Attribution, Audio, Author, Autolink, Block, BlockMetadata, Bold, Button, CalloutList,
     CalloutListItem, CalloutMarker, CalloutMarkerKind, Caption, CaptionKind, CharacterReference,
-    CharacterReferenceKind, CiteTitle, ColumnFormat, ColumnStyle, ColumnWidth, Comment,
+    CharacterReferenceKind, CiteTitle, ColumnFormat, ColumnSource, ColumnStyle, ColumnWidth, Comment,
     CommentKind, ContentAttribute, CrossReference, DelimitedBlock, DelimitedBlockType,
     DescriptionList, DescriptionListDefinition, DescriptionListItem, DescriptionListTerm,
     DiscreteHeading, Document, DocumentAttribute, DocumentAttributeAssignment,

@@ -58,7 +58,7 @@ pub use metadata::{BlockMetadata, ElementId, InlineMetadata, ReservedAttribute, 
 pub use section::*;
 pub use substitution::*;
 pub use tables::{
-    ColumnFormat, ColumnStyle, ColumnWidth, HorizontalAlignment, Table, TableCell, TableFrame,
+    ColumnFormat, ColumnSource, ColumnStyle, ColumnWidth, HorizontalAlignment, Table, TableCell, TableFrame,
     TableGrid, TablePresentation, TableRow, TableStripes, VerticalAlignment,
 };
 pub use title::{Subtitle, Title};

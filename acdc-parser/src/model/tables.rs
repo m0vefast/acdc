@@ -347,7 +347,51 @@ pub struct Table<'a> {
     /// (`TableMissingLeadingSeparator`), each cell taking the specifier that follows it.
     #[serde(skip)]
     missing_lead: bool,
+    #[serde(skip)]
+    column_sources: ColumnSources,
     pub(crate) location: Location,
+}
+
+/// Where a column's entry is written in the `cols` value, as byte ranges of that value as
+/// the attribute list holds it: the record (`3*<20`), the column's own specifier after any
+/// `k*` (`<20`), and its width (`20`, `20%`, `~`; empty where a width would go). Columns a
+/// `k*` record makes share its ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ColumnSource {
+    pub(crate) record: std::ops::Range<usize>,
+    pub(crate) spec: std::ops::Range<usize>,
+    pub(crate) width: std::ops::Range<usize>,
+}
+
+impl ColumnSource {
+    /// The whole record, a `k*` multiplier included.
+    #[must_use]
+    pub fn record(&self) -> std::ops::Range<usize> {
+        self.record.clone()
+    }
+
+    /// The column's specifier after any `k*`.
+    #[must_use]
+    pub fn spec(&self) -> std::ops::Range<usize> {
+        self.spec.clone()
+    }
+
+    /// The width as written; empty at the place a width would be written.
+    #[must_use]
+    pub fn width(&self) -> std::ops::Range<usize> {
+        self.width.clone()
+    }
+}
+
+/// Source positions are not what a table means: two tables read alike compare equal.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ColumnSources(pub(crate) Vec<ColumnSource>);
+
+impl PartialEq for ColumnSources {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,8 +414,21 @@ impl<'a> Table<'a> {
             body_format: "psv",
             separator: "|".to_string(),
             missing_lead: false,
+            column_sources: ColumnSources::default(),
             location,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_column_sources(mut self, sources: Vec<ColumnSource>) -> Self {
+        self.column_sources = ColumnSources(sources);
+        self
+    }
+
+    /// Where each column's `cols` entry is written (empty with no `cols` or a count alone).
+    #[must_use]
+    pub fn column_sources(&self) -> &[ColumnSource] {
+        &self.column_sources.0
     }
 
     #[must_use]

@@ -170,6 +170,13 @@ impl<'doc> TableRef<'doc> {
         self.table.columns.iter().map(ColumnFormatRef::from)
     }
 
+    /// Where each column's `cols` entry is written, in table order (empty with no `cols` or
+    /// a count alone).
+    #[must_use]
+    pub fn column_sources(self) -> &'doc [crate::ColumnSource] {
+        self.table.column_sources()
+    }
+
     /// Decoration resolved at this table's source position; absent on unresolved constructed tables.
     #[must_use]
     pub fn presentation(self) -> Option<TablePresentation> {
