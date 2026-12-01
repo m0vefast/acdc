@@ -191,11 +191,35 @@ fn canonical(node: &Value) -> Value {
                         out.insert(key.into(), Value::Array(rows));
                     }
                 }
+                out.insert("widths".into(), column_widths(map.get("widths"), &columns, &grid));
             }
             Value::Object(out)
         }
         other => other.clone(),
     }
+}
+
+/// Each column's width as asciidoctor keeps it (`parse_colspecs`: the number written, -1 for
+/// `~`, 1 for none): the adapter writes them (`widths`); acdc's `columns` hold its own, a width
+/// of 1 left out, and none at all when `cols` sets no column (one per column the rows fill).
+fn column_widths(adapter: Option<&Value>, columns: &[Value], grid: &Grid) -> Value {
+    if let Some(widths) = adapter {
+        return widths.clone();
+    }
+    let width = |c: &Value| -> Value {
+        match c.get("width") {
+            None | Some(Value::Null) => 1.into(),
+            Some(Value::String(s)) if s == "auto" => (-1).into(),
+            Some(Value::Object(w)) if w.get("kind").and_then(Value::as_str) == Some("auto") => (-1).into(),
+            Some(Value::Object(w)) => w.get("proportional").or_else(|| w.get("percentage")).or_else(|| w.get("value")).cloned().unwrap_or(Value::Null),
+            Some(other) => other.clone(),
+        }
+    };
+    if columns.is_empty() {
+        let n = grid.taken.iter().map(Vec::len).max().unwrap_or(0);
+        return Value::Array(vec![1.into(); n]);
+    }
+    Value::Array(columns.iter().map(width).collect())
 }
 
 /// The grid positions spans have taken, across header, body and footer.
@@ -836,6 +860,45 @@ fn asciidoctor_diff_blank_cells() {
         })
         .collect();
     assert!(wrong.is_empty(), "{} of {} blank-cell tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// Every way a `cols` value is written — a count, a count with a leading zero (a width), a
+/// repeat, alignments, `~`, percentages, a style asciidoctor does not know, blanks, `;` —
+/// read to the widths asciidoctor gives the columns.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_cols_values() {
+    let body3 = "|===\n|A |B |C\n\n|1 |2 |3\n|===\n";
+    let body2 = "|===\n|a |b\n|===\n";
+    let cases = [
+        format!("[cols=0]\n{body3}"),
+        format!("[cols=3]\n{body3}"),
+        format!("[cols=03]\n{body3}"),
+        format!("[cols=\"1z,2\"]\n{body2}"),
+        format!("[cols=\"1,2\"]\n{body2}"),
+        format!("[cols=\"3*\"]\n{body3}"),
+        format!("[cols=\"2*>,1\"]\n{body3}"),
+        format!("[cols=\"~,2\"]\n{body2}"),
+        format!("[cols=\"25%,75%\"]\n{body2}"),
+        format!("[cols=\"1, 2\"]\n{body2}"),
+        format!("[cols=\"1;2\"]\n{body2}"),
+        format!("[cols=\"^.>3e,1\"]\n{body2}"),
+        format!("[cols=\"2*1\"]\n{body2}"),
+        format!("[cols=\"\"]\n{body2}"),
+        format!("[cols=\"010,1\"]\n{body2}"),
+    ];
+    let mut asciidoctor = Asciidoctor::spawn();
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|src| {
+            let verdict = judge_table(&mut asciidoctor, src);
+            match verdict {
+                Verdict::NoOracle => Some(format!("{src:?}: asciidoctor warned — not a case")),
+                _ => verdict_signature(&verdict).map(|s| format!("{src:?}: {s}")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{} of {} cols values differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
 /// Every string in a tree but node names, depth first: text, keys, menu items, labels.

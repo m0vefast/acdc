@@ -246,7 +246,11 @@ module Blocks
         end
       end
     end
-    { 'name' => 'table', 'header' => rows.call(:head), 'rows' => rows.call(:body), 'footer' => rows.call(:foot) }
+    # Each column's width as `parse_colspecs` keeps it (parser.rb:2462-2466): the number written
+    # (a `%` dropped), -1 for `~`, 1 for none. A `~` column's `width` is then rewritten to its
+    # share of what is left (table.rb:131-133), and marked `autowidth-option`.
+    { 'name' => 'table', 'header' => rows.call(:head), 'rows' => rows.call(:body), 'footer' => rows.call(:foot),
+      'widths' => node.columns.map { |c| c.attributes.key?('autowidth-option') ? -1 : c.attr('width') } }
   end
 
   # The manpage parser turns the Name section into `mannames` / `manpurpose`;
