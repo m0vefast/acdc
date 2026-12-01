@@ -1093,10 +1093,7 @@ impl<'a> ParserState<'a> {
                 location,
             };
         };
-        let end_probe = location
-            .absolute_end
-            .min(self.input.len().saturating_sub(1))
-            .max(location.absolute_start);
+        let end_probe = super::source_remap::end_probe(&location, self.input.len());
         let end_range =
             SourceRange::find_containing(&self.source_ranges, end_probe).unwrap_or(start_range);
         let start = (
