@@ -858,10 +858,10 @@ impl<'a> SourcePositions<'a> {
         let line_text = &self.input[start..next];
         let content = line_text.strip_suffix('\n').unwrap_or(line_text);
         let read = self.read.as_ref().and_then(|read| read.get(index).copied()).unwrap_or_else(|| content.chars().count());
-        if column >= read {
+        if column > read {
             return Some(start + content.len());
         }
-        content.char_indices().nth(column).map(|(at, _)| start + at)
+        Some(content.char_indices().nth(column).map_or(start + content.len(), |(at, _)| start + at))
     }
 
     /// [`Self::byte`] counted in UTF-16 code units.

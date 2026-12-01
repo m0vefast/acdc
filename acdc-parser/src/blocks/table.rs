@@ -41,8 +41,12 @@ fn trimmed_cell(
     } else {
         kept[..leading].trim_start_matches('\n').len()
     };
-    let content_start =
-        part_source + leading + removed.iter().take_while(|&&at| at < leading).count();
+    // An empty cell stands right after the byte that opens it, never past the blanks it holds.
+    let content_start = if content.is_empty() {
+        part_source
+    } else {
+        part_source + leading + removed.iter().take_while(|&&at| at < leading).count()
+    };
     let removed: Vec<usize> = removed
         .iter()
         .filter(|&&at| at >= leading && at < leading + content.len())

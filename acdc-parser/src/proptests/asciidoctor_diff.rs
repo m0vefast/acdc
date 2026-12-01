@@ -470,20 +470,13 @@ fn judge(asciidoctor: &mut Asciidoctor, src: &str) -> Verdict {
     }
 }
 
-/// Byte offset of a one-based line / column (columns count Unicode scalar values).
-fn offset_of(src: &str, line: u32, column: u32) -> Option<usize> {
-    let (line, column) = (usize::try_from(line).ok()?, usize::try_from(column).ok()?);
-    let start: usize = src.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
-    let skip: usize = src.get(start..)?.chars().take(column.checked_sub(1)?).map(char::len_utf8).sum();
-    Some(start + skip)
-}
-
 /// Each top-level table's cells (header, body, footer), as the source text acdc
 /// locates, read the way asciidoctor keeps a cell's text: an escaped separator is
 /// the separator, a quoted CSV field is its content.
 fn acdc_cell_sources(src: &str) -> Result<Vec<Vec<String>>, String> {
     let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().map_err(|e| e.to_string())?;
     let parsed = parse(src, &options).map_err(|e| e.to_string())?;
+    let positions = crate::SourcePositions::new(src);
     let mut tables = Vec::new();
     for block in parsed.document().blocks() {
         let crate::ast::BlockKind::Table(table) = block.kind() else { continue };
@@ -499,9 +492,17 @@ fn acdc_cell_sources(src: &str) -> Result<Vec<Vec<String>>, String> {
         for row in table.header().into_iter().chain(table.rows()).chain(table.footer()) {
             for cell in row.cells() {
                 let loc = cell.location();
-                let start = offset_of(src, loc.start().line(), loc.start().column()).ok_or("cell start out of range")?;
-                let end = offset_of(src, loc.end().line(), loc.end().column()).ok_or("cell end out of range")?;
+                // The input bytes a position stands at, as every reader of a location reads them.
+                let at = |p: crate::ast::PositionRef<'_>| positions.byte(usize::try_from(p.line()).ok()?, usize::try_from(p.column()).ok()?);
+                let start = at(loc.start()).ok_or("cell start out of range")?;
+                let end = at(loc.end()).ok_or("cell end out of range")?;
                 let text = if end < start {
+                    // An empty cell is located right after the byte that opens it: its
+                    // separator, a CSV field's opening quote, or the line break before a field.
+                    let opener = src.get(end..start).ok_or("cell span out of range")?;
+                    if opener.chars().count() != 1 || !(opener.starts_with(sep) || opener == "\n" || (sep == ',' && opener == "\"")) {
+                        return Err("an empty cell not located right after its separator".to_string());
+                    }
                     String::new()
                 } else {
                     let width = src.get(end..).and_then(|s| s.chars().next()).map_or(0, char::len_utf8);
@@ -792,6 +793,48 @@ fn asciidoctor_diff_tables() {
     println!("{md}");
     let new: Vec<&String> = findings.keys().filter(|s| !ledger.contains_key(*s)).collect();
     assert!(new.is_empty(), "{} differences no ledger entry names:\n{}", new.len(), new.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// A blank cell wherever a row can hold one — between cells, last on a line with and without
+/// blanks after its separator, first on a line, after a specifier, in CSV / TSV / DSV and under a
+/// custom separator — located right after the byte that opens it and read as asciidoctor reads it.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_blank_cells() {
+    let cases = [
+        "|===\n|a |  |b\n|===\n",
+        "|===\n|a |b |   \n|===\n",
+        "|===\n|a |b |\n|===\n",
+        "|===\n|a |b |\t\n|===\n",
+        "[cols=\"3*\"]\n|===\n|  |a |b\n|===\n",
+        "[cols=\"3*\"]\n|===\n|a 2+|   \n|===\n",
+        "[cols=\"3*\"]\n|===\n|a 2+|\n|===\n",
+        "[cols=\"2*\"]\n|===\n| \n| x\n|===\n",
+        "[cols=\"2*\"]\n|===\n|x\n|   \n|===\n",
+        "[cols=\"2*\"]\n|===\n|a |   \n|b |c\n|===\n",
+        "[cols=\"2*\"]\n|===\n|a |\n|b |c\n|===\n",
+        "[cols=\"2*\"]\n|===\n|a |  \n\n|b |c\n|===\n",
+        "[cols=\"2*\"]\n|===\n|a\n|   \n|b\n|c\n|===\n",
+        "[cols=\"3*\"]\n|===\n|a 2+|  \n|b |c |d\n|===\n",
+        "[format=csv]\n|===\na,,b\n,c,\n|===\n",
+        "[format=csv]\n|===\na,\"\",b\n|===\n",
+        "[format=csv]\n|===\na,  ,b\nc,d,  \n|===\n",
+        "[format=tsv]\n|===\na\t\tb\nc\t\td\n|===\n",
+        "[format=dsv]\n|===\na::b\n:c:\n|===\n",
+        "[separator=!]\n|===\n!a !  !b\n!c !d !   \n|===\n",
+    ];
+    let mut asciidoctor = Asciidoctor::spawn();
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|src| {
+            let verdict = judge_table(&mut asciidoctor, src);
+            match verdict {
+                Verdict::NoOracle => Some(format!("{src:?}: asciidoctor warned — not a case")),
+                _ => verdict_signature(&verdict).map(|s| format!("{src:?}: {s}")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{} of {} blank-cell tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
 /// Every string in a tree but node names, depth first: text, keys, menu items, labels.
