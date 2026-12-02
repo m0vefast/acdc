@@ -67,6 +67,9 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     pub(super) attribute_value_ranges: Vec<Range<usize>>,
     /// The document's counters, and where `full_input` sits in the preprocessed buffer.
     pub(super) counters: super::state::CounterSource,
+    /// Whether `current_offset` counts in `full_input`: a counter takes no value where its
+    /// place is unknown.
+    positioned: Cell<bool>,
 }
 
 impl<'a> InlinePreprocessorParserState<'a> {
@@ -88,16 +91,22 @@ impl<'a> InlinePreprocessorParserState<'a> {
         attributes_enabled: bool,
         counters: super::state::CounterSource,
     ) -> Self {
+        // Where `input` starts in `full_input`, when it is a slice of it; otherwise the
+        // caller places it (`set_initial_position`).
+        let start = (input.as_ptr() as usize)
+            .checked_sub(full_input.as_ptr() as usize)
+            .filter(|start| start + input.len() <= full_input.len());
         Self {
+            positioned: Cell::new(start.is_some()),
             pass_found_count: Cell::new(0),
             passthroughs: RefCell::new(Vec::new()),
-            current_offset: Cell::new(0),
+            current_offset: Cell::new(start.unwrap_or(0)),
             line_map,
             full_input,
             arena,
             source_map: RefCell::new(SourceMap::default()),
             input: RefCell::new(input),
-            substring_start_offset: Cell::new(0),
+            substring_start_offset: Cell::new(start.unwrap_or(0)),
             warnings: RefCell::default(),
             macros_enabled,
             attributes_enabled: Cell::new(attributes_enabled),
@@ -193,6 +202,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
 
     /// Set the initial position for parsing a substring within the document.
     pub(super) fn set_initial_position(&mut self, _location: &Location, absolute_offset: usize) {
+        self.positioned.set(true);
         self.substring_start_offset.set(absolute_offset);
         self.current_offset.set(absolute_offset);
     }
@@ -437,6 +447,9 @@ impl<'a> InlinePreprocessorParserState<'a> {
     /// None where the text is not source but text already substituted: Asciidoctor
     /// substitutes a reference once, where it stands.
     fn take_counter(&self, local: usize, body: &super::counters::CounterBody<'_>, document_attributes: &DocumentAttributes<'a>) -> Option<String> {
+        if !self.positioned.get() {
+            return None;
+        }
         let at = self.counters.origin.to_buffer(local)?;
         Some(super::counters::take_reference(&self.counters.counters, at, body, document_attributes))
     }

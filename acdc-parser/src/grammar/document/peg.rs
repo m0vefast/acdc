@@ -3040,6 +3040,8 @@ peg::parser! {
         /// Spaces must be internal to the target.
         rule url_path() -> String = path:$(url_path_match())
         {?
+            // A block macro's target is substituted as the block is parsed (parser.rb:616, :655).
+            let _scope = crate::grammar::counters::CounterScope::enter(&state.counters, crate::grammar::counters::CounterContext::BlockMacroTarget);
             let inline_state = InlinePreprocessorParserState::new_all_enabled(
                 path,
                 state.line_map.clone(),
@@ -3084,6 +3086,8 @@ peg::parser! {
             )*
         )
         {?
+            // A block macro's target is substituted as the block is parsed (parser.rb:616, :655).
+            let _scope = crate::grammar::counters::CounterScope::enter(&state.counters, crate::grammar::counters::CounterContext::BlockMacroTarget);
             let inline_state = InlinePreprocessorParserState::new_all_enabled(
                 path,
                 state.line_map.clone(),
@@ -3142,6 +3146,8 @@ peg::parser! {
         /// Existing percent escapes and internal spaces are preserved.
         rule path() -> String = path:$(path_match())
         {?
+            // A block macro's target is substituted as the block is parsed (parser.rb:616, :655).
+            let _scope = crate::grammar::counters::CounterScope::enter(&state.counters, crate::grammar::counters::CounterContext::BlockMacroTarget);
             let inline_state = InlinePreprocessorParserState::new_all_enabled(
                 path,
                 state.line_map.clone(),

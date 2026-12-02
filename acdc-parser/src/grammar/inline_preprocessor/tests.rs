@@ -40,6 +40,7 @@ fn setup_state(content: &str) -> InlinePreprocessorParserState<'_> {
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
         counters: Default::default(),
+        positioned: std::cell::Cell::new(true),
     }
 }
 
@@ -732,6 +733,7 @@ fn setup_state_macros_disabled(content: &str) -> InlinePreprocessorParserState<'
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
         counters: Default::default(),
+        positioned: std::cell::Cell::new(true),
     }
 }
 

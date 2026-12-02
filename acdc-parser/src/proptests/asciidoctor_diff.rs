@@ -1100,6 +1100,45 @@ const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
+/// Whether a heading has an id (DECISIONS 365): section and discrete headings, with
+/// `sectids` on, off and switched midway, with and without an id of their own.
+const SECTIDS_CASES: &[&str] = &[
+    "== S\n\np\n",
+    "[[s]]\n== S\n\np\n",
+    "== S [[s]]\n\np\n",
+    ":sectids!:\n\n== S\n\np\n",
+    ":sectids!:\n\n[[s]]\n== S\n\np\n",
+    ":sectids!:\n\n[#s]\n== S\n\np\n",
+    "== A\n\n:sectids!:\n\n== B\n\n:sectids:\n\n== C\n",
+    "[discrete]\n== D\n\np\n",
+    ":sectids!:\n\n[discrete]\n== D\n\np\n",
+    ":sectids!:\n\n[discrete#d]\n== D\n\np\n",
+    "= T\n:sectids!:\n\n== S\n\n=== U\n",
+    "== A\n\n:sectids!:\n\n[discrete]\n== D\n\n:sectids:\n\n[discrete]\n== E\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_sectids() {
+    let mut asciidoctor = Asciidoctor::spawn();
+    let mut red = Vec::new();
+    let mut md = String::from("# acdc / asciidoctor heading id differential\n\n");
+    for src in SECTIDS_CASES {
+        let verdict = judge(&mut asciidoctor, src);
+        if !matches!(verdict, Verdict::Agree) {
+            red.push(*src);
+        }
+        let status = if matches!(verdict, Verdict::Agree) { "agree" } else { "**RED**" };
+        let _ = write!(md, "## {status}\n\n```adoc\n{src}```\n\n{}\n\n", describe(&verdict));
+    }
+    let _ = write!(md, "cases {} · red {}\n", SECTIDS_CASES.len(), red.len());
+    if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
+        std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    println!("{md}");
+    assert!(red.is_empty(), "{} of {} heading id cases differ from Asciidoctor", red.len(), SECTIDS_CASES.len());
+}
+
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_counters() {
