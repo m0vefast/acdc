@@ -28,6 +28,7 @@ mod include;
 #[cfg(test)]
 mod include_budget_tests;
 mod lexical_path;
+pub use lexical_path::normalize_lexical;
 mod tag;
 
 use comment::CommentScanner;
