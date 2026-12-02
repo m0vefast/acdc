@@ -643,9 +643,9 @@ fn test_toc_simple() -> Result<(), Error> {
 
     assert_eq!(result.toc_entries.len(), 2);
     assert_eq!(result.toc_entries[0].level, 1);
-    assert_eq!(result.toc_entries[0].id, "_section_1");
+    assert_eq!(result.toc_entries[0].id, Some("_section_1"));
     assert_eq!(result.toc_entries[1].level, 1);
-    assert_eq!(result.toc_entries[1].id, "_section_2");
+    assert_eq!(result.toc_entries[1].id, Some("_section_2"));
     Ok(())
 }
 
@@ -657,9 +657,9 @@ fn test_toc_tree() -> Result<(), Error> {
     let result = document_parser::document(input, &mut state)??;
 
     assert_eq!(result.toc_entries.len(), 3);
-    assert_eq!(result.toc_entries[0].id, "_section_a");
-    assert_eq!(result.toc_entries[1].id, "_section_a_1");
-    assert_eq!(result.toc_entries[2].id, "_section_b");
+    assert_eq!(result.toc_entries[0].id, Some("_section_a"));
+    assert_eq!(result.toc_entries[1].id, Some("_section_a_1"));
+    assert_eq!(result.toc_entries[2].id, Some("_section_b"));
     Ok(())
 }
 
@@ -1964,7 +1964,7 @@ fn named_section_reftext_populates_catalog_toc_and_warnings()
         reference.xreflabel
     );
     assert!(matches!(
-        doc.toc_entries.iter().find(|entry| entry.id == "id")
+        doc.toc_entries.iter().find(|entry| entry.id == Some("id"))
             .and_then(|entry| entry.xreflabel.as_ref().map(crate::ContentAttribute::as_inlines)),
         Some([InlineNode::PlainText(text)]) if text.content == "Custom Label"
     ));

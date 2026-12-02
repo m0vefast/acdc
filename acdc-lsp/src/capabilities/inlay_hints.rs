@@ -110,7 +110,7 @@ fn resolve_xref_hint_text(target: &str, ast: DocumentRef<'_>) -> Option<String> 
 
     let anchor_id = parsed.anchor.as_deref()?;
 
-    if !ast.toc_entries().any(|entry| entry.id() == anchor_id) {
+    if !ast.toc_entries().any(|entry| entry.id() == Some(anchor_id)) {
         return None;
     }
     let reference = ast.references().get(anchor_id)?;

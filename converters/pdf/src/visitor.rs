@@ -253,9 +253,14 @@ impl<'a> PdfVisitor<'a, '_, '_> {
         section: SectionRef<'a>,
     ) -> Result<(), Error> {
         let is_index_section = section.kind() == SectionKind::Index;
-        let id = section.resolve_id();
+        // A section without an id (`sectids` off) still carries the label its TOC entry targets;
+        // an empty id draws none.
         let label = self.anchors.section(section, self.in_asciidoc_table_cell());
-        if is_index_section && !self.index_section_is_populated(&id) {
+        let label = section
+            .resolve_id()
+            .is_none_or(|id| !id.is_empty())
+            .then_some(label);
+        if is_index_section && !self.index_section_is_populated(section.heading_location()) {
             return Ok(());
         }
         let in_asciidoc_table_cell = self.in_asciidoc_table_cell();
@@ -285,7 +290,7 @@ impl<'a> PdfVisitor<'a, '_, '_> {
         let heading_level = level.max(1);
         if self.doctype == Doctype::Article && section.kind() == SectionKind::Abstract {
             self.write_abstract_title(traversal, section.title())?;
-            if !id.is_empty() {
+            if let Some(label) = &label {
                 let _ = write!(self.writer, " <{label}>");
             }
             self.writer.write_raw_markup("\n#abstract[\n");
@@ -299,7 +304,7 @@ impl<'a> PdfVisitor<'a, '_, '_> {
 
         let hidden_title = section.options().contains("notitle");
         if is_index_section && hidden_title {
-            if !id.is_empty() {
+            if let Some(label) = &label {
                 let _ = writeln!(self.writer, "#metadata(none) <{label}>");
             }
         } else {
@@ -323,7 +328,7 @@ impl<'a> PdfVisitor<'a, '_, '_> {
                 self.writer.write_raw_markup("]");
             }
             self.writer.write_raw_markup("]");
-            if !id.is_empty() {
+            if let Some(label) = &label {
                 let _ = write!(self.writer, " <{label}>");
             }
             if hidden_title {

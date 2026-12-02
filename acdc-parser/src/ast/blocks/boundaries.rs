@@ -126,16 +126,18 @@ impl<'doc> DiscreteHeadingRef<'doc> {
     /// Title-derived fallbacks for caller-built headings are not checked for
     /// collisions.
     #[must_use]
-    pub fn resolve_id(self) -> Cow<'doc, str> {
-        crate::Section::explicit_id(&self.node.metadata).or(self.node.id).map_or_else(
-            || {
-                Cow::Owned(crate::Section::generate_id_string(
-                    &self.node.metadata,
-                    self.node.title.as_inlines(),
-                ))
-            },
-            Cow::Borrowed,
-        )
+    pub fn resolve_id(self) -> Option<Cow<'doc, str>> {
+        if let Some(id) = crate::Section::explicit_id(&self.node.metadata) {
+            return Some(Cow::Borrowed(id));
+        }
+        match self.node.id {
+            crate::model::section::HeadingId::Assigned(id) => Some(Cow::Borrowed(id)),
+            crate::model::section::HeadingId::Omitted => None,
+            crate::model::section::HeadingId::Unassigned => Some(Cow::Owned(crate::Section::generate_id_string(
+                &self.node.metadata,
+                self.node.title.as_inlines(),
+            ))),
+        }
     }
 
     /// The heading's parsed level; discrete headings do not create sections.

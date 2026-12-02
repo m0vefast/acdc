@@ -29,9 +29,10 @@ fn section_identity_uses_the_settings_at_each_heading() -> Result<(), Error> {
                 "authored_id",
                 "",
                 "2",
-            ],
+            ]
+            .map(Some),
         );
-        for id in ids {
+        for id in ids.into_iter().flatten() {
             assert!(document.references().contains(id), "{id}");
         }
         let paragraph = document
@@ -94,7 +95,7 @@ fn separators_preserve_literal_underscores_and_prefix_case() -> Result<(), Error
                     .next()
                     .ok_or("missing heading")?
                     .id(),
-                expected
+                Some(expected)
             );
         }
     }
@@ -114,7 +115,7 @@ fn collision_suffixes_follow_the_current_separator() -> Result<(), Error> {
                 .toc_entries()
                 .map(TocEntryRef::id)
                 .collect::<Vec<_>>(),
-            ["same", "same-2", "same.2", "same.3", "same2", "_same"]
+            ["same", "same-2", "same.2", "same.3", "same2", "_same"].map(Some)
         );
     }
     Ok(())
@@ -138,6 +139,7 @@ fn nested_headings_keep_their_own_settings() -> Result<(), Error> {
                 "child.child.words",
                 "child.tail.words"
             ]
+            .map(Some)
         );
         assert!(document.references().contains("child.cell.words"));
     }
@@ -167,6 +169,7 @@ fn included_and_table_headings_use_their_declaration_context() -> Result<(), Err
                 "Nested.included.words",
                 "Nested.tail.words"
             ]
+            .map(Some)
         );
         for id in [
             "Before_parent-words",
@@ -193,7 +196,7 @@ fn custom_id_settings_apply_to_setext_headings() -> Result<(), Error> {
             .toc_entries()
             .map(TocEntryRef::id)
             .collect::<Vec<_>>(),
-        ["SET_same-words", "SET_same-words-2"]
+        ["SET_same-words", "SET_same-words-2"].map(Some)
     );
     Ok(())
 }

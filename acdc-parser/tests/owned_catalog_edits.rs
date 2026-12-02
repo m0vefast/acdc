@@ -176,6 +176,7 @@ fn constructed_toc_entry_preserves_empty_content_and_source_lifetime() -> Result
         assert!(TocEntryRef::from(&entry).title().is_none());
         entry.replace_id("replacement")
     };
+    let previous = previous.ok_or("previous id")?;
     assert_eq!(previous, "original");
     assert_eq!(previous.as_ptr(), id.as_ptr());
     Ok(())
@@ -193,7 +194,7 @@ fn toc_content_transfers_and_scalar_edits_do_not_rename_or_renumber_the_document
     let entry = parsed
         .document()
         .toc_entries()
-        .find(|entry| entry.id() == "first")
+        .find(|entry| entry.id() == Some("first"))
         .ok_or("entry")?;
     let original = TocEntry::from(entry);
     let (title, label) = {
@@ -207,9 +208,9 @@ fn toc_content_transfers_and_scalar_edits_do_not_rename_or_renumber_the_document
     rebuilt.set_level(4);
     rebuilt.set_kind(SectionKind::Appendix);
     rebuilt.set_location(Location::default());
-    assert_eq!(rebuilt.replace_id("replacement"), "first");
+    assert_eq!(rebuilt.replace_id("replacement"), Some("first"));
     assert_eq!(TocEntryRef::from(&rebuilt).number(), entry.number());
-    assert_eq!(TocEntryRef::from(&rebuilt).id(), "replacement");
+    assert_eq!(TocEntryRef::from(&rebuilt).id(), Some("replacement"));
     assert!(parsed.document().references().contains("first"));
     assert!(!parsed.document().references().contains("replacement"));
     assert_eq!(serde_json::to_value(parsed.document())?, original_document);

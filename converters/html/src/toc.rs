@@ -101,7 +101,8 @@ fn render_entries<'a, 'doc, W: Write>(
         write!(
             visitor.writer_mut(),
             "<a href=\"#{}\">",
-            crate::inlines::escape_attribute(entry.id())
+            // An entry without an id links to `#` (html5.rb `convert_outline`).
+            crate::inlines::escape_attribute(entry.id().unwrap_or_default())
         )?;
 
         // Include section number if available

@@ -60,7 +60,7 @@ fn explicit_rebuild_tracks_insert_remove_replace_and_retains_generated_ids() -> 
         assert!(!read.references().contains("_same"));
         assert_eq!(
             read.toc_entries().map(TocEntryRef::id).collect::<Vec<_>>(),
-            ["_same_2", "inserted"]
+            [Some("_same_2"), Some("inserted")]
         );
         let changed = read.references().get("_same_2").ok_or("retained target")?;
         assert_eq!(changed.title().map(text).as_deref(), Some("Changed"));
@@ -412,7 +412,7 @@ fn nested_asciidoc_cells_register_targets_without_entering_the_outer_toc() -> Re
         let read = DocumentRef::from(&document);
         assert_eq!(
             read.toc_entries().map(TocEntryRef::id).collect::<Vec<_>>(),
-            ["outer"]
+            [Some("outer")]
         );
         assert!(read.references().contains("cell"));
         assert_eq!(

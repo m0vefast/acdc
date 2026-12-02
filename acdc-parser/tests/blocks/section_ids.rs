@@ -270,13 +270,13 @@ fn toc_entries_carry_the_allocated_section_ids() {
         &Options::default(),
     )
     .expect("parse succeeds");
-    let toc: Vec<&str> = result
+    let toc: Vec<Option<&str>> = result
         .document()
         .toc_entries()
         .map(|entry| entry.id())
         .collect();
     // The discrete heading takes `_intro_2` but is not a TOC entry.
-    assert_eq!(toc, ["_intro", "_intro_3", "_intro_4"]);
+    assert_eq!(toc, [Some("_intro"), Some("_intro_3"), Some("_intro_4")]);
 }
 
 #[test]

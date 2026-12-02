@@ -466,7 +466,7 @@ fn nested_sections_are_not_outer_toc_entries_but_remain_xref_targets() -> Result
     let document = parsed.document();
     let ids: Vec<_> = document.toc_entries().map(TocEntryRef::id).collect();
 
-    assert_eq!(ids, ["_outer", "_after"]);
+    assert_eq!(ids, [Some("_outer"), Some("_after")]);
     let nested = document
         .references()
         .get("_nested")

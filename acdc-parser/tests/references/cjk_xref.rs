@@ -55,7 +55,7 @@ fn full_doc_cjk_section_and_xref() {
     for node in document.descendants() {
         let StructuralRef::Block(block) = node else { continue };
         match block.kind() {
-            BlockKind::Section(section) => section_ids.push(section.resolve_id().into_owned()),
+            BlockKind::Section(section) => section_ids.push(section.resolve_id().map(std::borrow::Cow::into_owned)),
             BlockKind::Paragraph(paragraph) => targets.extend(paragraph.content().inlines().filter_map(|inline| {
                 match inline.kind() {
                     InlineKind::CrossReference(xref) => Some((xref.target().to_string(), xref.target_is_local())),
@@ -65,7 +65,7 @@ fn full_doc_cjk_section_and_xref() {
             _ => {}
         }
     }
-    assert_eq!(section_ids, ["结论"]);
+    assert_eq!(section_ids, [Some("结论".to_owned())]);
     assert_eq!(targets, [("结论".to_string(), true)]);
     assert!(document.references().get("结论").is_some(), "the CJK id resolves");
 }

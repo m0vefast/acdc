@@ -21,8 +21,6 @@ pub(crate) enum CounterContext {
     BlockAttributeList,
     BlockMacroTarget,
     Reftext,
-    IncludeTarget,
-    IfevalExpression,
     SectionTitle { own_id: bool, sectids: bool },
     DiscreteTitle { own_id: bool, sectids: bool },
     BlockTitle { own_id: bool },
@@ -43,13 +41,12 @@ fn phase(context: CounterContext) -> Phase {
         // parser.rb:1825, :1853 (header entries); parser.rb:153-156 (the document title).
         CounterContext::HeaderEntry | CounterContext::DocumentTitle => Phase::Header,
         // document.rb:1102-1107; parser.rb:611, :644, :665, :2059; :616, :655;
-        // :1158, :1176-1184, :2052; reader.rb:1038, :1365.
+        // :1158, :1176-1184, :2052. Include targets and ifeval expressions (reader.rb:1038,
+        // :1365) count in the preprocessor, which holds no counters yet (D348 ifeval row).
         CounterContext::BodyEntry
         | CounterContext::BlockAttributeList
         | CounterContext::BlockMacroTarget
-        | CounterContext::Reftext
-        | CounterContext::IncludeTarget
-        | CounterContext::IfevalExpression => Phase::Parse,
+        | CounterContext::Reftext => Phase::Parse,
         // parser.rb:1647-1649 and :717: a generated id converts the title; an own id converts
         // a title holding a reference.
         CounterContext::SectionTitle { own_id, sectids } | CounterContext::DiscreteTitle { own_id, sectids } => {
@@ -427,35 +424,13 @@ mod tests {
         assert_eq!(in_context(&c, CounterContext::Content, 12), "11");
     }
 
-    fn adoc_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                adoc_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "adoc") {
-                out.push(path);
-            }
-        }
-    }
-
     #[test]
     fn no_counter_reference_loses_its_place_in_any_fixture() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = Vec::new();
-        adoc_files(&root.join("fixtures"), &mut files);
-        adoc_files(&root.join("../converters"), &mut files);
-        files.sort();
-        assert!(files.len() > 100, "found {} fixtures", files.len());
+        let files = crate::fixture_sweep::every_fixture();
         let mut lost = Vec::new();
-        for file in &files {
-            let Ok(source) = std::fs::read_to_string(file) else { continue };
-            let options = crate::Options::builder()
-                .with_safe_mode(crate::SafeMode::Unsafe)
-                .with_base_dir(file.parent().unwrap_or(root))
-                .build()
-                .unwrap_or_default();
+        for (file, source, options) in &files {
             let before = LOST.with(std::cell::Cell::get);
-            let _ = crate::parse(&source, &options);
+            let _ = crate::parse(source, options);
             if LOST.with(std::cell::Cell::get) != before {
                 lost.push(file.display().to_string());
             }

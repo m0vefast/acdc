@@ -636,7 +636,7 @@ mod tests {
         let mut blocks: Vec<_> = document.take_blocks().collect();
         for block in &mut blocks {
             if let Block::Section(section) = block
-                && section.id() == "target"
+                && section.id().as_deref() == Some("target")
             {
                 let mut metadata = section.clone_metadata();
                 metadata.style = SectionKind::Appendix.as_style();
@@ -658,7 +658,7 @@ mod tests {
         let mut blocks: Vec<_> = document.take_blocks().collect();
         for block in &mut blocks {
             if let Block::Section(section) = block
-                && section.id() == "target"
+                && section.id().as_deref() == Some("target")
             {
                 let mut metadata = section.clone_metadata();
                 metadata.style = SectionKind::Normal.as_style();
@@ -699,7 +699,7 @@ mod tests {
             let mut blocks: Vec<_> = document.take_blocks().collect();
             for block in &mut blocks {
                 if let Block::Section(section) = block
-                    && section.id() == "target"
+                    && section.id().as_deref() == Some("target")
                 {
                     let mut metadata = section.clone_metadata();
                     metadata.style = SectionKind::Appendix.as_style();

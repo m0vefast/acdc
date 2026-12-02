@@ -1299,7 +1299,8 @@ struct PdfPreparation {
     has_unbreakable_blocks: bool,
     has_autofit_blocks: bool,
     needs_admonition_label_helper: bool,
-    populated_index_sections: HashSet<String>,
+    // Heading starts: a section and its TOC entry share the heading span.
+    populated_index_sections: HashSet<usize>,
 }
 
 struct ImageIconReference {
@@ -1480,7 +1481,7 @@ impl<'doc> BlockVisitor<'doc> for PreparationVisitor {
                     if self.preparation.has_index_terms {
                         self.preparation
                             .populated_index_sections
-                            .insert(section.resolve_id().into_owned());
+                            .insert(section.heading_location().absolute_start());
                     }
                 } else {
                     traversal.visit_blocks(self, section.blocks())?;

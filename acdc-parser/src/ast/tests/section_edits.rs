@@ -37,7 +37,7 @@ fn renumbering_the_sections_refreshes_the_catalog() -> Result<(), Error> {
     {
         document.blocks.remove(first);
     }
-    document.toc_entries.retain(|entry| entry.id != "first");
+    document.toc_entries.retain(|entry| entry.id != Some("first"));
     assert_eq!(document.toc_entries.len(), 1);
     document.renumber_sections();
 

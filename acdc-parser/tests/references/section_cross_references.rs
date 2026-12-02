@@ -122,7 +122,7 @@ fn a_reference_is_numbered_past_sectnumlevels_though_the_heading_is_not() -> Res
     );
     let toc_entry = document
         .toc_entries()
-        .find(|entry| entry.id() == "s11")
+        .find(|entry| entry.id() == Some("s11"))
         .ok_or("no TOC entry for s11")?;
     assert_eq!(toc_entry.number(), None);
     Ok(())

@@ -870,7 +870,7 @@ pub struct DiscreteHeading<'a> {
     pub(crate) title: Title<'a>,
     pub(crate) level: u8,
     /// The explicit or parser-assigned ID, unique among registered targets.
-    pub(crate) id: Option<&'a str>,
+    pub(crate) id: section::HeadingId<'a>,
     pub(crate) id_generated: bool,
     pub(crate) id_settings: section::SectionIdSettings<'a>,
     pub(crate) location: Location,
@@ -1515,7 +1515,7 @@ impl Serialize for DiscreteHeading<'_> {
             state.serialize_entry("title", &self.title)?;
         }
         state.serialize_entry("level", &self.level)?;
-        if let Some(id) = Section::explicit_id(&self.metadata).or(self.id) {
+        if let Some(id) = Section::explicit_id(&self.metadata).or(self.id.assigned()) {
             state.serialize_entry("id", id)?;
         }
         if !self.metadata.is_empty_for_serialization() {

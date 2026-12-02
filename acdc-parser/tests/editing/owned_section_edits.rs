@@ -99,7 +99,7 @@ fn changing_and_removing_authored_identity_invalidates_only_the_local_assignment
     metadata.id = None;
     edited.set_metadata(metadata)?;
     assert!(SectionRef::from(&edited).id().is_none());
-    assert_eq!(SectionRef::from(&edited).resolve_id(), "_same");
+    assert_eq!(SectionRef::from(&edited).resolve_id().as_deref(), Some("_same"));
     assert!(parsed.document().references().contains("_same_2"));
     assert!(!parsed.document().references().contains("authored"));
     Ok(())

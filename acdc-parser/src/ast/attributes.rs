@@ -672,7 +672,7 @@ impl<'doc> AttributesRef<'doc> {
                 .heading_anchor()
                 .map(ElementIdRef::from)
                 .or_else(|| {
-                    node.id.map(|id| {
+                    node.id.assigned().map(|id| {
                         ElementIdRef::without_location(
                             id,
                             if node.id_generated {
@@ -688,7 +688,7 @@ impl<'doc> AttributesRef<'doc> {
                 .heading_anchor()
                 .map(ElementIdRef::from)
                 .or_else(|| {
-                    node.id.map(|id| {
+                    node.id.assigned().map(|id| {
                         ElementIdRef::without_location(
                             id,
                             if node.id_generated {

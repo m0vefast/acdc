@@ -59,13 +59,13 @@ fn toc_matching_requires_target_present_title_and_heading_end() -> Result<(), Er
         parsed
             .document()
             .references()
-            .get(entry.id())
+            .get(entry.id().ok_or("entry id")?)
             .ok_or("reference")?,
     );
     assert!(ReferenceTargetRef::from(&reference).matches_toc_entry(entry));
     reference.replace_target("another");
     assert!(!ReferenceTargetRef::from(&reference).matches_toc_entry(entry));
-    reference.replace_target(entry.id());
+    reference.replace_target(entry.id().ok_or("entry id")?);
     reference.set_title(None);
     assert!(!ReferenceTargetRef::from(&reference).matches_toc_entry(entry));
     reference.set_title(entry.title().map(ContentAttribute::from));

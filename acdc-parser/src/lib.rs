@@ -719,6 +719,9 @@ pub fn parse_inline(input: &str, options: &Options<'_>) -> Result<ParseInlineRes
 mod proptests;
 
 #[cfg(test)]
+pub(crate) mod fixture_sweep;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 #[allow(clippy::panic)]
 #[allow(clippy::expect_used)]
@@ -1169,7 +1172,7 @@ mod tests {
         let entry = doc
             .toc_entries
             .iter()
-            .find(|e| e.id == "_included_section")
+            .find(|e| e.id == Some("_included_section"))
             .expect("toc entry for the included section");
         assert_eq!(entry.location.start.line, 1, "toc entry origin line");
         assert_eq!(file_name(&entry.location), part, "toc entry origin file");

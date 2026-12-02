@@ -43,9 +43,9 @@ fn typed_heading_ids_preserve_assigned_collisions_and_owner_edits(
             return Err("expected section".into());
         };
         let read = SectionRef::from(section);
-        let id = read.resolve_id();
+        let id = read.resolve_id().ok_or("parsed section without an id")?;
         assert!(matches!(id, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(id, section.id());
+        assert_eq!(Some(&id), section.id().as_ref());
         assert_eq!(
             Some(id.as_ref()),
             read.id().map(crate::ast::ElementIdRef::as_str)
@@ -56,7 +56,7 @@ fn typed_heading_ids_preserve_assigned_collisions_and_owner_edits(
         edited.title = Title::default();
         assert_eq!(SectionRef::from(&edited).resolve_id(), section.id());
         edited.metadata.id = Some(crate::Anchor::new("", Location::default()));
-        assert_eq!(SectionRef::from(&edited).resolve_id(), "");
+        assert_eq!(SectionRef::from(&edited).resolve_id().as_deref(), Some(""));
     }
     let [first, second] = ids.as_slice() else {
         return Err("expected two section IDs".into());
@@ -104,11 +104,15 @@ fn typed_heading_ids_keep_constructed_fallbacks_and_heading_precedence(
                 crate::DiscreteHeading::new(title.clone(), original.level, Location::default());
             header.metadata = section.metadata.clone();
             let before = serde_json::to_value((&section, &header))?;
-            let section_id = SectionRef::from(&section).resolve_id();
-            let header_id = crate::ast::DiscreteHeadingRef::from(&header).resolve_id();
+            let section_id = SectionRef::from(&section)
+                .resolve_id()
+                .ok_or("constructed section without an id")?;
+            let header_id = crate::ast::DiscreteHeadingRef::from(&header)
+                .resolve_id()
+                .ok_or("constructed heading without an id")?;
             assert_eq!(section_id, expected_id);
             assert_eq!(header_id, expected_id);
-            assert_eq!(section_id, section.id());
+            assert_eq!(Some(&section_id), section.id().as_ref());
             assert_eq!(
                 header_id,
                 Section::generate_id_string(&header.metadata, header.title.as_inlines())

@@ -128,7 +128,7 @@ fn catalog_locations_resolve_to_the_included_source() -> Result<(), Error> {
         .ok_or("included target")?;
     let entry = doc
         .toc_entries()
-        .find(|entry| entry.id() == "included-target")
+        .find(|entry| entry.id() == Some("included-target"))
         .ok_or("included entry")?;
     let expected = fixtures.join("xref_include_target.adoc").canonicalize()?;
     for (location, line) in [(reference.location(), 1), (entry.location(), 2)] {

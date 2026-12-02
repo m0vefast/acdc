@@ -16,14 +16,19 @@ type Error = Box<dyn std::error::Error>;
 
 fn section_ids(source: &str) -> Result<Vec<String>, Error> {
     let parsed = parse(source, &Options::default())?;
-    Ok(parsed
+    parsed
         .document()
         .blocks()
         .filter_map(|block| match block.kind() {
-            BlockKind::Section(section) => Some(section.resolve_id().into_owned()),
+            BlockKind::Section(section) => Some(
+                section
+                    .resolve_id()
+                    .map(std::borrow::Cow::into_owned)
+                    .ok_or_else(|| "a section without an id".into()),
+            ),
             _ => None,
         })
-        .collect())
+        .collect()
 }
 
 #[test]

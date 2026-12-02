@@ -129,7 +129,7 @@ impl<'doc> ReferenceTargetRef<'doc> {
     /// Caller edits to the target, title or source span can invalidate this match.
     #[must_use]
     pub fn matches_toc_entry(self, entry: TocEntryRef<'_>) -> bool {
-        self.target() == entry.id()
+        Some(self.target()) == entry.id()
             && match (&self.node.occurrence, &entry.node.occurrence) {
                 (Some(reference), Some(entry)) => reference == entry,
                 (None, None) => true,
@@ -185,9 +185,9 @@ impl<'doc> ReferenceTargetRef<'doc> {
 }
 
 impl<'doc> TocEntryRef<'doc> {
-    /// The registered section ID.
+    /// The registered section ID; None where the section has none (`sectids` off).
     #[must_use]
-    pub fn id(self) -> &'doc str {
+    pub fn id(self) -> Option<&'doc str> {
         self.node.id
     }
 

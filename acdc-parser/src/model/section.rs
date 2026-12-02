@@ -173,10 +173,39 @@ fn is_section_level_style(style: &str) -> bool {
 /// Targets registered so far, which a title's cross-references draw from.
 pub(crate) type Refs<'r, 'a> = Option<&'r HashMap<&'a str, ReferenceTarget<'a>>>;
 
+/// A heading's id as the document holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum HeadingId<'a> {
+    /// Built by a caller and not yet assigned: read from the title.
+    #[default]
+    Unassigned,
+    /// Explicit, or assigned by the parser.
+    Assigned(&'a str),
+    /// None: `sectids` was off where the heading stands (parser.rb:1647, :717).
+    Omitted,
+}
+
+impl<'a> HeadingId<'a> {
+    pub(crate) fn assigned(self) -> Option<&'a str> {
+        match self {
+            Self::Assigned(id) => Some(id),
+            Self::Unassigned | Self::Omitted => None,
+        }
+    }
+}
+
+/// Whether headings take generated ids: `sectids` set, not unset by an entry.
+pub(crate) fn sectids_enabled(attributes: &crate::DocumentAttributes<'_>) -> bool {
+    !matches!(attributes.assignment("sectids"), Some(crate::DocumentAttributeAssignment::Unset))
+        && attributes.contains_key("sectids")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SectionIdSettings<'a> {
     prefix: &'a str,
     pub(crate) separator: Option<char>,
+    /// `sectids` where the heading stands: without it the parser assigns no id.
+    pub(crate) enabled: bool,
 }
 
 impl Default for SectionIdSettings<'_> {
@@ -184,6 +213,7 @@ impl Default for SectionIdSettings<'_> {
         Self {
             prefix: "_",
             separator: Some('_'),
+            enabled: true,
         }
     }
 }
@@ -201,7 +231,7 @@ impl<'a> SectionIdSettings<'a> {
         let separator = attributes.get("idseparator").map_or(Some('_'), |value| {
             value.as_str().unwrap_or("").chars().next()
         });
-        Self { prefix, separator }
+        Self { prefix, separator, enabled: sectids_enabled(attributes) }
     }
 
     /// `refs`: targets registered so far, for cross-references in the title.
@@ -273,7 +303,7 @@ pub struct Section<'a> {
     /// The section's structural category (special-section style, or `Normal`).
     pub(crate) kind: SectionKind,
     numbering: SectionNumbering,
-    pub(crate) id: Option<&'a str>,
+    pub(crate) id: HeadingId<'a>,
     // Retain the origin of the assigned ID across semantic edits.
     pub(crate) id_generated: bool,
     pub(crate) id_settings: SectionIdSettings<'a>,
@@ -304,7 +334,7 @@ impl<'a> Section<'a> {
             content,
             kind,
             numbering,
-            id: None,
+            id: HeadingId::Unassigned,
             id_generated: false,
             id_settings: SectionIdSettings::default(),
             reference_text: None,
@@ -330,7 +360,7 @@ impl<'a> Section<'a> {
             content,
             kind: SectionKind::Normal,
             numbering: SectionNumbering::disabled(),
-            id: None,
+            id: HeadingId::Unassigned,
             id_generated: false,
             id_settings: SectionIdSettings::default(),
             reference_text: None,
@@ -364,7 +394,7 @@ impl<'a> Section<'a> {
     ) -> Result<(), crate::ReservedAttribute> {
         metadata.validate_attributes(&["title"])?;
         if Self::explicit_id(&self.metadata) != Self::explicit_id(&metadata) {
-            self.id = None;
+            self.id = HeadingId::Unassigned;
             self.id_generated = false;
         }
         self.kind = SectionKind::from_style(metadata.style);
@@ -384,7 +414,7 @@ impl<'a> Section<'a> {
     #[must_use]
     pub fn take_metadata(&mut self) -> BlockMetadata<'a> {
         if Self::explicit_id(&self.metadata).is_some() {
-            self.id = None;
+            self.id = HeadingId::Unassigned;
             self.id_generated = false;
         }
         self.kind = SectionKind::Normal;
@@ -432,21 +462,20 @@ impl<'a> Section<'a> {
         self.location = location;
     }
 
-    /// Return the explicit or parser-assigned section ID.
+    /// Return the explicit or parser-assigned section ID; None where `sectids` was off.
     ///
     /// Parsed sections avoid collisions with preceding targets when generating IDs.
     /// Caller-created sections use the title-derived ID without collision checks.
     #[must_use]
-    pub fn id(&self) -> Cow<'a, str> {
-        Self::explicit_id(&self.metadata).or(self.id).map_or_else(
-            || {
-                Cow::Owned(Self::generate_id_string(
-                    &self.metadata,
-                    self.title.as_inlines(),
-                ))
-            },
-            Cow::Borrowed,
-        )
+    pub fn id(&self) -> Option<Cow<'a, str>> {
+        if let Some(id) = Self::explicit_id(&self.metadata) {
+            return Some(Cow::Borrowed(id));
+        }
+        match self.id {
+            HeadingId::Assigned(id) => Some(Cow::Borrowed(id)),
+            HeadingId::Omitted => None,
+            HeadingId::Unassigned => Some(Cow::Owned(Self::generate_id_string(&self.metadata, self.title.as_inlines()))),
+        }
     }
 
     /// Include or exclude this section from automatic numbering.
@@ -587,14 +616,15 @@ pub(crate) fn renumber_sections<'a>(
     is_book: bool,
 ) {
     let mut state = NumberingState::default();
-    let mut toc_numbers: HashMap<String, VecDeque<Option<SectionNumber>>> =
+    // Entries without an id (`sectids` off) take their numbers in document order.
+    let mut toc_numbers: HashMap<Option<String>, VecDeque<Option<SectionNumber>>> =
         HashMap::with_capacity(toc_entries.len());
     let mut record_number =
         |section: &Section<'a>, numbers: SectionNumbers, name, record_toc: bool| {
             update_section_reference(section, name, &numbers, references);
             if record_toc {
                 toc_numbers
-                    .entry(section.id().into_owned())
+                    .entry(section.id().map(Cow::into_owned))
                     .or_default()
                     .push_back(numbers.shown);
             }
@@ -602,7 +632,7 @@ pub(crate) fn renumber_sections<'a>(
     renumber_blocks(blocks, &mut state, is_book, false, true, &mut record_number);
     for entry in toc_entries {
         let number = toc_numbers
-            .get_mut(entry.id)
+            .get_mut(&entry.id.map(str::to_owned))
             .and_then(VecDeque::pop_front)
             .unwrap_or_default();
         entry.set_number(number);
@@ -658,7 +688,8 @@ fn update_section_reference(
     numbers: &SectionNumbers,
     references: &mut HashMap<&str, ReferenceTarget<'_>>,
 ) {
-    if let Some(reference) = references.get_mut(section.id().as_ref())
+    if let Some(id) = section.id()
+        && let Some(reference) = references.get_mut(id.as_ref())
         && match (&section.occurrence, &reference.occurrence) {
             (Some(section), Some(reference)) => section == reference,
             (None, None) => {
@@ -701,9 +732,7 @@ pub(crate) fn number_parsed_sections<'a>(
             };
             toc_index += relative_index;
             if let Some(entry) = toc_entries.get_mut(toc_index) {
-                if let Some(id) = section.id {
-                    entry.id = id;
-                }
+                entry.id = section.id.assigned();
                 entry.xreflabel = section
                     .metadata
                     .reftext
@@ -1037,6 +1066,7 @@ impl<'a> Section<'a> {
         SectionIdSettings {
             prefix: "",
             separator: Some('_'),
+            enabled: true,
         }
         .title_id(title, None)
     }
@@ -1222,7 +1252,7 @@ impl Serialize for Section<'_> {
         state.serialize_entry("type", "block")?;
         state.serialize_entry("title", &self.title)?;
         state.serialize_entry("level", &self.level)?;
-        if let Some(id) = Self::explicit_id(&self.metadata).or(self.id) {
+        if let Some(id) = Self::explicit_id(&self.metadata).or(self.id.assigned()) {
             state.serialize_entry("id", id)?;
         }
         if !self.metadata.is_empty_for_serialization() {
@@ -1260,7 +1290,7 @@ mod tests {
             .iter_mut()
             .find_map(|block| {
                 if let Block::Section(section) = block {
-                    (section.id() == "outer").then_some(section)
+                    (section.id().as_deref() == Some("outer")).then_some(section)
                 } else {
                     None
                 }
@@ -1287,12 +1317,12 @@ mod tests {
         let inner = cell
             .content
             .iter()
-            .position(|block| matches!(block, Block::Section(section) if section.id() == "inner"))
+            .position(|block| matches!(block, Block::Section(section) if section.id().as_deref() == Some("inner")))
             .ok_or("missing inner section")?;
         let second = cell
             .content
             .iter()
-            .position(|block| matches!(block, Block::Section(section) if section.id() == "second"))
+            .position(|block| matches!(block, Block::Section(section) if section.id().as_deref() == Some("second")))
             .ok_or("missing second section")?;
         cell.content.swap(inner, second);
 

@@ -264,7 +264,7 @@ pub(crate) struct PdfVisitor<'a, 'd, 'm> {
     document: DocumentRef<'a>,
     toc_written: bool,
     pub(crate) page_numbering: PageNumberingState,
-    populated_index_sections: HashSet<String>,
+    populated_index_sections: HashSet<usize>,
     anonymous_footnote_references: HashSet<u32>,
     bibliography_backlinks_written: HashSet<String>,
     unsupported_metadata_warnings: HashSet<&'static str>,
@@ -524,13 +524,14 @@ impl<'a, 'd, 'm> PdfVisitor<'a, 'd, 'm> {
         }
     }
 
-    pub(crate) fn with_populated_index_sections(mut self, sections: HashSet<String>) -> Self {
+    pub(crate) fn with_populated_index_sections(mut self, sections: HashSet<usize>) -> Self {
         self.populated_index_sections = sections;
         self
     }
 
-    pub(crate) fn index_section_is_populated(&self, id: &str) -> bool {
-        self.populated_index_sections.contains(id)
+    pub(crate) fn index_section_is_populated(&self, heading: acdc_parser::ast::LocationRef<'_>) -> bool {
+        self.populated_index_sections
+            .contains(&heading.absolute_start())
     }
 
     pub(crate) fn write_index_catalog(&mut self, traversal: &mut TraversalContext<'a>) {
@@ -652,7 +653,7 @@ impl<'a, 'd, 'm> PdfVisitor<'a, 'd, 'm> {
                 continue;
             }
             if entry.kind() == SectionKind::Index
-                && !self.populated_index_sections.contains(entry.id())
+                && !self.index_section_is_populated(entry.location())
             {
                 continue;
             }

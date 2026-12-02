@@ -132,7 +132,7 @@ impl Converter<'_> {
                 document
                     .toc_entries()
                     .filter(|entry| entry.level() == 1)
-                    .map(TocEntryRef::id)
+                    .filter_map(TocEntryRef::id)
                     .collect(),
             ),
             static_media_warning: Rc::new(Cell::new(false)),

@@ -200,7 +200,7 @@ fn generated_section_ids_omit_character_references() -> Result<(), Error> {
             else {
                 return Err("missing section".into());
             };
-            assert_eq!(section.resolve_id(), expected);
+            assert_eq!(section.resolve_id().as_deref(), Some(expected));
         }
     }
     Ok(())

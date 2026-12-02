@@ -251,12 +251,12 @@ impl<'a, 'doc> Export<'a, 'doc> {
         }
         let mut result = node("heading", "block");
         result.insert("level".into(), value.level.into());
-        if let Some(id) = crate::Section::explicit_id(&value.metadata).or(value.id) {
+        if let Some(id) = crate::Section::explicit_id(&value.metadata).or(value.id.assigned()) {
             result.insert("id".into(), id.into());
         }
         self.block_metadata(&mut result, &value.metadata, Some(&value.title), path)?;
         if crate::Section::explicit_id(&value.metadata).is_none()
-            && let Some(id) = value.id
+            && let Some(id) = value.id.assigned()
         {
             self.insert_target(
                 id.into(),

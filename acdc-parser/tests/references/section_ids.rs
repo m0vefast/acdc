@@ -22,7 +22,7 @@ fn generated_section_ids_include_preceding_included_sections() -> Result<(), Err
             .toc_entries()
             .map(TocEntryRef::id)
             .collect::<Vec<_>>(),
-        ["_same", "_same_2"]
+        [Some("_same"), Some("_same_2")]
     );
     let first = parsed
         .document()
@@ -46,7 +46,7 @@ fn generated_section_ids_include_setext_headings() -> Result<(), Error> {
             .toc_entries()
             .map(TocEntryRef::id)
             .collect::<Vec<_>>(),
-        ["_same", "_same_2"]
+        [Some("_same"), Some("_same_2")]
     );
     Ok(())
 }
@@ -59,19 +59,19 @@ fn generated_section_ids_skip_occupied_suffixes_and_keep_toc_targets() -> Result
     )?;
     let document = parsed.document();
     let ids: Vec<_> = document.toc_entries().map(TocEntryRef::id).collect();
-    assert_eq!(ids, ["_same", "_same_3", "_same_4"]);
-    for id in ids {
+    assert_eq!(ids, [Some("_same"), Some("_same_3"), Some("_same_4")]);
+    for id in ids.into_iter().flatten() {
         assert!(document.references().contains(id));
     }
     let BlockKind::Section(second) = document.blocks().nth(2).ok_or("missing section")?.kind()
     else {
         return Err("expected section".into());
     };
-    assert_eq!(second.resolve_id(), "_same_3");
+    assert_eq!(second.resolve_id().as_deref(), Some("_same_3"));
     let BlockKind::Section(child) = second.blocks().next().ok_or("missing child")?.kind() else {
         return Err("expected child section".into());
     };
-    assert_eq!(child.resolve_id(), "_same_4");
+    assert_eq!(child.resolve_id().as_deref(), Some("_same_4"));
     assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());
     Ok(())
 }
@@ -123,7 +123,7 @@ fn generated_section_ids_are_shared_across_asciidoc_table_cells() -> Result<(), 
             .toc_entries()
             .map(TocEntryRef::id)
             .collect::<Vec<_>>(),
-        ["_same", "_same_3"]
+        [Some("_same"), Some("_same_3")]
     );
     assert!(document.references().contains("_same_2"));
     assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());

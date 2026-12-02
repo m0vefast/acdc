@@ -85,10 +85,23 @@ impl<'a> ReferenceCatalog<'a> {
         metadata: &BlockMetadata<'a>,
         title: &Title<'a>,
         id_settings: section::SectionIdSettings<'a>,
-    ) -> &'a str {
+    ) -> section::HeadingId<'a> {
         if let Some(id) = Section::explicit_id(metadata) {
-            return id;
+            return section::HeadingId::Assigned(id);
         }
+        if !id_settings.enabled {
+            return section::HeadingId::Omitted;
+        }
+        section::HeadingId::Assigned(self.generated_heading_id(state, metadata, title, id_settings))
+    }
+
+    fn generated_heading_id(
+        &mut self,
+        state: &ParserState<'a>,
+        metadata: &BlockMetadata<'a>,
+        title: &Title<'a>,
+        id_settings: section::SectionIdSettings<'a>,
+    ) -> &'a str {
         let base = id_settings.generate(state.arena, metadata, title.as_inlines(), Some(&self.entries));
         if !self.reserved.contains(base) {
             return base;
@@ -254,7 +267,7 @@ pub(super) fn register_section_header<'a>(
 
     let kind = SectionKind::from_style(block_metadata.metadata.style);
     state.toc_entries.push(TocEntry::for_section(
-        "",
+        None,
         title.clone(),
         level,
         None,
@@ -453,10 +466,11 @@ fn register_section_reference<'a>(
     refs: &mut ReferenceCatalog<'a>,
 ) {
     mark_references_preceding_targets(&mut section.title, refs);
-    let id = refs.heading_id(state, &section.metadata, &section.title, section.id_settings);
-    refs.reserved.insert(id);
-    section.id = Some(id);
+    section.id = refs.heading_id(state, &section.metadata, &section.title, section.id_settings);
     section.id_generated = Section::explicit_id(&section.metadata).is_none();
+    // Without an id the section is no target (`<<id>>` to it stays unresolved).
+    let Some(id) = section.id.assigned() else { return };
+    refs.reserved.insert(id);
     let reference_text = section.reference_text.take();
     let xreflabel = metadata_xreflabel(&section.metadata);
     let mut location = section.location.clone();
@@ -505,15 +519,15 @@ impl<'a> ReferenceVisitor<'a> for ParsingReferences<'_, 'a> {
         heading: &mut crate::DiscreteHeading<'a>,
     ) -> Result<(), Self::Error> {
         mark_references_preceding_targets(&mut heading.title, self.references);
-        let id = self.references.heading_id(
+        heading.id = self.references.heading_id(
             self.state,
             &heading.metadata,
             &heading.title,
             heading.id_settings,
         );
-        self.references.reserved.insert(id);
-        heading.id = Some(id);
         heading.id_generated = Section::explicit_id(&heading.metadata).is_none();
+        let Some(id) = heading.id.assigned() else { return Ok(()) };
+        self.references.reserved.insert(id);
         if heading.id_generated && !self.references.duplicate(self.state, id, &heading.location) {
             self.references.entries.insert(
                 id,

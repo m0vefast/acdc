@@ -381,15 +381,15 @@ fn typed_heading_ids_can_be_owned_past_temporary_sources(
                     return None;
                 };
                 if let BlockKind::Section(section) = block.kind() {
-                    Some(section.resolve_id().into_owned())
+                    Some(section.resolve_id().map(std::borrow::Cow::into_owned))
                 } else if let BlockKind::DiscreteHeading(header) = block.kind() {
-                    Some(header.resolve_id().into_owned())
+                    Some(header.resolve_id().map(std::borrow::Cow::into_owned))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids, ["_héading", "_other"]);
+    assert_eq!(ids, [Some("_héading".to_owned()), Some("_other".to_owned())]);
     Ok(())
 }

@@ -288,8 +288,14 @@ impl<'doc> SectionRef<'doc> {
     /// Caller-built sections use a fallback without collision checks. This does
     /// not assign an ID.
     #[must_use]
-    pub fn resolve_id(self) -> Cow<'doc, str> {
+    pub fn resolve_id(self) -> Option<Cow<'doc, str>> {
         self.node.id()
+    }
+
+    /// The heading line's span; the section's TOC entry records the same span.
+    #[must_use]
+    pub fn heading_location(self) -> LocationRef<'doc> {
+        LocationRef::new(&self.node.heading_location)
     }
 
     /// Read direct blocks and subsections in document order.

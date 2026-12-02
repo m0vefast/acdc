@@ -218,8 +218,9 @@ impl<'a> Anchor<'a> {
 #[non_exhaustive]
 pub struct TocEntry<'a> {
     pub(crate) occurrence: Option<SectionOccurrence>,
-    /// Unique identifier for this section (used for anchor links)
-    pub(crate) id: &'a str,
+    /// Unique identifier for this section (used for anchor links); None where the section
+    /// has none (`sectids` off).
+    pub(crate) id: Option<&'a str>,
     /// Title of the section
     pub(crate) title: Title<'a>,
     /// Section level (1 for top-level, 2 for subsection, etc.)
@@ -236,7 +237,7 @@ pub struct TocEntry<'a> {
 
 impl<'a> TocEntry<'a> {
     pub(crate) fn for_section(
-        id: &'a str,
+        id: Option<&'a str>,
         title: Title<'a>,
         level: u8,
         xreflabel: Option<ContentAttribute<'a>>,
@@ -477,12 +478,12 @@ impl<'a> TocEntry<'a> {
     /// Construct a normal prepared TOC entry without a reference label or assigned number.
     #[must_use]
     pub fn new(id: &'a str, title: Title<'a>, level: u8, location: Location) -> Self {
-        Self::for_section(id, title, level, None, SectionKind::Normal, location)
+        Self::for_section(Some(id), title, level, None, SectionKind::Normal, location)
     }
 
     /// Replace the ID without renaming reference-map keys or editing a heading.
-    pub fn replace_id(&mut self, id: &'a str) -> &'a str {
-        std::mem::replace(&mut self.id, id)
+    pub fn replace_id(&mut self, id: &'a str) -> Option<&'a str> {
+        std::mem::replace(&mut self.id, Some(id))
     }
 
     /// Replace prepared title content without editing its heading or reference target.
@@ -543,7 +544,7 @@ mod tests {
             let entry = document
                 .toc_entries
                 .iter()
-                .find(|entry| entry.id == id)
+                .find(|entry| entry.id == Some(id))
                 .ok_or("missing TOC entry")?;
 
             // JSON omits the reference catalog and cannot check shared storage.
@@ -563,7 +564,7 @@ mod tests {
 
     fn toc_entry(kind: SectionKind) -> TocEntry<'static> {
         TocEntry::for_section(
-            "_intro",
+            Some("_intro"),
             Title::default(),
             1,
             None,

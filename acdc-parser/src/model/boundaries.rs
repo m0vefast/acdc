@@ -110,7 +110,7 @@ impl<'a> DiscreteHeading<'a> {
             metadata: BlockMetadata::default(),
             title,
             level,
-            id: None,
+            id: super::section::HeadingId::Unassigned,
             id_generated: false,
             id_settings: crate::model::section::SectionIdSettings::default(),
             location,

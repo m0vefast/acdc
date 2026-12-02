@@ -79,7 +79,7 @@
 ]
 #v(1em)
 
-#heading(level: 1)[#text("Later ")#metadata(none)<__indexterm-1>#text("DisabledHeading")] <id-5f6c617465725f64697361626c656468656164696e67>
+#heading(level: 1)[#text("Later ")#metadata(none)<__indexterm-1>#text("DisabledHeading")] <acdc-section-1>
 
 #text("Body ")#metadata(none)<__indexterm-2>#text("BodyTerm")#text(".")
 
@@ -87,7 +87,7 @@
 
 #text("Text after the discrete heading.")
 
-#heading(level: 1)[#text("Final Index")] <id-5f66696e616c5f696e646578>
+#heading(level: 1)[#text("Final Index")] <acdc-section-2>
 
 #let _acdc_index_pages(targets, sequence) = context {
   let occurrences = targets

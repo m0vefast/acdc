@@ -50,7 +50,11 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         section: SectionRef<'_>,
     ) -> Result<(), Error> {
         let converter = self.converter.clone();
-        let id = crate::inlines::escape_attribute(&section.resolve_id());
+        // A section without an id (`sectids` off) draws none (html5.rb:403).
+        let id = section
+            .resolve_id()
+            .map(|id| format!(" id=\"{}\"", crate::inlines::escape_attribute(&id)))
+            .unwrap_or_default();
         let effective_level = effective_section_level(section.level(), section.kind());
 
         let is_appendix = section.kind() == SectionKind::Appendix;
@@ -62,7 +66,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             let class = build_class("sect0", section.roles().iter());
             write!(
                 self.writer,
-                "<h{heading_level} id=\"{id}\" class=\"{class}\">"
+                "<h{heading_level}{id} class=\"{class}\">"
             )?;
 
             if let Some(number) = section.number() {
@@ -81,7 +85,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 let class = build_class(&format!("sect{effective_level}"), section.roles().iter());
                 writeln!(self.writer, "<div class=\"{class}\">")?;
             }
-            write!(self.writer, "<h{heading_level} id=\"{id}\">")?;
+            write!(self.writer, "<h{heading_level}{id}>")?;
 
             if let Some(number) = section.number() {
                 let prefix = if is_appendix {
@@ -141,7 +145,10 @@ pub(crate) fn visit_discrete_header<'a, W: Write>(
     header: DiscreteHeadingRef<'_>,
     visitor: &mut HtmlVisitor<'a, '_, W>,
 ) -> Result<(), Error> {
-    let id = crate::inlines::escape_attribute(&header.resolve_id());
+    let id = header
+        .resolve_id()
+        .map(|id| format!(" id=\"{}\"", crate::inlines::escape_attribute(&id)))
+        .unwrap_or_default();
     let level = header.level() + 1; // Level 1 = h2
 
     // asciidoctor emits a `class` only when the discreteness came from the
@@ -154,9 +161,9 @@ pub(crate) fn visit_discrete_header<'a, W: Write>(
 
     let mut w = visitor.writer_mut();
     if let Some(class) = class {
-        write!(w, "<h{level} id=\"{id}\" class=\"{class}\">")?;
+        write!(w, "<h{level}{id} class=\"{class}\">")?;
     } else {
-        write!(w, "<h{level} id=\"{id}\">")?;
+        write!(w, "<h{level}{id}>")?;
     }
     let _ = w;
     visitor.visit_title(traversal, header.title())?;

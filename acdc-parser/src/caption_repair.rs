@@ -23,7 +23,7 @@ impl<'a> ReferenceVisitor<'a> for Captions<'a> {
     }
 
     fn section(&mut self, section: &mut Section<'a>, _record_toc: bool) -> Result<(), Self::Error> {
-        if let Some(id) = Section::explicit_id(&section.metadata).or(section.id) {
+        if let Some(id) = Section::explicit_id(&section.metadata).or(section.id.assigned()) {
             self.entries.entry(id).or_insert(None);
         }
         Ok(())

@@ -20,6 +20,54 @@ mod support;
 
 type Error = Box<dyn StdError>;
 
+// Expected text is Asciidoctor 2's standalone output for the same source, header through content.
+#[test]
+fn sections_without_ids_render_and_link_as_asciidoctor() -> Result<(), Error> {
+    let source = "= Doc\n:sectids!:\n:toc:\n\n== One\n\n=== Two\n\n[[kept]]\n== Kept\n\n[discrete]\n== Float\n";
+    let expected = r##"<div id="header">
+<h1>Doc</h1>
+<div id="toc" class="toc">
+<div id="toctitle">Table of Contents</div>
+<ul class="sectlevel1">
+<li><a href="#">One</a>
+<ul class="sectlevel2">
+<li><a href="#">Two</a></li>
+</ul>
+</li>
+<li><a href="#kept">Kept</a></li>
+</ul>
+</div>
+</div>
+<div id="content">
+<div class="sect1">
+<h2>One</h2>
+<div class="sectionbody">
+<div class="sect2">
+<h3>Two</h3>
+
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="kept">Kept</h2>
+<div class="sectionbody">
+<h2 class="discrete">Float</h2>
+</div>
+</div>
+</div>
+"##;
+    let parsed = parse(source, &ParserOptions::default())?;
+    let output = String::from_utf8(
+        support::render_document(parsed.document(), HtmlVariant::Standard, false)?.output,
+    )?;
+    let start = output.find("<div id=\"header\">").ok_or("no header")?;
+    let end = output.find("<div id=\"footer\">").ok_or("no footer")?;
+    // Line breaks between tags are each converter's own layout; tags, attributes and text are not.
+    let tags = |html: &str| html.split('\n').map(str::trim).collect::<String>();
+    assert_eq!(tags(output.get(start..end).ok_or("bad range")?), tags(expected));
+    Ok(())
+}
+
 #[test]
 fn quoted_header_values_stay_inside_html_attributes() -> Result<(), Error> {
     let source = "= Header\n:author: \"Jane Doe\"\n:email: \"jane@example.org\"\n\nBody.\n";

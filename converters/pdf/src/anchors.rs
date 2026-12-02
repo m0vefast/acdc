@@ -11,6 +11,8 @@ use crate::encode_label;
 pub(crate) struct Anchors<'a> {
     emitted: HashSet<String>,
     sections: HashMap<&'a str, VecDeque<String>>,
+    // TOC destinations of sections without an id (`sectids` off), in document order.
+    unnamed: VecDeque<String>,
     pub(crate) toc_labels: Vec<String>,
     next_private: usize,
     pub(crate) suspended: bool,
@@ -24,26 +26,29 @@ impl<'a> Anchors<'a> {
         let mut anchors = Self {
             emitted: HashSet::new(),
             sections: HashMap::new(),
+            unnamed: VecDeque::new(),
             toc_labels: Vec::with_capacity(entries.len()),
             next_private: 0,
             suspended: false,
         };
         let mut seen = HashSet::new();
         for entry in entries {
-            let first = references.get(entry.id()).is_none_or(|reference| {
+            let Some(id) = entry.id() else {
+                let label = anchors.private_label();
+                anchors.toc_labels.push(label.clone());
+                anchors.unnamed.push_back(label);
+                continue;
+            };
+            let first = references.get(id).is_none_or(|reference| {
                 ReferenceTargetRef::from(reference).matches_toc_entry(entry)
             });
-            let label = if first && seen.insert(entry.id()) {
-                encode_label(entry.id())
+            let label = if first && seen.insert(id) {
+                encode_label(id)
             } else {
                 anchors.private_label()
             };
             anchors.toc_labels.push(label.clone());
-            anchors
-                .sections
-                .entry(entry.id())
-                .or_default()
-                .push_back(label);
+            anchors.sections.entry(id).or_default().push_back(label);
         }
         anchors
     }
@@ -56,7 +61,12 @@ impl<'a> Anchors<'a> {
     }
 
     pub(crate) fn section(&mut self, section: SectionRef<'_>, in_table_cell: bool) -> String {
-        let id = section.resolve_id();
+        let Some(id) = section.resolve_id() else {
+            return (!in_table_cell)
+                .then(|| self.unnamed.pop_front())
+                .flatten()
+                .unwrap_or_else(|| self.private_label());
+        };
         if !in_table_cell
             && let Some(label) = self
                 .sections

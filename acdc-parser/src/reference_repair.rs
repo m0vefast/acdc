@@ -7,7 +7,7 @@ use crate::{
     Anchor, Block, BlockMetadata, Caption, ContentAttribute, CrossReference, Document, Header,
     Location, ReferenceRepairError, ReferenceTarget, Section, Title, TocEntry,
     grammar::reference_walk::{self, ReferenceVisitor},
-    model::{DocumentReferenceLabel, SectionOccurrence, displayed_reference_label},
+    model::{DocumentReferenceLabel, SectionOccurrence, displayed_reference_label, section::HeadingId},
 };
 
 struct RebuiltReferences<'a> {
@@ -35,11 +35,17 @@ impl<'a> ReferenceVisitor<'a> for RebuiltReferences<'a> {
     }
 
     fn section(&mut self, section: &mut Section<'a>, record_toc: bool) -> Result<(), Self::Error> {
-        let id = Section::explicit_id(&section.metadata)
-            .or(section.id)
-            .ok_or_else(|| ReferenceRepairError::UnassignedSectionId {
-                location: Box::new(section.location.clone()),
-            })?;
+        let assigned = Section::explicit_id(&section.metadata).map_or(section.id, HeadingId::Assigned);
+        let id = match assigned {
+            HeadingId::Assigned(id) => id,
+            // `sectids` off: the section is no target, as Asciidoctor leaves it.
+            HeadingId::Omitted => return Ok(()),
+            HeadingId::Unassigned => {
+                return Err(ReferenceRepairError::UnassignedSectionId {
+                    location: Box::new(section.location.clone()),
+                });
+            }
+        };
         let occurrence = self.occurrences.key(section);
         let label = reference_walk::metadata_xreflabel(&section.metadata);
         self.entries.entry(id).or_insert_with(|| {
@@ -57,7 +63,7 @@ impl<'a> ReferenceVisitor<'a> for RebuiltReferences<'a> {
         });
         if record_toc {
             let mut entry = TocEntry::for_section(
-                id,
+                Some(id),
                 section.title.clone(),
                 section.level,
                 label.cloned(),
@@ -131,7 +137,7 @@ impl<'a> ReferenceVisitor<'a> for AssignSections {
     fn section(&mut self, section: &mut Section<'a>, _record_toc: bool) -> Result<(), Self::Error> {
         section.occurrence = Some(self.occurrences.key(section));
         if let Some(id) = Section::explicit_id(&section.metadata) {
-            section.id = Some(id);
+            section.id = HeadingId::Assigned(id);
             section.id_generated = false;
         }
         Ok(())

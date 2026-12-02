@@ -275,7 +275,7 @@ peg::parser! {
             // name came from.
             if state.manname_from_section
                 && let Some(id) = document.blocks.iter().find_map(|block| {
-                    if let Block::Section(section) = block { Some(section.id) } else { None }
+                    if let Block::Section(section) = block { Some(section.id.assigned()) } else { None }
                 }).flatten()
             {
                 document.attributes.set_text("manname-id".into(), id.into());
@@ -1060,7 +1060,7 @@ peg::parser! {
                 metadata,
                 title,
                 level,
-                id: None,
+                id: crate::model::section::HeadingId::Unassigned,
                 id_generated: false,
                 id_settings: crate::model::section::SectionIdSettings::from_attributes(state.arena, &state.document_attributes),
                 location,

@@ -543,7 +543,9 @@ impl<'a, 'doc> Export<'a, 'doc> {
         }
         let mut result = node("section", "block");
         metadata::apply_heading(self.profile, &mut result, &section.metadata, at)?;
-        result.insert("id".into(), Value::String(section.id().into_owned()));
+        if let Some(id) = section.id() {
+            result.insert("id".into(), Value::String(id.into_owned()));
+        }
         result.insert(
             "title".into(),
             inlines(
@@ -576,7 +578,7 @@ impl<'a, 'doc> Export<'a, 'doc> {
         path: &str,
     ) -> Result<(), Error> {
         let id = section
-            .map(|section| section.id().into_owned())
+            .and_then(|section| section.id().map(std::borrow::Cow::into_owned))
             .or_else(|| primary.map(|anchor| anchor.id.to_string()));
         if let Some(id) = id {
             let target = Target {
@@ -700,9 +702,11 @@ impl<'a, 'doc> Export<'a, 'doc> {
     fn check_toc(&self, value: &Document<'_>) -> Result<(), Error> {
         for (index, entry) in value.toc_entries.iter().enumerate() {
             let at = pointer("/toc_entries", &index.to_string());
+            // A section without an id (`sectids` off) is its own entry: no target to match.
+            let Some(id) = entry.id else { continue };
             let target = self
                 .targets
-                .get(entry.id)
+                .get(id)
                 .and_then(|target| target.section)
                 .ok_or_else(|| {
                     unsupported(
