@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 ///
 /// String-level on purpose: on `wasm32-unknown-unknown` `std::path` falls back to
 /// Windows semantics, so `/a/b.adoc` would not count as absolute there.
-pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
+pub fn normalize_lexical(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     let is_absolute = raw.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();

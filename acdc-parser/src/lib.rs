@@ -176,6 +176,7 @@ use warning::WarningCollection;
 
 pub(crate) use grammar::{InlinePreprocessorParserState, ProcessedContent, inline_preprocessing};
 use preprocessor::Preprocessor;
+pub use preprocessor::normalize_lexical;
 
 pub use error::{CaptionRepairError, Error, ReferenceRepairError, SourceLocation};
 pub use grammar::parse_inline_formatting;

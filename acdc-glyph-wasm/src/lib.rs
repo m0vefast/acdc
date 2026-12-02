@@ -650,6 +650,13 @@ pub fn resolve_substitutions(entries: Vec<String>, baseline: &str) -> Result<Vec
         .collect())
 }
 
+/// An include path as the parser reads it (`acdc_parser::normalize_lexical`): `.` and `..`
+/// collapsed on the text, a leading `/` kept, a leading `..` of a relative path kept.
+#[wasm_bindgen]
+pub fn normalize_include_path(path: &str) -> String {
+    acdc_parser::normalize_lexical(Path::new(path)).to_string_lossy().into_owned()
+}
+
 /// Return the underlying `acdc-parser` version.
 #[wasm_bindgen]
 pub fn version() -> String {
