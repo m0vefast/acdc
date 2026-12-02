@@ -20,7 +20,10 @@ use crate::{
         AttributeDeclaration, RawAttributeValue, is_header_only, normalize_toc_attributes,
         normalized_entry_name, starts_like_entry_name,
     },
-    grammar::LineMap,
+    grammar::{
+        LineMap,
+        counters::{CounterContext, CounterScope, draw_references},
+    },
     model::{
         DocumentAttributeStatus, LeveloffsetRange, REFSIG_ATTRIBUTES, SourceRange,
         substitution::SubstitutionPlan,
@@ -751,8 +754,25 @@ impl<'a> ParserState<'a> {
         }
         let set = !matches!(value, RawAttributeValue::Unset);
         let previous_attributes = (key == "reftext").then(|| Rc::clone(&self.document_attributes));
-        let (value, profile_warning) =
-            declaration.resolve_value(&self.document_attributes, self.options.compatibility_mode);
+        // An entry's value takes its substitutions, counters included, as it is set
+        // (document.rb:1102-1107): in the header pass or the parse pass.
+        let counted = match value {
+            RawAttributeValue::Text(text) => {
+                let context = if in_header { CounterContext::HeaderEntry } else { CounterContext::BodyEntry };
+                let _scope = CounterScope::enter(&self.counters, context);
+                draw_references(&self.counters, &self.origin, text, location.absolute_start, &self.document_attributes)
+            }
+            _ => None,
+        };
+        let counted = counted.map(|text| AttributeDeclaration {
+            name: declaration.name,
+            value: RawAttributeValue::Text(Cow::Owned(text)),
+            ignored_value: None,
+        });
+        let (value, profile_warning) = counted
+            .as_ref()
+            .unwrap_or(declaration)
+            .resolve_value(&self.document_attributes, self.options.compatibility_mode);
         let force_locked = self
             .nested_parent_attributes
             .as_ref()

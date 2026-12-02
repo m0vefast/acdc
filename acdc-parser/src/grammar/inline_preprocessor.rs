@@ -436,15 +436,9 @@ impl<'a> InlinePreprocessorParserState<'a> {
     /// its source map records, which the origin chain carries to the preprocessed buffer.
     /// None where the text is not source but text already substituted: Asciidoctor
     /// substitutes a reference once, where it stands.
-    fn take_counter(&self, local: usize, name: &str, seed: Option<&str>, document_attributes: &DocumentAttributes<'a>) -> Option<String> {
+    fn take_counter(&self, local: usize, body: &super::counters::CounterBody<'_>, document_attributes: &DocumentAttributes<'a>) -> Option<String> {
         let at = self.counters.origin.to_buffer(local)?;
-        let attribute = document_attributes.get(name).map(|resolved| {
-            let mut text = String::new();
-            let _ = resolved.write_text(&mut text);
-            text
-        });
-        let locked = document_attributes.is_locked(name);
-        Some(self.counters.counters.borrow_mut().take(Some(at), name, seed, attribute.as_deref(), locked))
+        Some(super::counters::take_reference(&self.counters.counters, at, body, document_attributes))
     }
 
     fn expand_attribute_reference(

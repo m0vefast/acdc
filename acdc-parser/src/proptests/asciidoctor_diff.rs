@@ -1084,6 +1084,7 @@ const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ("quote", "[quote]\n.T {counter:n}\n____\nc {counter:n}\n____\n\np {counter:n}\n", None),
     ("verse", "[verse]\n.T {counter:n}\n____\nc {counter:n}\n____\n\np {counter:n}\n", None),
     ("listing", "[subs=attributes+]\n.T {counter:n}\n----\nc {counter:n}\n----\n\np {counter:n}\n", None),
+    ("listing, quoted subs", "[subs=\"attributes+\"]\n.T {counter:n}\n----\nc {counter:n}\n----\n\np {counter:n}\n", None),
     ("literal", "[subs=attributes+]\n.T {counter:n}\n....\nc {counter:n}\n....\n\np {counter:n}\n", None),
     ("open", ".T {counter:n}\n--\nc {counter:n}\n--\n\np {counter:n}\n", None),
     ("ordered list", ".T {counter:n}\n. a {counter:n}\n+\nb {counter:n}\n. c {counter:n}\n\np {counter:n}\n", None),

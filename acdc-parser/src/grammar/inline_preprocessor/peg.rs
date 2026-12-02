@@ -149,15 +149,12 @@ peg::parser! {
         /// value, `counter2` advances it and draws nothing.
         rule counter_reference() -> String
             = &counter_reference_pattern() start:position!() start_offset:byte_offset() "{"
-              counter_type:$("counter2" / "counter") ":"
-              name:$(counter_name_char()+)
-              seed:(":" seed:$(counter_seed_char()*) { seed })?
-              "}" end:position!()
+              body:counter_body() "}" end:position!()
             {?
                 let end_offset = start_offset + end - start;
-                let value = state.take_counter(start_offset, name, seed, document_attributes)
+                let value = state.take_counter(start_offset, &body, document_attributes)
                     .ok_or("a counter in text already substituted")?;
-                let drawn = if counter_type == "counter" { value } else { String::new() };
+                let drawn = if body.drawn { value } else { String::new() };
                 state.source_map.borrow_mut().add_replacement(
                     start_offset, end_offset, drawn.len(), ProcessedKind::Attribute,
                 );
@@ -165,9 +162,11 @@ peg::parser! {
                 Ok(drawn)
             }
 
-        // A `\` before the closing brace escapes the reference (rx.rb:153 `(\\)?\}`).
-        rule counter_name_char() = !"\\}" [^ ':' | '}' | '\n']
-        rule counter_seed_char() = !"\\}" [^ '}' | '\n']
+        rule counter_body() -> crate::grammar::counters::CounterBody<'input>
+            = #{|input, pos| match crate::grammar::counters::body_at(input, pos) {
+                Some(body) => peg::RuleResult::Matched(pos + body.len, body),
+                None => peg::RuleResult::Failed,
+            }}
 
         rule escaped_attribute_reference() -> String
             = &['\\' | '{'] start:position() source:$(escaped_attribute_reference_pattern()) {
@@ -356,8 +355,7 @@ peg::parser! {
             = "{" counter_body_pattern() "}"
               {? state.attributes_enabled.get().then_some(()).ok_or("attribute substitutions disabled") }
 
-        rule counter_body_pattern()
-            = ("counter2" / "counter") ":" counter_name_char()+ (":" counter_seed_char()*)?
+        rule counter_body_pattern() = counter_body() {}
 
         rule attribute_reference_pattern() = "{" attribute_name_pattern() "}"
 

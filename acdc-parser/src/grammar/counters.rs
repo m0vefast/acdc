@@ -161,6 +161,93 @@ impl Counters {
     }
 }
 
+/// The body of a counter reference, between its braces.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CounterBody<'t> {
+    /// Its length in bytes.
+    pub(crate) len: usize,
+    /// `counter` draws its value; `counter2` advances it and draws nothing.
+    pub(crate) drawn: bool,
+    pub(crate) name: &'t str,
+    pub(crate) seed: Option<&'t str>,
+}
+
+/// The counter reference body (`counter[2]:name[:seed]`) at `text[at..]`, as
+/// substitutors.rb:228-232 reads it; a `\` before the closing brace escapes the
+/// reference (rx.rb:153 `(\\)?\}`), so it ends the body.
+pub(crate) fn body_at(text: &str, at: usize) -> Option<CounterBody<'_>> {
+    let rest = text.get(at..)?;
+    let (drawn, after) = match rest.strip_prefix("counter2:") {
+        Some(after) => (false, after),
+        None => (true, rest.strip_prefix("counter:")?),
+    };
+    let ends = |s: &str, stop_at_colon: bool| {
+        s.char_indices()
+            .find(|&(i, c)| c == '}' || c == '\n' || (stop_at_colon && c == ':') || (c == '\\' && s[i + 1..].starts_with('}')))
+            .map_or(s.len(), |(i, _)| i)
+    };
+    let name_len = ends(after, true);
+    if name_len == 0 {
+        return None;
+    }
+    let name = &after[..name_len];
+    let (seed, seed_len) = match after[name_len..].strip_prefix(':') {
+        Some(seed_text) => {
+            let len = ends(seed_text, false);
+            (Some(&seed_text[..len]), len + 1)
+        }
+        None => (None, 0),
+    };
+    Some(CounterBody { len: rest.len() - after.len() + name_len + seed_len, drawn, name, seed })
+}
+
+/// The value the reference `body` at buffer offset `at` takes, read against the attributes
+/// where it stands.
+pub(crate) fn take_reference(counters: &RefCell<Counters>, at: usize, body: &CounterBody<'_>, attributes: &crate::DocumentAttributes<'_>) -> String {
+    let attribute = attributes.get(body.name).map(|resolved| {
+        let mut text = String::new();
+        let _ = resolved.write_text(&mut text);
+        text
+    });
+    let locked = attributes.is_locked(body.name);
+    counters.borrow_mut().take(Some(at), body.name, body.seed, attribute.as_deref(), locked)
+}
+
+/// `text` with its counter references drawn, `text` starting at offset `start` of an input
+/// whose origin is `origin`; None where it holds none. An escaped reference (`\{` or `\}`)
+/// is left to the expander that removes the escape.
+pub(crate) fn draw_references(
+    counters: &RefCell<Counters>,
+    origin: &super::state::InputOrigin,
+    text: &str,
+    start: usize,
+    attributes: &crate::DocumentAttributes<'_>,
+) -> Option<String> {
+    let mut drawn = String::new();
+    let mut written = 0;
+    let mut from = 0;
+    while let Some(open) = text[from..].find('{').map(|i| from + i) {
+        from = open + 1;
+        let Some(body) = body_at(text, open + 1) else { continue };
+        let close = open + 1 + body.len;
+        if !text[close..].starts_with('}') || text[..open].ends_with('\\') {
+            continue;
+        }
+        let Some(at) = origin.to_buffer(start + open) else { continue };
+        let value = take_reference(counters, at, &body, attributes);
+        drawn.push_str(&text[written..open]);
+        if body.drawn {
+            drawn.push_str(&value);
+        }
+        written = close + 1;
+        from = written;
+    }
+    (written > 0).then(|| {
+        drawn.push_str(&text[written..]);
+        drawn
+    })
+}
+
 /// Sets the context counter references are read in until dropped, on every exit path.
 pub(crate) struct CounterScope {
     counters: Rc<RefCell<Counters>>,
