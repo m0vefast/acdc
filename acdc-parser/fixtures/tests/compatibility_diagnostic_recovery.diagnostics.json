@@ -56,42 +56,6 @@
     },
     {
       "location": {
-        "absolute_end": 188,
-        "absolute_start": 174,
-        "file": "compatibility_diagnostic_recovery.adoc",
-        "location": [
-          {
-            "col": 8,
-            "line": 10
-          },
-          {
-            "col": 22,
-            "line": 10
-          }
-        ]
-      },
-      "message": "Counters ({counter:items}) are not supported and will be removed from output"
-    },
-    {
-      "location": {
-        "absolute_end": 212,
-        "absolute_start": 194,
-        "file": "compatibility_diagnostic_recovery.adoc",
-        "location": [
-          {
-            "col": 28,
-            "line": 10
-          },
-          {
-            "col": 46,
-            "line": 10
-          }
-        ]
-      },
-      "message": "Counters ({counter2:hidden}) are not supported and will be removed from output"
-    },
-    {
-      "location": {
         "absolute_end": 491,
         "absolute_start": 473,
         "file": "compatibility_diagnostic_recovery.adoc",
@@ -110,42 +74,6 @@
     },
     {
       "location": {
-        "absolute_end": 519,
-        "absolute_start": 502,
-        "file": "compatibility_diagnostic_recovery.adoc",
-        "location": [
-          {
-            "col": 8,
-            "line": 20
-          },
-          {
-            "col": 25,
-            "line": 20
-          }
-        ]
-      },
-      "message": "Counters ({counter:selected}) are not supported and will be removed from output"
-    },
-    {
-      "location": {
-        "absolute_end": 563,
-        "absolute_start": 550,
-        "file": "compatibility_diagnostic_recovery.adoc",
-        "location": [
-          {
-            "col": 22,
-            "line": 22
-          },
-          {
-            "col": 35,
-            "line": 22
-          }
-        ]
-      },
-      "message": "Counters ({counter:note}) are not supported and will be removed from output"
-    },
-    {
-      "location": {
         "absolute_end": 620,
         "absolute_start": 605,
         "file": "compatibility_diagnostic_recovery.adoc",
@@ -161,24 +89,6 @@
         ]
       },
       "message": "inline passthrough escaping after formatting or macros requires backend markup; value retained literally"
-    },
-    {
-      "location": {
-        "absolute_end": 644,
-        "absolute_start": 631,
-        "file": "compatibility_diagnostic_recovery.adoc",
-        "location": [
-          {
-            "col": 8,
-            "line": 30
-          },
-          {
-            "col": 21,
-            "line": 30
-          }
-        ]
-      },
-      "message": "Counters ({counter:cell}) are not supported and will be removed from output"
     }
   ]
 }

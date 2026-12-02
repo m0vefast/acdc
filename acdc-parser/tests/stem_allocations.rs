@@ -30,7 +30,8 @@ fn stem_preprocessing_allocation_budgets() -> Result<(), Box<dyn std::error::Err
         (
             "protected",
             ":value: expanded\n\nBefore stem:[{value} *x* +y+ --] after {value}.",
-            49,
+            // 49 → 50: the document's counter registry, one per parse like the footnote tracker.
+            50,
             4,
             12_100,
         ),

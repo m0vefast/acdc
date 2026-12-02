@@ -37,7 +37,7 @@ Earlier.
 .sp
 stem:quotes[α *x* footnote:discarded[Discarded.]]\&.
 .sp
-Before  and  after.
+Before 1 and  after.
 .sp
 Escaped: {counter:literal}, \e{counter:literal}, \e\e{counter:literal} and \estem:quotes[x].
 .sp
@@ -45,7 +45,7 @@ Closing escapes: {counter:literal}, {counter:literal}, and {counter2:hidden:4}\&
 .sp
 {counter:literal} pass:q,c[*Literal*] stem:quotes[x]
 .sp
-Before  after.
+Before 1 after.
 .sp
 [1]
 .TS
@@ -57,10 +57,10 @@ Cell.
 .sp
 α🚀 pass:q,c[*Cell*]\&.
 .sp
-Before  after.
+Before 1 after.
 
 T}
 .TE
 .SH "NOTES"
 .IP [1] 4
-Before  after.
+Before 1 after.

@@ -200,6 +200,21 @@
         {
           "name": "text",
           "type": "string",
+          "value": "1",
+          "location": [
+            {
+              "line": 10,
+              "col": 8
+            },
+            {
+              "line": 10,
+              "col": 22
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
           "value": " and ",
           "location": [
             {
@@ -555,6 +570,21 @@
         {
           "name": "text",
           "type": "string",
+          "value": "1",
+          "location": [
+            {
+              "line": 20,
+              "col": 8
+            },
+            {
+              "line": 20,
+              "col": 25
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
           "value": " after.",
           "location": [
             {
@@ -606,6 +636,21 @@
                 {
                   "line": 22,
                   "col": 21
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": "1",
+              "location": [
+                {
+                  "line": 22,
+                  "col": 22
+                },
+                {
+                  "line": 22,
+                  "col": 35
                 }
               ]
             },
@@ -778,6 +823,21 @@
                           {
                             "line": 30,
                             "col": 7
+                          }
+                        ]
+                      },
+                      {
+                        "name": "text",
+                        "type": "string",
+                        "value": "1",
+                        "location": [
+                          {
+                            "line": 30,
+                            "col": 8
+                          },
+                          {
+                            "line": 30,
+                            "col": 21
                           }
                         ]
                       },

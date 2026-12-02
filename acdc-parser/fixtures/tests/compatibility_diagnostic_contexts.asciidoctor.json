@@ -179,6 +179,27 @@
         {
           "name": "text",
           "type": "string",
+          "value": "1",
+          "location": [
+            {
+              "line": 5,
+              "col": 12,
+              "file": [
+                "includes/compatibility_diagnostic_selected.adoc"
+              ]
+            },
+            {
+              "line": 5,
+              "col": 29,
+              "file": [
+                "includes/compatibility_diagnostic_selected.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
           "value": " after.",
           "location": [
             {
@@ -231,6 +252,21 @@
             {
               "line": 7,
               "col": 15
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "1",
+          "location": [
+            {
+              "line": 7,
+              "col": 16
+            },
+            {
+              "line": 7,
+              "col": 30
             }
           ]
         },
