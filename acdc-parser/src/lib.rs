@@ -1112,29 +1112,29 @@ mod tests {
 
     #[test]
     fn inline_preprocessor_warning_reports_included_file_line() -> Result<(), Box<dyn StdError>> {
-        // A `{counter:foo}` (an inline-preprocessor warning) sits on line 3 of an
-        // included file, spliced in at primary line 5 (preprocessed line 7). The
+        // An inline STEM substitution list (an inline-preprocessor warning) sits on line 3
+        // of an included file, spliced in at primary line 5 (preprocessed line 7). The
         // warning must name the included file at its true line 3 — not `file: None`
         // and the post-splice line, matching the error path and the AST nodes.
         let opts = Options::builder()
             .with_safe_mode(SafeMode::Unsafe)
             .build()?;
-        let result = parse_file("fixtures/preprocessor/include_counter_main.adoc", &opts)
-            .expect("parse included counter");
+        let result = parse_file("fixtures/preprocessor/include_recovery_main.adoc", &opts)
+            .expect("parse included recovery");
         let warning = result
             .warnings()
             .iter()
-            .find(|w| w.kind.to_string().contains("Counters"))
-            .expect("counter warning");
+            .find(|w| w.kind.to_string().contains("STEM substitution lists"))
+            .expect("recovery warning");
         let loc = warning
             .source_location()
-            .expect("counter warning carries a location");
+            .expect("recovery warning carries a location");
         assert_eq!(
             loc.file
                 .as_deref()
                 .and_then(|p| p.file_name())
                 .and_then(std::ffi::OsStr::to_str),
-            Some("include_counter_part.adoc"),
+            Some("include_recovery_part.adoc"),
             "warning should name the included file",
         );
         assert_eq!(
@@ -1673,26 +1673,22 @@ mod tests {
 
         #[test]
         #[tracing_test::traced_test]
-        fn counter_reference_peg_backtracking_does_not_duplicate() {
-            // Each distinct counter reference position is its own diagnostic,
-            // but PEG backtracking at a single position must not fire the same
-            // warning multiple times. Two positions => two warnings.
-            let input = "= Title\n\n{counter:hits} then {counter:hits} again";
+        fn inline_preprocessor_peg_backtracking_does_not_duplicate() {
+            // Each distinct recovered position is its own diagnostic, but PEG
+            // backtracking at a single position must not fire the same warning
+            // multiple times. Two positions => two warnings.
+            let input = "= Title\n\nstem:quotes[x] then stem:quotes[y] again";
             let options = Options::default();
             let result = parse(input, &options).expect("should parse");
-            let counter_warnings = result
+            let recoveries = result
                 .warnings()
                 .iter()
-                .filter(|w| {
-                    w.kind
-                        .to_string()
-                        .contains("not supported and will be removed")
-                })
+                .filter(|w| w.kind.to_string().contains("STEM substitution lists"))
                 .count();
             assert_eq!(
-                counter_warnings,
+                recoveries,
                 2,
-                "expected 2 counter warnings (one per position), got {counter_warnings}: {:?}",
+                "expected 2 recovery warnings (one per position), got {recoveries}: {:?}",
                 result.warnings(),
             );
             // Each warning must carry a location.
@@ -1701,7 +1697,7 @@ mod tests {
                     .warnings()
                     .iter()
                     .all(|w| w.source_location().is_some()),
-                "counter warnings must carry locations",
+                "recovery warnings must carry locations",
             );
         }
 
@@ -1709,10 +1705,10 @@ mod tests {
         #[tracing_test::traced_test]
         fn distinct_warnings_all_emitted() {
             // Different warnings should each appear once.
-            let input = "= Title\n\n{counter:a} and {counter2:b}";
+            let input = "= Title\n\nstem:quotes[x] and more\n\n:doctype: book\n";
             let options = Options::default();
             let parsed = parse(input, &options).expect("should parse");
-            for name in ["counter:a", "counter2:b"] {
+            for name in ["STEM substitution lists", "doctype"] {
                 assert_eq!(
                     parsed
                         .warnings()

@@ -79,8 +79,6 @@ The `recommended-practices` group starts with implemented checks that have clear
 
 The `document-title-author` and `document-title-revision` lints are registered but intentionally opt-in because many snippets, partials, and internal docs omit those header lines on purpose.
 
-acdc does not currently support counters; `counter-syntax` surfaces unsupported `{counter:...}` and `{counter2:...}` usage, while counter naming style remains intentionally omitted.
-
 Available groups are:
 
 * `all`

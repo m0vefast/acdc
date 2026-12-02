@@ -3,7 +3,7 @@
 use std::{borrow::Cow, mem::take};
 
 use crate::{
-    DocumentAttributes, Passthrough, PassthroughKind, Position, Substitution, Warning, WarningKind,
+    DocumentAttributes, Passthrough, PassthroughKind, Position, Substitution,
     document_attribute::{continues_reference_name, starts_reference_name},
     grammar::{
         brackets::escaped_bracket_end, inline_boundaries::check_constrained_opening_boundary,
@@ -145,30 +145,28 @@ peg::parser! {
                 state.preprocess_stem(source, document_attributes)
             }
 
-        /// Recognize unsupported counter references, remove them, and return a warning.
+        /// A counter reference (substitutors.rb:228-232): `counter` draws the counter's next
+        /// value, `counter2` advances it and draws nothing.
         rule counter_reference() -> String
             = &counter_reference_pattern() start:position!() start_offset:byte_offset() "{"
               counter_type:$("counter2" / "counter") ":"
-              name:$(['a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-']+)
-              (":" ['a'..='z' | 'A'..='Z' | '0'..='9']+)?
+              name:$(counter_name_char()+)
+              seed:(":" seed:$(counter_seed_char()*) { seed })?
               "}" end:position!()
             {
                 let end_offset = start_offset + end - start;
-                let source_location = state.source_location_for(start_offset, end_offset);
-                state.add_warning(Warning::new(
-                    WarningKind::UnsupportedCounter {
-                        reference: format!("{{{counter_type}:{name}}}"),
-                    },
-                    Some(source_location),
-                ));
-
-                // Removed counters still occupy source bytes in later labels and diagnostics.
+                let value = state.take_counter(start_offset, name, seed, document_attributes);
+                let drawn = if counter_type == "counter" { value } else { String::new() };
                 state.source_map.borrow_mut().add_replacement(
-                    start_offset, end_offset, 0, ProcessedKind::Attribute,
+                    start_offset, end_offset, drawn.len(), ProcessedKind::Attribute,
                 );
                 state.advance_by(end - start);
-                String::new()
+                drawn
             }
+
+        // A `\` before the closing brace escapes the reference (rx.rb:153 `(\\)?\}`).
+        rule counter_name_char() = !"\\}" [^ ':' | '}' | '\n']
+        rule counter_seed_char() = !"\\}" [^ '}' | '\n']
 
         rule escaped_attribute_reference() -> String
             = &['\\' | '{'] start:position() source:$(escaped_attribute_reference_pattern()) {
@@ -351,14 +349,14 @@ peg::parser! {
               (escaped_passthrough_pattern() / passthrough_pattern(false)
                 / "\\\\" / "\\" ['[' | ']'] / [^(']' | '\\' | '+' | 'p')]+ / "\\" / ['+' | 'p'])* "]"
 
-        /// Pattern for counter references: {counter:name} or {counter:name:initial} or {counter2:...}
+        /// Pattern for counter references: {counter:name} or {counter:name:seed} or {counter2:...}
+        /// (rx.rb:153 `(set|counter2?):#{CC_ANY}+?`, split at its first two colons).
         rule counter_reference_pattern()
             = "{" counter_body_pattern() "}"
               {? state.attributes_enabled.get().then_some(()).ok_or("attribute substitutions disabled") }
 
         rule counter_body_pattern()
-            = ("counter2" / "counter") ":" ['a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-']+
-              (":" ['a'..='z' | 'A'..='Z' | '0'..='9']+)?
+            = ("counter2" / "counter") ":" counter_name_char()+ (":" counter_seed_char()*)?
 
         rule attribute_reference_pattern() = "{" attribute_name_pattern() "}"
 

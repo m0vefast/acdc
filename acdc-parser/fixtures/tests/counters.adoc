@@ -1,0 +1,31 @@
+= Counters
+:seeded: 41
+
+Items {counter:item} and {counter:item}, then {item} again.
+
+Letters {counter:letter:a}, {counter:letter} and {counter:letter:z}.
+
+Seeded by an attribute: {counter:seeded}.
+
+Hidden step {counter2:hidden}{counter2:hidden} shows {hidden}.
+
+Wrapped {counter:wrap:az} then {counter:wrap}.
+
+:item: 10
+
+After an entry: {counter:item}.
+
+:item!:
+
+After an unset: {counter:item}.
+
+Escaped \{counter:item} and {counter:item\}.
+
+[cols="1,1"]
+|===
+a| In a cell: {counter:item}
+| Plain cell: {counter:item}
+|===
+
+.Title {counter:item}
+After the table: {counter:item}.

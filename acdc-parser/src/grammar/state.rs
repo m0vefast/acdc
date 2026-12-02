@@ -125,6 +125,8 @@ pub(crate) struct ParserState<'a> {
     /// `process_inlines` calls, and the prior pattern produced O(N×M) work
     /// where N is footnote count and M is the number of nested parses.
     pub(super) footnote_tracker: Rc<RefCell<FootnoteTracker<'a>>>,
+    /// The document's counters, shared by every nested document and inline sub-parse.
+    pub(super) counters: Rc<RefCell<super::counters::Counters>>,
     xref_caption_label_snapshots: Rc<RefCell<XrefCaptionLabelSnapshots<'a>>>,
     /// TOC entries collected during parsing, in document order. A section pushes its
     /// [`TocEntry`] here as soon as its title is parsed; `numbered` is `false` for
@@ -787,6 +789,16 @@ impl<'a> ParserState<'a> {
         if updates_hardbreaks {
             self.hardbreaks = set;
         }
+        // A counter goes on from its attribute's value (document.rb:569); a nested document's
+        // entries are its own, while its counters are the parent's (document.rb:568).
+        if self.nested_parent_attributes.is_none() {
+            let value = self.document_attributes.get(key.as_ref()).map(|resolved| {
+                let mut text = String::new();
+                let _ = resolved.write_text(&mut text);
+                text
+            });
+            self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref());
+        }
         Some(DocumentAttribute::accepted(key, applied, location))
     }
 
@@ -842,6 +854,7 @@ impl<'a> ParserState<'a> {
             input,
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
+            counters: Rc::default(),
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -904,6 +917,7 @@ impl<'a> ParserState<'a> {
             input,
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
+            counters: Rc::default(),
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -966,6 +980,7 @@ impl<'a> ParserState<'a> {
             input,
             arena: parent.arena,
             footnote_tracker: Rc::clone(&parent.footnote_tracker),
+            counters: Rc::clone(&parent.counters),
             xref_caption_label_snapshots: Rc::clone(&parent.xref_caption_label_snapshots),
             toc_entries: Vec::new(),
             manname_from_section: false,

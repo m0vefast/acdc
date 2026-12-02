@@ -318,6 +318,7 @@ fn preprocess_inline_content<'a>(
         state.arena,
         substitutions.enabled(&Substitution::Macros),
         substitutions.enabled(&Substitution::Attributes),
+        Rc::clone(&state.counters),
     );
     inline_state.defer_monospace = !substitutions.enabled(&Substitution::Attributes)
         || substitutions.precedes(&Substitution::Quotes, &Substitution::Attributes);

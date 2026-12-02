@@ -43,6 +43,7 @@ fn inline() -> impl Strategy<Value = String> {
             "https://b.org/x", "link:notes/plan.adoc[plan]", "<<scope,the scope>>", "<<scope>>",
             "xref:scope[]", "[[a1]]", "footnote:[note]", "a -- b", "\"`q`\"",
         ]).prop_map(str::to_string),
+        1 => prop::sample::select(vec!["{counter:n}", "{counter2:n}", "{counter:c:a}", "{counter:n} {n}"]).prop_map(str::to_string),
     ]
 }
 

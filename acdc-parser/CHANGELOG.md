@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Counters follow Asciidoctor: `{counter:name}` draws the counter's next value
+  and `{counter2:name}` advances it without drawing. A counter starts at its
+  seed (`{counter:name:a}`) or 1, goes on from its attribute's value when that
+  is set, counts integers up and other values as Ruby's `String#succ`
+  (`z` → `aa`), and sets its attribute for later `{name}` references. Attribute
+  entries reset it, and documents nested in table cells share their parent's
+  counters. The `UnsupportedCounter` warning is gone, as is the lint's
+  `counter-syntax` rule that reported it.
 - `TableCellRef::location()` returns the source span of a table cell's trimmed
   content, for every table format and separator. An empty cell's span is empty:
   it starts just past the cell's separator (the field start in CSV and TSV) and

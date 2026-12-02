@@ -1,0 +1,5 @@
+= Recovery Include
+
+Primary line one.
+
+include::include_recovery_part.adoc[]

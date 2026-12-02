@@ -1415,6 +1415,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(target, &state.document_attributes, &inline_state)
                 .map_err(|_| "could not preprocess link target")?;
@@ -2626,6 +2627,7 @@ peg::parser! {
                 state.arena,
                 matches!(state.scope, ParserScope::Document),
                 true,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {
@@ -2649,6 +2651,7 @@ peg::parser! {
                 state.arena,
                 matches!(state.scope, ParserScope::Document),
                 true,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {
@@ -2690,6 +2693,7 @@ peg::parser! {
                 state.arena,
                 matches!(state.scope, ParserScope::Document),
                 true,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
                 .map_err(|_| {
@@ -2763,6 +2767,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {
@@ -2784,6 +2789,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                std::rc::Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {

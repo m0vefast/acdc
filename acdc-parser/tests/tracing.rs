@@ -254,12 +254,12 @@ fn failure_traces_omit_diagnostic_payloads() -> TestResult {
             .all(|warning| warning.source_location().is_some())
     );
     assert!(logs_contain("content-recovery"));
-    let parsed = parse("{counter:PRIVATE_COUNTER}", &Options::default())?;
+    let parsed = parse("See <<PRIVATE_TARGET>>.", &Options::default())?;
     assert!(
         parsed
             .warnings()
             .iter()
-            .any(|warning| warning.to_string().contains("PRIVATE_COUNTER"))
+            .any(|warning| warning.to_string().contains("PRIVATE_TARGET"))
     );
     logs_assert(assert_no_source_data);
     Ok(())

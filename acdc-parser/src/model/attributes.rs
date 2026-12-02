@@ -1131,6 +1131,13 @@ impl<'a> DocumentAttributes<'a> {
         self.entry(&self.lookup_name(name)).is_some()
     }
 
+    /// Whether the document may not change the attribute (set by the API, Asciidoctor's
+    /// `attribute_locked?`).
+    pub(crate) fn is_locked(&self, name: &str) -> bool {
+        self.entry(&self.lookup_name(name))
+            .is_some_and(|entry| entry.state.lock == AttributeLock::Locked)
+    }
+
     pub(crate) fn locks_nested_attribute(&self, name: &str) -> bool {
         crate::document_attribute::nested_attribute_is_inherited(name)
             && (self.contains_key(name)

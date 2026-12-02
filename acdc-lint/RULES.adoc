@@ -111,7 +111,6 @@ Members:
 * xref:lint-section-level-sequence[section-level-sequence]
 * xref:lint-unterminated-delimited-block[unterminated-delimited-block]
 * xref:lint-unterminated-table[unterminated-table]
-* xref:lint-counter-syntax[counter-syntax]
 * xref:lint-multiple-document-title[multiple-document-title]
 * xref:lint-table-unknown-format[table-unknown-format]
 * xref:lint-table-incomplete-row[table-incomplete-row]
@@ -517,41 +516,6 @@ Lint the assembled document or allow this lint for those fragments.
 |Name |Role
 |Ada  |Author
 |===
-----
-
-[[lint-counter-syntax]]
-=== `counter-syntax`
-
-[horizontal]
-Default level:: `warn`
-Groups:: `all`, `document-structure`
-
-==== What it does
-
-Reports unsupported `{counter:...}` and `{counter2:...}` syntax.
-
-==== Why it is bad
-
-acdc currently removes unsupported counter syntax from output.
-Leaving counters in source can make rendered text silently lose numbering or labels.
-
-==== Drawbacks
-
-Counters are valid in other AsciiDoc processors.
-Allow this lint only when another processor is the source of truth and acdc output is not expected to preserve counters.
-
-==== Example
-
-.Bad
-[source,asciidoc]
-----
-Chapter {counter:chapter}
-----
-
-.Good
-[source,asciidoc]
-----
-Chapter 1
 ----
 
 [[lint-multiple-document-title]]

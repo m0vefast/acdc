@@ -1,3 +1,0 @@
-Part intro line.
-
-Counter here: {counter:foo}.

@@ -7,6 +7,7 @@
 mod attributes;
 pub(crate) mod brackets;
 mod character_references;
+mod counters;
 mod document;
 pub(crate) mod footnotes;
 pub(crate) mod helpers;

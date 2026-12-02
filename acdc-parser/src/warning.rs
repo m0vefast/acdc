@@ -52,7 +52,6 @@ impl Warning {
             WarningKind::LegacyFloatDiscreteHeading => "legacy-float-discrete-heading",
             WarningKind::DeprecatedToc2Attribute => "deprecated-toc2-attribute",
             WarningKind::UnsupportedCompatMode => "unsupported-compat-mode",
-            WarningKind::UnsupportedCounter { .. } => "unsupported-counter",
             WarningKind::InvalidDocumentAttribute { .. } => "invalid-document-attribute",
             WarningKind::HeaderOnlyAttribute { .. } => "header-only-attribute",
             WarningKind::UnsetAttributeValue { .. } => "unset-attribute-value",
@@ -159,9 +158,7 @@ impl Warning {
             WarningKind::AttributeNameNotNormalized { .. } => Some(
                 "Start attribute names with a letter, a digit, or `_`, and write them in lowercase using only letters, digits, `_`, and `-`. Asciidoctor mode removes other characters and lowercases the rest, as Asciidoctor does; Draft mode keeps names as written.",
             ),
-            WarningKind::ContentRecovery { .. }
-            | WarningKind::UnsupportedCounter { .. }
-            | WarningKind::Other(_) => None,
+            WarningKind::ContentRecovery { .. } | WarningKind::Other(_) => None,
         }
     }
 }
@@ -421,13 +418,6 @@ pub enum WarningKind {
         normalized: Option<String>,
         /// Whether the entry sets `normalized`, as in Asciidoctor mode.
         applied: bool,
-    },
-
-    /// An unsupported counter reference was omitted from the output.
-    #[error("Counters ({reference}) are not supported and will be removed from output")]
-    UnsupportedCounter {
-        /// Counter kind and name, such as `{counter:items}`.
-        reference: String,
     },
 
     /// Requested source content or substitutions were omitted, replaced, or recovered.

@@ -75,7 +75,6 @@ const PARSER_WARNINGS: &[LintId] = &[
     LintId::SectionLevelSequence,
     LintId::UnterminatedDelimitedBlock,
     LintId::UnterminatedTable,
-    LintId::CounterSyntax,
     LintId::TableUnknownFormat,
     LintId::TableIncompleteRow,
     LintId::TableColumnCount,

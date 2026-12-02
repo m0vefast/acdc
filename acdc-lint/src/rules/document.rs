@@ -44,7 +44,6 @@ fn lint_for_warning(kind: &WarningKind) -> Option<LintId> {
         WarningKind::SectionLevelOutOfSequence { .. } => Some(LintId::SectionLevelSequence),
         WarningKind::UnterminatedDelimitedBlock { .. } => Some(LintId::UnterminatedDelimitedBlock),
         WarningKind::UnterminatedTable { .. } => Some(LintId::UnterminatedTable),
-        WarningKind::UnsupportedCounter { .. } => Some(LintId::CounterSyntax),
         WarningKind::HeaderOnlyAttribute { .. } => Some(LintId::HeaderOnlyAttribute),
         WarningKind::UnsetAttributeValue { .. } => Some(LintId::UnsetAttributeValue),
         WarningKind::AttributeNameNotNormalized { .. } => Some(LintId::AttributeNameNotNormalized),
@@ -223,14 +222,6 @@ mod tests {
         let report = report_for("[format=xyz]\n|===\n|a\n|===\n")?;
 
         assert!(has_lint(&report, LintId::TableUnknownFormat));
-        Ok(())
-    }
-
-    #[test]
-    fn parser_counter_warning_is_linted() -> Result<(), Error> {
-        let report = report_for("= Title\n\n{counter:hits}\n")?;
-
-        assert!(has_lint(&report, LintId::CounterSyntax));
         Ok(())
     }
 

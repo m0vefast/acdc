@@ -3044,6 +3044,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {
@@ -3087,6 +3088,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
                 .map_err(|_| {
@@ -3144,6 +3146,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
+                Rc::clone(&state.counters),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {

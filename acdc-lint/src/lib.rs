@@ -83,8 +83,6 @@ pub enum LintId {
     UnterminatedDelimitedBlock,
     /// Surface parser warnings for unterminated tables.
     UnterminatedTable,
-    /// Surface parser warnings for unsupported counter syntax.
-    CounterSyntax,
     /// Detect more than one document title in a non-book document.
     MultipleDocumentTitle,
     /// Surface parser warnings for unknown table formats.
@@ -322,16 +320,6 @@ pub const LINTS: &[LintInfo] = &[
         explanation: "Surfaces parser recovery warnings for table blocks without a closing \
                       delimiter. Unterminated tables can change how following content is parsed.",
         help: Some("add the matching table closing delimiter"),
-    },
-    LintInfo {
-        name: "counter-syntax",
-        id: LintId::CounterSyntax,
-        default_level: LintLevel::Warn,
-        summary: "avoid unsupported counter syntax",
-        explanation: "Surfaces parser warnings for counter syntax that acdc does not support. \
-                      These counters are removed from output, so authors should avoid relying on \
-                      them.",
-        help: Some("remove the unsupported counter or replace it with supported content"),
     },
     LintInfo {
         name: "multiple-document-title",
@@ -701,7 +689,6 @@ fn is_document_structure(lint: LintId) -> bool {
             | LintId::SectionLevelSequence
             | LintId::UnterminatedDelimitedBlock
             | LintId::UnterminatedTable
-            | LintId::CounterSyntax
             | LintId::MultipleDocumentTitle
             | LintId::TableUnknownFormat
             | LintId::TableIncompleteRow

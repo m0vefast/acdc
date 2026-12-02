@@ -193,7 +193,9 @@ fn enabled_passthroughs_still_protect_attribute_references() -> Result<(), Error
 }
 
 #[test]
-fn disabled_passthrough_counters_use_the_existing_warning_policy() -> Result<(), Error> {
+/// Asciidoctor 2.0.26: a disabled passthrough leaves its counter to the enclosing attribute
+/// stage, which draws the value; without attribute substitution it stays as written.
+fn disabled_passthrough_counters_use_the_enclosing_attribute_stage() -> Result<(), Error> {
     for subs in ["attributes", "none"] {
         for body in [
             "+{counter:n}+",
@@ -205,27 +207,22 @@ fn disabled_passthrough_counters_use_the_existing_warning_policy() -> Result<(),
         ] {
             let source = format!("[subs=\"{subs}\"]\nα {body} ω.");
             let parsed = parse(&source, &Options::default())?;
-            let warnings = parsed
-                .warnings()
-                .iter()
-                .filter(|warning| warning.to_string().contains("Counters"))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                warnings.len(),
-                usize::from(subs == "attributes"),
-                "{source}"
-            );
-            if let [warning] = warnings.as_slice() {
-                let location = &warning
-                    .source_location()
-                    .ok_or("missing counter location")?
-                    .location;
-                assert_eq!(
-                    source.get(location.absolute_start..=location.absolute_end),
-                    Some("{counter:n}"),
-                    "{source}"
-                );
-            }
+            assert_eq!(parsed.warnings(), [], "{source}");
+            let [BlockKind::Paragraph(paragraph)] = &*parsed
+                .document()
+                .blocks()
+                .map(BlockRef::kind)
+                .collect::<Vec<_>>()
+            else {
+                return Err("expected one paragraph".into());
+            };
+            let Some((text, _, _)) =
+                crate::plain_run(paragraph.content().inlines(), parsed.preprocessed_source())
+            else {
+                return Err(format!("expected plain text: {source}: {:?}", paragraph.content()).into());
+            };
+            let drawn = if subs == "attributes" { body.replace("{counter:n}", "1") } else { body.to_string() };
+            assert_eq!(text, format!("α {drawn} ω."), "{source}");
         }
     }
     Ok(())

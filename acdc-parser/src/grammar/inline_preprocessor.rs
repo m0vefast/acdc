@@ -65,6 +65,8 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     pub(crate) attributes_enabled: Cell<bool>,
     pub(super) defer_monospace: bool,
     pub(super) attribute_value_ranges: Vec<Range<usize>>,
+    /// The document's counters (`ParserState::counters`).
+    pub(super) counters: Rc<RefCell<super::counters::Counters>>,
 }
 
 impl<'a> InlinePreprocessorParserState<'a> {
@@ -84,6 +86,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
         arena: &'a Bump,
         macros_enabled: bool,
         attributes_enabled: bool,
+        counters: Rc<RefCell<super::counters::Counters>>,
     ) -> Self {
         Self {
             pass_found_count: Cell::new(0),
@@ -100,6 +103,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
             attributes_enabled: Cell::new(attributes_enabled),
             defer_monospace: true,
             attribute_value_ranges: Vec::new(),
+            counters,
         }
     }
 
@@ -109,8 +113,9 @@ impl<'a> InlinePreprocessorParserState<'a> {
         line_map: Rc<LineMap>,
         full_input: &'a str,
         arena: &'a Bump,
+        counters: Rc<RefCell<super::counters::Counters>>,
     ) -> Self {
-        Self::new(input, line_map, full_input, arena, true, true)
+        Self::new(input, line_map, full_input, arena, true, true, counters)
     }
 
     fn recover_stem_substitutions(&self, source: &'a str, start: Position) -> String {
@@ -426,6 +431,16 @@ impl<'a> InlinePreprocessorParserState<'a> {
         output.push_str(&source[copied_until..]);
     }
 
+    /// The next value of counter `name` for the reference at `at` (document.rb:567-578).
+    fn take_counter(&self, at: usize, name: &str, seed: Option<&str>, document_attributes: &DocumentAttributes<'a>) -> String {
+        let attribute = document_attributes.get(name).map(|resolved| {
+            let mut text = String::new();
+            let _ = resolved.write_text(&mut text);
+            text
+        });
+        self.counters.borrow_mut().take(at, name, seed, attribute.as_deref())
+    }
+
     fn expand_attribute_reference(
         &self,
         attribute_name: &str,
@@ -434,6 +449,20 @@ impl<'a> InlinePreprocessorParserState<'a> {
     ) -> String {
         if !self.attributes_enabled.get() {
             return format!("{{{attribute_name}}}");
+        }
+
+        // A counter sets its attribute (document.rb:576), unless the attribute is locked.
+        let counted = self.counters.borrow().value(attribute_name).map(str::to_string);
+        if let Some(value) = counted
+            && !document_attributes.is_locked(attribute_name)
+        {
+            self.source_map.borrow_mut().add_replacement(
+                location.absolute_start,
+                location.absolute_end,
+                value.len(),
+                ProcessedKind::Attribute,
+            );
+            return value;
         }
 
         // Built-in replacement values bypass inline parsing so `+` and `*` stay literal.

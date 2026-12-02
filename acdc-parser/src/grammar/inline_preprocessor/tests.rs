@@ -39,6 +39,7 @@ fn setup_state(content: &str) -> InlinePreprocessorParserState<'_> {
         attributes_enabled: Cell::new(true),
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
+        counters: Rc::default(),
     }
 }
 
@@ -679,61 +680,37 @@ fn test_character_replacement_in_context() -> Result<(), Error> {
     Ok(())
 }
 
+/// Asciidoctor 2.0.26 `asciidoctor -s -e` on each input, as drawn text.
 #[test]
-fn test_counter_reference_collects_warning() -> Result<(), Error> {
-    let attributes = setup_attributes();
-    let input = "Count: {counter:mycount}";
-    let state = setup_state(input);
-    let result = inline_preprocessing::run(input, &attributes, &state)?;
-    // Counter is removed from output
-    assert_eq!(result.text, "Count: ");
-    // Warning is collected, not emitted directly
-    let warnings = state.warnings.borrow();
-    assert_eq!(warnings.len(), 1);
-    let msg = warnings[0].to_string();
-    assert!(msg.contains("counter"), "got: {msg}");
-    assert!(msg.contains("mycount"), "got: {msg}");
-    // Counter warning should carry a location pointing at the `{counter:..}` span.
-    assert!(warnings[0].source_location().is_some());
+fn test_counter_references_draw_as_asciidoctor() -> Result<(), Error> {
+    let cases = [
+        ("Count: {counter:mycount}", "Count: 1"),
+        ("{counter:hits} and {counter:hits}", "1 and 2"),
+        ("{counter:a} and {counter2:b}", "1 and "),
+        ("{counter2:b}{counter:b} then {b}", "2 then 2"),
+        ("{counter:x:a} {counter:x} {x}", "a b b"),
+        ("{counter:y:7} {counter:y}", "7 8"),
+        ("{counter:z:az} {counter:z}", "az ba"),
+        ("{counter:q:x:y} {counter:q}", "x:y x:z"),
+    ];
+    for (input, drawn) in cases {
+        let attributes = setup_attributes();
+        let state = setup_state(input);
+        let result = inline_preprocessing::run(input, &attributes, &state)?;
+        assert_eq!(result.text, drawn, "{input}");
+        assert!(state.warnings.borrow().is_empty(), "{input}");
+    }
     Ok(())
 }
 
 #[test]
-fn test_counter_reference_deduplication_is_per_position() -> Result<(), Error> {
-    let attributes = setup_attributes();
-    // Same counter referenced at two different positions — each position is a
-    // distinct diagnostic site, so LSP gets two separate warnings to squiggle.
-    // Dedup only folds duplicates at the same position (PEG backtracking).
-    let input = "{counter:hits} and {counter:hits}";
+fn test_a_counter_goes_on_from_its_attribute() -> Result<(), Error> {
+    let mut attributes = setup_attributes();
+    assert!(attributes.insert("n".into(), AttributeValue::String("41".into())).is_ok());
+    let input = "{counter:n} {n}";
     let state = setup_state(input);
     let result = inline_preprocessing::run(input, &attributes, &state)?;
-    assert_eq!(result.text, " and ");
-    let warnings = state.warnings.borrow();
-    assert_eq!(
-        warnings.len(),
-        2,
-        "each counter reference is its own diagnostic site, got: {warnings:?}",
-    );
-    // Both warnings should carry distinct source locations.
-    let loc0 = warnings[0].source_location().expect("loc0");
-    let loc1 = warnings[1].source_location().expect("loc1");
-    assert_ne!(loc0, loc1, "locations should differ between occurrences");
-    Ok(())
-}
-
-#[test]
-fn test_distinct_counter_references_produce_separate_warnings() -> Result<(), Error> {
-    let attributes = setup_attributes();
-    let input = "{counter:a} and {counter2:b}";
-    let state = setup_state(input);
-    let result = inline_preprocessing::run(input, &attributes, &state)?;
-    assert_eq!(result.text, " and ");
-    let warnings = state.warnings.borrow();
-    assert_eq!(
-        warnings.len(),
-        2,
-        "different counter warnings should both be collected"
-    );
+    assert_eq!(result.text, "42 42");
     Ok(())
 }
 
@@ -754,6 +731,7 @@ fn setup_state_macros_disabled(content: &str) -> InlinePreprocessorParserState<'
         attributes_enabled: Cell::new(true),
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
+        counters: Rc::default(),
     }
 }
 

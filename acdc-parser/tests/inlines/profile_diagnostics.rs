@@ -5,8 +5,6 @@ type Error = Box<dyn std::error::Error>;
 #[rstest::rstest]
 #[case("pass:q,c[*Éva*]")]
 #[case("stem:quotes[α *x*]")]
-#[case("{counter:items}")]
-#[case("{counter2:items:4}")]
 fn preprocessor_warnings_use_inclusive_source_spans(
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
     #[values("{}", "**{}**", "footnote:n[Before {} after]", "link:manual.html[{}]")] context: &str,
@@ -31,10 +29,7 @@ fn preprocessor_warnings_use_inclusive_source_spans(
         source.get(location.absolute_start..=location.absolute_end),
         Some(body)
     );
-    assert!(matches!(
-        warning.kind,
-        WarningKind::UnsupportedCounter { .. } | WarningKind::ContentRecovery { .. }
-    ));
+    assert!(matches!(warning.kind, WarningKind::ContentRecovery { .. }));
     assert!(parsed.source_recovery().is_some());
     Ok(())
 }
@@ -62,18 +57,18 @@ fn deliberately_literal_controls_are_not_recoveries(
 }
 
 #[rstest::rstest]
-fn taking_warnings_keeps_counter_recovery_available(
+fn taking_warnings_keeps_source_recovery_available(
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
 ) -> Result<(), Error> {
     let mut parsed = parse(
-        "Before {counter:items} after.",
+        "Before stem:quotes[x] after.",
         &Options::builder().with_compatibility_mode(mode).build()?,
     )?;
     assert_eq!(parsed.take_warnings().len(), 1);
     assert_eq!(parsed.warnings(), []);
     assert!(matches!(
         parsed.source_recovery().map(|warning| &warning.kind),
-        Some(WarningKind::UnsupportedCounter { .. })
+        Some(WarningKind::ContentRecovery { .. })
     ));
     Ok(())
 }
