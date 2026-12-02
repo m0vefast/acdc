@@ -8,7 +8,7 @@ mod tests;
 
 pub(super) use shorthand::{ShorthandKind, block_shorthand};
 use source::decode_attribute_escapes;
-pub(super) use source::expand_attribute_list;
+pub(super) use source::{expand_attribute_list, expand_counted_attribute_list};
 
 use crate::{
     CompatibilityMode, DocumentAttributes, Error, grammar::inline_preprocessor::SourceMap,
@@ -19,11 +19,12 @@ pub(super) fn resolve_block_anchor_reftext<'a>(
     source: &'a str,
     attributes: &DocumentAttributes<'_>,
     mode: CompatibilityMode,
+    counter: Option<&mut dyn FnMut(&super::counters::CounterBody<'_>, usize) -> Option<String>>,
 ) -> Option<(Cow<'a, str>, SourceMap)> {
     if source.is_empty() {
         return None;
     }
-    let expanded = expand_attribute_list(source, attributes, mode);
+    let expanded = expand_counted_attribute_list(source, attributes, mode, counter);
     if mode == CompatibilityMode::Asciidoctor {
         return Some((expanded.text, expanded.source_map));
     }

@@ -84,10 +84,15 @@ pub(super) fn capture_inline<'a>(
 ) -> usize {
     let source_end = start + text.len();
     let (text, map) = if expand {
-        let expanded = expand_attribute_list(
+        // Asciidoctor substitutes an anchor's reftext as it parses it (parser.rb:1158,
+        // :1176-1184, :2052).
+        let _scope = super::counters::CounterScope::enter(&state.counters, state.metadata_context(start, super::counters::CounterContext::Reftext));
+        let mut count = state.count_at(start);
+        let expanded = super::attributes::expand_counted_attribute_list(
             text,
             &state.document_attributes,
             state.options.compatibility_mode,
+            Some(&mut count),
         );
         (state.intern_cow(expanded.text), expanded.source_map)
     } else {
@@ -397,10 +402,13 @@ pub(super) fn refresh_block_anchor(state: &ParserState<'_>, id: usize) -> Result
             "invalid block anchor reference-text range".into(),
         )
     })?;
+    let _scope = super::counters::CounterScope::enter(&state.counters, state.metadata_context(range.start, super::counters::CounterContext::Reftext));
+    let mut count = state.count_at(range.start);
     let (text, map) = super::attributes::resolve_block_anchor_reftext(
         authored,
         &state.document_attributes,
         state.options.compatibility_mode,
+        Some(&mut count),
     )
     .ok_or_else(|| {
         Error::Parse(

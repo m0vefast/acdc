@@ -1219,6 +1219,42 @@ impl<'a> ParserState<'a> {
     /// We round end backward (not forward) because `absolute_end` has inclusive
     /// semantics - it represents the last byte of the range, not one past it.
     /// When a byte lands mid-character, rounding backward includes that character.
+    /// Whether `at` lies in the metadata lines Asciidoctor reads before the first block of
+    /// the document, while it reads the header (parser.rb:128): only blank lines, comments,
+    /// attribute entries, block attribute lines and block titles precede it.
+    pub(super) fn before_first_block(&self, at: usize) -> bool {
+        matches!(*self.origin, InputOrigin::Buffer)
+            && self.nested_parent_attributes.is_none()
+            && self.input.get(..at).is_some_and(|before| {
+                before.lines().all(|line| {
+                    let line = line.trim();
+                    line.is_empty()
+                        || line.starts_with("//")
+                        || line.starts_with(':')
+                        || (line.starts_with('[') && line.ends_with(']'))
+                        || (line.starts_with('.') && !line.starts_with(".."))
+                        || !before.ends_with('\n') && before.lines().last() == Some(line)
+                })
+            })
+    }
+
+    /// The context a block attribute list or anchor at `at` reads its counters in.
+    pub(super) fn metadata_context(&self, at: usize, context: CounterContext) -> CounterContext {
+        if self.before_first_block(at) { CounterContext::HeaderEntry } else { context }
+    }
+
+    /// The value of a counter reference in text that starts at `base` of this state's input,
+    /// by its offset in that text.
+    pub(super) fn count_at(&self, base: usize) -> impl FnMut(&super::counters::CounterBody<'_>, usize) -> Option<String> + '_ {
+        move |body, at| match self.origin.to_buffer(base + at) {
+            Ok(key) => Some(super::counters::take_reference(&self.counters, key, body, &self.document_attributes)),
+            Err(why) => {
+                super::counters::untaken(why);
+                None
+            }
+        }
+    }
+
     pub(super) fn counter_source(&self) -> CounterSource {
         CounterSource {
             counters: Rc::clone(&self.counters),

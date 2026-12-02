@@ -2137,7 +2137,7 @@ peg::parser! {
 
         rule anchor_line_match()
         = double_open_square_bracket() [^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+
-          (comma() block_anchor_reftext(0) / double_close_square_bracket()) (eol() / ![_])
+          (comma() block_anchor_reftext(0, false) / double_close_square_bracket()) (eol() / ![_])
 
         rule attribute_or_anchor_line_match()
         = anchor_line_match() / attributes_line_match()
@@ -2815,7 +2815,7 @@ peg::parser! {
             //
             // Whitespace is excluded per AsciiDoc documentation at
             // https://docs.asciidoctor.org/asciidoc/latest/attributes/id/#valid-id-characters
-            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) comma() reftext:block_anchor_reftext(offset) {
+            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) comma() reftext:block_anchor_reftext(offset, true) {
                 (id, Some(reftext))
             } /
             double_open_square_bracket() warn_anchor_id_with_whitespace()? id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) double_close_square_bracket() {
@@ -2851,10 +2851,22 @@ peg::parser! {
             }
         }
 
-        rule block_anchor_reftext(offset: usize) -> usize
+        // `counted`: the anchor as parsed, whose reftext counts (parser.rb:2052); a look-ahead
+        // takes no counter value.
+        rule block_anchor_reftext(offset: usize, counted: bool) -> usize
         = start:position!() text:$([^'\n' | '\r']+) {?
+            let _scope = counted.then(|| crate::grammar::counters::CounterScope::enter(
+                &state.counters,
+                state.metadata_context(start + offset, crate::grammar::counters::CounterContext::Reftext),
+            ));
+            let mut count = state.count_at(start + offset);
             text.strip_suffix("]]")
-                .and_then(|source| resolve_block_anchor_reftext(source, &state.document_attributes, state.options.compatibility_mode))
+                .and_then(|source| resolve_block_anchor_reftext(
+                    source,
+                    &state.document_attributes,
+                    state.options.compatibility_mode,
+                    if counted { Some(&mut count) } else { None },
+                ))
                 .map(|(value, source_map)| {
                     let source_end = start + offset + text.len() - 2;
                     let text = state.intern_cow(value);

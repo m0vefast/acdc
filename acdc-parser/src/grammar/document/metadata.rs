@@ -846,11 +846,18 @@ pub(super) fn parse_block_attribute_list<'input>(
     mode: BlockAttributeMode,
     offset: usize,
 ) -> Result<ParsedAttributeList<'input>, Error> {
-    let expanded = expand_attribute_list(
-        source,
-        &state.document_attributes,
-        state.options.compatibility_mode,
-    );
+    // A block attribute list is substituted as it is parsed (parser.rb:2059 `sub_input`).
+    let list_start = content_start + offset;
+    let _scope = CounterScope::enter(&state.counters, state.metadata_context(list_start, CounterContext::BlockAttributeList));
+    let expanded = {
+        let mut count = state.count_at(list_start);
+        crate::grammar::attributes::expand_counted_attribute_list(
+            source,
+            &state.document_attributes,
+            state.options.compatibility_mode,
+            Some(&mut count),
+        )
+    };
     let mut parsed = ParsedAttributeList::default();
     if matches!(mode, BlockAttributeMode::Block) {
         parsed

@@ -13,11 +13,24 @@ pub(in crate::grammar) struct ExpandedAttributeList<'a> {
     pub(in crate::grammar) source_map: SourceMap,
 }
 
-/// Expand authored references once, without scanning text inserted by a value.
+/// Expand authored references once, without scanning text inserted by a value. Counter
+/// references stay as written: a caller that reads the list where it stands counts them
+/// with [`expand_counted_attribute_list`].
 pub(in crate::grammar) fn expand_attribute_list<'a>(
     source: &'a str,
     attributes: &DocumentAttributes<'_>,
     mode: CompatibilityMode,
+) -> ExpandedAttributeList<'a> {
+    expand_counted_attribute_list(source, attributes, mode, None)
+}
+
+/// [`expand_attribute_list`], with `counter` giving the value of the counter reference at
+/// each source offset (`None` from it: drawn as written).
+pub(in crate::grammar) fn expand_counted_attribute_list<'a>(
+    source: &'a str,
+    attributes: &DocumentAttributes<'_>,
+    mode: CompatibilityMode,
+    mut counter: Option<&mut dyn FnMut(&crate::grammar::counters::CounterBody<'_>, usize) -> Option<String>>,
 ) -> ExpandedAttributeList<'a> {
     let mut output = None;
     let mut source_map = SourceMap::default();
@@ -26,6 +39,22 @@ pub(in crate::grammar) fn expand_attribute_list<'a>(
     while let Some(relative) = source[cursor..].find('{') {
         let open = cursor + relative;
         cursor = open + 1;
+        if let Some(count) = counter.as_mut()
+            && !source[..open].ends_with('\\')
+            && let Some(body) = crate::grammar::counters::body_at(source, cursor)
+            && source[cursor + body.len..].starts_with('}')
+            && let Some(value) = count(&body, open)
+        {
+            let end = cursor + body.len + 1;
+            let output = output.get_or_insert_with(|| String::with_capacity(source.len()));
+            output.push_str(&source[unwritten..open]);
+            let drawn = if body.drawn { value.as_str() } else { "" };
+            output.push_str(drawn);
+            source_map.add_replacement(open, end, drawn.len(), ProcessedKind::Attribute);
+            cursor = end;
+            unwritten = end;
+            continue;
+        }
         let name_len = reference_name_len(&source[cursor..], mode);
         let close = cursor + name_len;
         if name_len == 0 || !source[close..].starts_with('}') {
