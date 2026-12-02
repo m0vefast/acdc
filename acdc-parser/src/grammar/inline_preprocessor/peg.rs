@@ -146,20 +146,26 @@ peg::parser! {
             }
 
         /// A counter reference (substitutors.rb:228-232): `counter` draws the counter's next
-        /// value, `counter2` advances it and draws nothing.
+        /// value, `counter2` advances it and draws nothing. One that takes no value is drawn
+        /// as written (`counters::untaken`).
         rule counter_reference() -> String
-            = &counter_reference_pattern() start:position!() start_offset:byte_offset() "{"
-              body:counter_body() "}" end:position!()
-            {?
+            = &counter_reference_pattern() start:position!() start_offset:byte_offset()
+              source:$("{" counter_body() "}") end:position!()
+            {
                 let end_offset = start_offset + end - start;
-                let value = state.take_counter(start_offset, &body, document_attributes)
-                    .ok_or("a counter in text already substituted")?;
-                let drawn = if body.drawn { value } else { String::new() };
-                state.source_map.borrow_mut().add_replacement(
-                    start_offset, end_offset, drawn.len(), ProcessedKind::Attribute,
-                );
                 state.advance_by(end - start);
-                Ok(drawn)
+                let taken = crate::grammar::counters::body_at(source, 1)
+                    .and_then(|body| state.take_counter(start_offset, &body, document_attributes).map(|value| (body, value)));
+                match taken {
+                    Some((body, value)) => {
+                        let drawn = if body.drawn { value } else { String::new() };
+                        state.source_map.borrow_mut().add_replacement(
+                            start_offset, end_offset, drawn.len(), ProcessedKind::Attribute,
+                        );
+                        drawn
+                    }
+                    None => source.to_string(),
+                }
             }
 
         rule counter_body() -> crate::grammar::counters::CounterBody<'input>

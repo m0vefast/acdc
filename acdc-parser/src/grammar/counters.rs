@@ -233,7 +233,13 @@ pub(crate) fn draw_references(
         if !text[close..].starts_with('}') || text[..open].ends_with('\\') {
             continue;
         }
-        let Some(at) = origin.to_buffer(start + open) else { continue };
+        let at = match origin.to_buffer(start + open) {
+            Ok(at) => at,
+            Err(why) => {
+                untaken(why);
+                continue;
+            }
+        };
         let value = take_reference(counters, at, &body, attributes);
         drawn.push_str(&text[written..open]);
         if body.drawn {
@@ -246,6 +252,22 @@ pub(crate) fn draw_references(
         drawn.push_str(&text[written..]);
         drawn
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// References whose place was lost, since the thread started.
+    pub(crate) static LOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A reference that takes no value is drawn as written. In text already substituted that
+/// is Asciidoctor's reading; a lost place is a parser fault, reported.
+pub(crate) fn untaken(why: super::state::Unplaced) {
+    if why == super::state::Unplaced::Lost {
+        tracing::warn!("a counter reference lost its place in the source; drawn as written");
+        #[cfg(test)]
+        LOST.with(|lost| lost.set(lost.get() + 1));
+    }
 }
 
 /// Sets the context counter references are read in until dropped, on every exit path.
@@ -403,6 +425,42 @@ mod tests {
         c.borrow_mut().assigned("n", Some("10"), false);
         assert_eq!(in_context(&c, CounterContext::Reftext, 9), "11");
         assert_eq!(in_context(&c, CounterContext::Content, 12), "11");
+    }
+
+    fn adoc_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                adoc_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "adoc") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_counter_reference_loses_its_place_in_any_fixture() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        adoc_files(&root.join("fixtures"), &mut files);
+        adoc_files(&root.join("../converters"), &mut files);
+        files.sort();
+        assert!(files.len() > 100, "found {} fixtures", files.len());
+        let mut lost = Vec::new();
+        for file in &files {
+            let Ok(source) = std::fs::read_to_string(file) else { continue };
+            let options = crate::Options::builder()
+                .with_safe_mode(crate::SafeMode::Unsafe)
+                .with_base_dir(file.parent().unwrap_or(root))
+                .build()
+                .unwrap_or_default();
+            let before = LOST.with(std::cell::Cell::get);
+            let _ = crate::parse(&source, &options);
+            if LOST.with(std::cell::Cell::get) != before {
+                lost.push(file.display().to_string());
+            }
+        }
+        assert!(lost.is_empty(), "{} of {} fixtures lost a counter reference's place: {lost:#?}", lost.len(), files.len());
     }
 
     fn fails_inside_a_title(c: &Rc<RefCell<Counters>>) -> Result<(), ()> {

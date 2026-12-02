@@ -444,14 +444,20 @@ impl<'a> InlinePreprocessorParserState<'a> {
     /// The next value of counter `name` for the reference at `at` (document.rb:567-578).
     /// The value the counter reference at `local` takes: the offset in this state's input
     /// its source map records, which the origin chain carries to the preprocessed buffer.
-    /// None where the text is not source but text already substituted: Asciidoctor
-    /// substitutes a reference once, where it stands.
+    /// None where it takes no value ([`super::counters::untaken`]).
     fn take_counter(&self, local: usize, body: &super::counters::CounterBody<'_>, document_attributes: &DocumentAttributes<'a>) -> Option<String> {
-        if !self.positioned.get() {
-            return None;
+        let placed = if self.positioned.get() {
+            self.counters.origin.to_buffer(local)
+        } else {
+            Err(super::state::Unplaced::Lost)
+        };
+        match placed {
+            Ok(at) => Some(super::counters::take_reference(&self.counters.counters, at, body, document_attributes)),
+            Err(why) => {
+                super::counters::untaken(why);
+                None
+            }
         }
-        let at = self.counters.origin.to_buffer(local)?;
-        Some(super::counters::take_reference(&self.counters.counters, at, body, document_attributes))
     }
 
     fn expand_attribute_reference(

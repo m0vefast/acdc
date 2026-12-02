@@ -235,13 +235,22 @@ pub(super) enum InputOrigin {
     Derived,
 }
 
+/// Why a counter reference has no place in the preprocessed buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unplaced {
+    /// Text already substituted: the reference stays as written (Asciidoctor substitutes once).
+    Substituted,
+    /// Source whose place the parser lost: a fault, reported.
+    Lost,
+}
+
 impl InputOrigin {
-    pub(super) fn to_buffer(&self, local: usize) -> Option<usize> {
+    pub(super) fn to_buffer(&self, local: usize) -> Result<usize, Unplaced> {
         match self {
-            Self::Buffer => Some(local),
+            Self::Buffer => Ok(local),
             Self::Content(origin, outer) => outer.to_buffer(origin.to_source(local)),
-            Self::Mapped(map, outer) => outer.to_buffer(map.map_position(local).ok()?),
-            Self::Derived => None,
+            Self::Mapped(map, outer) => outer.to_buffer(map.map_position(local).map_err(|_| Unplaced::Lost)?),
+            Self::Derived => Err(Unplaced::Substituted),
         }
     }
 }
