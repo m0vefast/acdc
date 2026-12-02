@@ -1049,3 +1049,78 @@ fn asciidoctor_diff_fixtures() {
     println!("{md}");
     assert!(new.is_empty(), "{} fixtures differ with no ledger entry:\n{}", new.len(), new.join("\n"));
 }
+
+/// Where Asciidoctor 2.0.26 takes a counter's value: while parsing (the sites below, each
+/// condition on both sides), or while converting, in the html5 converter's order (each block
+/// kind with a counter in its title and in its content). A row with a reason is a known
+/// difference the user accepted; every other row must read as Asciidoctor reads it.
+const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
+    ("header entry", "= T\n:x: {counter:n}\n\n{x} {counter:n}\n", None),
+    ("body entry", "p\n\n:x: {counter:n}\n\n{x} {counter:n}\n", None),
+    ("document title", "= T {counter:n}\n\np {counter:n}\n", None),
+    ("doctitle entry", ":doctitle: D {counter:n}\n\np {counter:n}\n", None),
+    ("block attribute list", "[title=\"T {counter:n}\"]\np {counter:n}\n", None),
+    ("block macro target", "image::i{counter:n}.png[]\n\np {counter:n}\n", None),
+    ("section title, generated id", "== S {counter:n}\n\np {counter:n}\n", None),
+    ("section title, own id", "[[s]]\n== S {counter:n}\n\np {counter:n}\n", None),
+    ("section title, no sectids, own id", ":sectids!:\n\n[[s]]\n== S {counter:n}\n\np {counter:n}\n", None),
+    ("section title, no sectids, no id", ":sectids!:\n\n== S {counter:n}\n\np {counter:n}\n", None),
+    ("discrete title, generated id", "[discrete]\n== D {counter:n}\n\np {counter:n}\n", None),
+    ("discrete title, own id", "[discrete#d]\n== D {counter:n}\n\np {counter:n}\n", None),
+    ("discrete title, no sectids, no id", ":sectids!:\n\n[discrete]\n== D {counter:n}\n\np {counter:n}\n", None),
+    ("block title, own id", "[#b]\n.T {counter:n}\np {counter:n}\n", None),
+    ("block title, no id", ".T {counter:n}\np {counter:n}\n", None),
+    ("block anchor reftext", "[[a,R {counter:n}]]\np {counter:n}\n\n<<a>>\n", None),
+    ("inline anchor reftext", "p [[a,R {counter:n}]] x {counter:n}\n\n<<a>>\n", None),
+    ("ifeval expression", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\np {counter:n}\n", None),
+    ("cross reference to a later title", "<<s>> {counter:n}\n\n[[s]]\n== S {counter:n}\n\np {counter:n}\n", None),
+    ("asciidoc cell", "|===\na|\n[#i]\n.T {counter:n}\n----\nx\n----\n\np {counter:n}\n| b {counter:n}\n|===\n\np {counter:n}\n", None),
+    ("nested block, same offset as the title", "== {counter:n}\n\n====\n.. {counter:c:a} x\n====\n", None),
+    ("nested blocks", "== {counter:n}\n\n****\n____\n{counter:n} x\n{counter:n} b\n____\n****\n", None),
+    ("admonition", "[NOTE]\n.T {counter:n}\n====\nc {counter:n}\n====\n\np {counter:n}\n", None),
+    ("sidebar", ".T {counter:n}\n****\nc {counter:n}\n****\n\np {counter:n}\n", None),
+    ("example", ".T {counter:n}\n====\nc {counter:n}\n====\n\np {counter:n}\n", None),
+    ("collapsible example", "[%collapsible]\n.T {counter:n}\n====\nc {counter:n}\n====\n\np {counter:n}\n", None),
+    ("quote", "[quote]\n.T {counter:n}\n____\nc {counter:n}\n____\n\np {counter:n}\n", None),
+    ("verse", "[verse]\n.T {counter:n}\n____\nc {counter:n}\n____\n\np {counter:n}\n", None),
+    ("listing", "[subs=attributes+]\n.T {counter:n}\n----\nc {counter:n}\n----\n\np {counter:n}\n", None),
+    ("literal", "[subs=attributes+]\n.T {counter:n}\n....\nc {counter:n}\n....\n\np {counter:n}\n", None),
+    ("open", ".T {counter:n}\n--\nc {counter:n}\n--\n\np {counter:n}\n", None),
+    ("ordered list", ".T {counter:n}\n. a {counter:n}\n+\nb {counter:n}\n. c {counter:n}\n\np {counter:n}\n", None),
+    ("unordered list", ".T {counter:n}\n* a {counter:n}\n+\nb {counter:n}\n* c {counter:n}\n\np {counter:n}\n", None),
+    ("description list", ".T {counter:n}\nt {counter:n}:: d {counter:n}\n+\ne {counter:n}\n\np {counter:n}\n", None),
+    ("table", ".T {counter:n}\n[%header%footer]\n|===\n|h {counter:n}\n|b {counter:n}\n|f {counter:n}\n|===\n\np {counter:n}\n", None),
+    ("image title", ".T {counter:n}\nimage::x.png[]\n\np {counter:n}\n", None),
+    ("footnote", "a footnote:[F {counter:n}] b {counter:n}\n\nc {counter:n}\n", None),
+    (
+        "table of contents",
+        ":toc:\n:sectids!:\n\np {counter:n}\n\n== S {counter:n}\n\nq {counter:n}\n",
+        Some("DECISIONS 364: the outline converts section titles before the body; acdc takes them in document order"),
+    ),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_counters() {
+    let mut asciidoctor = Asciidoctor::spawn();
+    let mut red = Vec::new();
+    let mut md = String::from("# acdc / asciidoctor counter differential\n\n");
+    for (name, src, known) in COUNTER_CASES {
+        let verdict = judge(&mut asciidoctor, src);
+        let status = match (&verdict, known) {
+            (Verdict::Agree, _) => "agree".to_string(),
+            (Verdict::Differ(_), Some(why)) => format!("known: {why}"),
+            _ => {
+                red.push(*name);
+                "**RED**".to_string()
+            }
+        };
+        let _ = write!(md, "## {name} · {status}\n\n```adoc\n{src}```\n\n{}\n\n", describe(&verdict));
+    }
+    let _ = write!(md, "cases {} · red {}\n", COUNTER_CASES.len(), red.len());
+    if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
+        std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    println!("{md}");
+    assert!(red.is_empty(), "{} of {} counter cases differ from Asciidoctor: {red:?}", red.len(), COUNTER_CASES.len());
+}

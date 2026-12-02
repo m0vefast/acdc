@@ -10,7 +10,7 @@ pub(super) mod lists;
 mod manpage;
 mod metadata;
 mod paragraph;
-mod content_origin;
+pub(super) mod content_origin;
 mod peg;
 mod references;
 mod revision;

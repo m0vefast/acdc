@@ -155,8 +155,13 @@ module Blocks
 
   # Body attribute entries take effect as each block converts
   # (`AbstractBlock#convert` plays them back), in document order.
+  #
+  # The html5 converter converts a block's title before its content (converter/html5.rb,
+  # each `title_element` before `node.content`); a title is converted once
+  # (abstract_block.rb:290), so converting it first fixes the order counters see.
   def self.block(node)
     node.document.playback_attributes node.attributes
+    node.title if node.title?
     case node.context
     when :section
       common(node, { 'name' => 'section', 'level' => node.level, 'title' => Inlines.parse(node.title),
@@ -266,12 +271,24 @@ module Blocks
     out
   end
 
+  # The embedded converter's order (converter/html5.rb:305-326): the document title, then the
+  # outline, which converts every section title it lists (:319-324, `convert_outline` :342-370),
+  # then the body.
   def self.document(doc)
+    title = Inlines.parse(doc.doctitle) if doc.header? && doc.doctitle
+    outline(doc, (doc.attr 'toclevels', 2).to_i) if doc.sections? && (doc.attr? 'toc') && !%w[macro preamble].include?(doc.attr 'toc-placement')
     blocks = children(doc)
     blocks.unshift manname_section(doc) if doc.doctype == 'manpage' && doc.attr?('manpurpose')
     out = { 'name' => 'document', 'blocks' => blocks }
-    out['title'] = Inlines.parse(doc.doctitle) if doc.header? && doc.doctitle
+    out['title'] = title if title
     out
+  end
+
+  def self.outline(node, toclevels)
+    node.sections.each do |section|
+      section.title
+      outline(section, toclevels) if section.level < toclevels
+    end
   end
 end
 

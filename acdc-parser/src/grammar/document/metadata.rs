@@ -7,6 +7,7 @@ use crate::{
     document_attribute::AttributeDeclaration,
     grammar::{
         ParserState,
+        counters::{CounterContext, CounterScope},
         attributes::{
             AttributeQuote, BlockAttributeMode, ResolvedContentAttribute, ScannedAttribute,
             ShorthandKind, block_attribute_entries, block_attribute_line,
@@ -171,7 +172,13 @@ pub(super) fn resolve_title<'a>(
     state: &mut ParserState<'a>,
     source: TitleSource<'a>,
     offset: usize,
+    own_id: bool,
 ) -> Result<Title<'a>, Error> {
+    let context = match source {
+        TitleSource::Dot { .. } => CounterContext::BlockTitle { own_id },
+        TitleSource::Attribute(_) => CounterContext::BlockAttributeList,
+    };
+    let _scope = CounterScope::enter(&state.counters, context);
     let inlines = match source {
         TitleSource::Dot { source, start, end } => {
             process_inlines(

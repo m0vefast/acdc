@@ -39,7 +39,7 @@ fn setup_state(content: &str) -> InlinePreprocessorParserState<'_> {
         attributes_enabled: Cell::new(true),
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
-        counters: Rc::default(),
+        counters: Default::default(),
     }
 }
 
@@ -731,7 +731,7 @@ fn setup_state_macros_disabled(content: &str) -> InlinePreprocessorParserState<'
         attributes_enabled: Cell::new(true),
         defer_monospace: true,
         attribute_value_ranges: Vec::new(),
-        counters: Rc::default(),
+        counters: Default::default(),
     }
 }
 

@@ -127,6 +127,8 @@ pub(crate) struct ParserState<'a> {
     pub(super) footnote_tracker: Rc<RefCell<FootnoteTracker<'a>>>,
     /// The document's counters, shared by every nested document and inline sub-parse.
     pub(super) counters: Rc<RefCell<super::counters::Counters>>,
+    /// Where this state's input sits in the preprocessed buffer.
+    pub(super) origin: Rc<InputOrigin>,
     xref_caption_label_snapshots: Rc<RefCell<XrefCaptionLabelSnapshots<'a>>>,
     /// TOC entries collected during parsing, in document order. A section pushes its
     /// [`TocEntry`] here as soon as its title is parsed; `numbered` is `false` for
@@ -213,6 +215,40 @@ pub(crate) struct ParserState<'a> {
     pub(super) next_at_sign_cache: Cell<Option<AtLookahead>>,
     /// Target positions that share an absent or incomplete link label.
     pub(super) failed_link_target_range: Cell<Option<(usize, usize)>>,
+}
+
+/// Where a byte of a state's input sits in the preprocessed buffer, through the same
+/// mappings that move a nested parse's locations back once it returns.
+#[derive(Debug, Default)]
+pub(super) enum InputOrigin {
+    /// The preprocessed buffer itself.
+    #[default]
+    Buffer,
+    /// A block body parsed as its own input (`ContentOrigin::parse`).
+    Content(Rc<super::document::content_origin::ContentOrigin>, Rc<InputOrigin>),
+    /// Text a source map moves to the enclosing input (`process_mapped_inlines`).
+    Mapped(Rc<super::inline_preprocessor::SourceMap>, Rc<InputOrigin>),
+    /// Text already substituted: its references were drawn where they first stood.
+    Derived,
+}
+
+impl InputOrigin {
+    pub(super) fn to_buffer(&self, local: usize) -> Option<usize> {
+        match self {
+            Self::Buffer => Some(local),
+            Self::Content(origin, outer) => outer.to_buffer(origin.to_source(local)),
+            Self::Mapped(map, outer) => outer.to_buffer(map.map_position(local).ok()?),
+            Self::Derived => None,
+        }
+    }
+}
+
+/// What the inline preprocessor needs to take a counter's value: the registry, and where
+/// the input it reads sits in the preprocessed buffer.
+#[derive(Debug, Clone, Default)]
+pub(super) struct CounterSource {
+    pub(super) counters: Rc<RefCell<super::counters::Counters>>,
+    pub(super) origin: Rc<InputOrigin>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -797,7 +833,7 @@ impl<'a> ParserState<'a> {
                 let _ = resolved.write_text(&mut text);
                 text
             });
-            self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref());
+            self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref(), in_header);
         }
         Some(DocumentAttribute::accepted(key, applied, location))
     }
@@ -855,6 +891,7 @@ impl<'a> ParserState<'a> {
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
             counters: Rc::default(),
+            origin: Rc::default(),
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -918,6 +955,7 @@ impl<'a> ParserState<'a> {
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
             counters: Rc::default(),
+            origin: Rc::default(),
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -981,6 +1019,9 @@ impl<'a> ParserState<'a> {
             arena: parent.arena,
             footnote_tracker: Rc::clone(&parent.footnote_tracker),
             counters: Rc::clone(&parent.counters),
+            // A child reads text the parent already substituted, unless its caller says
+            // where the text stands (`process_mapped_inlines`).
+            origin: Rc::new(InputOrigin::Derived),
             xref_caption_label_snapshots: Rc::clone(&parent.xref_caption_label_snapshots),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -1149,6 +1190,13 @@ impl<'a> ParserState<'a> {
     /// We round end backward (not forward) because `absolute_end` has inclusive
     /// semantics - it represents the last byte of the range, not one past it.
     /// When a byte lands mid-character, rounding backward includes that character.
+    pub(super) fn counter_source(&self) -> CounterSource {
+        CounterSource {
+            counters: Rc::clone(&self.counters),
+            origin: Rc::clone(&self.origin),
+        }
+    }
+
     pub(crate) fn create_location(&self, start: usize, end: usize) -> Location {
         use crate::grammar::utf8_utils::ensure_char_boundary;
 

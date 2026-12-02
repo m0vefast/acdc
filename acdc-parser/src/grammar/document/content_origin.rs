@@ -8,12 +8,13 @@ use std::{mem, rc::Rc};
 
 use crate::{
     Block, Error, Location, SourceLocation,
-    grammar::{LineMap, ParserState, location_walk},
+    grammar::{LineMap, ParserState, location_walk, state::InputOrigin},
     model::LeveloffsetRange,
     preprocessor::LeveloffsetScope,
 };
 
-pub(super) struct ContentOrigin {
+#[derive(Debug, Clone)]
+pub(in crate::grammar) struct ContentOrigin {
     /// Source byte of content offset 0, before any bytes removed there.
     base: usize,
     /// Per removal: the content offset it precedes, bytes removed up to and
@@ -48,7 +49,7 @@ impl ContentOrigin {
         )
     }
 
-    fn to_source(&self, local: usize) -> usize {
+    pub(in crate::grammar) fn to_source(&self, local: usize) -> usize {
         let removed = self
             .removals
             .iter()
@@ -164,10 +165,13 @@ impl ContentOrigin {
         let outer_list_item = state.list_item_offset.take();
         let outer_placeholders = mem::replace(&mut state.placeholder_lines, Rc::from([]));
         let outer_warnings_start = mem::replace(&mut state.warnings_start, warnings_before);
+        let inner_origin = Rc::new(InputOrigin::Content(Rc::new(self.clone()), Rc::clone(&state.origin)));
+        let outer_origin = mem::replace(&mut state.origin, inner_origin);
         state.reset_offset_caches();
 
         let parsed = parse(state);
 
+        state.origin = outer_origin;
         state.warnings_start = outer_warnings_start;
         state.input = outer_input;
         state.line_map = outer_map;

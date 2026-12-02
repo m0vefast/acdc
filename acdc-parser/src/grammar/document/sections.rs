@@ -2,7 +2,12 @@
 
 use crate::{
     Anchor, DocumentAttributes, Error, InlineNode, Location, Section, Subtitle, Title, Warning, WarningKind,
-    grammar::{ParserState, helpers::BlockParsingMetadata, inline_processing::process_inlines},
+    grammar::{
+        ParserState,
+        counters::{CounterContext, CounterScope},
+        helpers::BlockParsingMetadata,
+        inline_processing::process_inlines,
+    },
     model::{LeveloffsetRange, SectionKind, SectionLevel},
 };
 
@@ -47,8 +52,21 @@ pub(super) fn heading_title<'a>(
     let title = &title[..without_closing_marker(title, marker)];
     let has_id = Section::explicit_id(&block_metadata.metadata).is_some();
     let (kept, anchor) = split_trailing_anchor(state, block_metadata, start, offset, title, has_id)?;
+    let (own_id, sectids) = (has_id || anchor.is_some(), sectids_enabled(&state.document_attributes));
+    let context = if block_metadata.discrete {
+        CounterContext::DiscreteTitle { own_id, sectids }
+    } else {
+        CounterContext::SectionTitle { own_id, sectids }
+    };
+    let _scope = CounterScope::enter(&state.counters, context);
     let (content, natural) = process_inlines(state, block_metadata, start, start + kept, offset, &title[..kept])?;
     Ok((Title::new(content), natural, anchor))
+}
+
+/// Whether headings take generated ids: `sectids` set, not unset by an entry.
+pub(super) fn sectids_enabled(attributes: &crate::DocumentAttributes<'_>) -> bool {
+    !matches!(attributes.assignment("sectids"), Some(crate::DocumentAttributeAssignment::Unset))
+        && attributes.contains_key("sectids")
 }
 
 pub(super) type DocumentTitleParts<'a> = (Title<'a>, Option<Subtitle<'a>>, Option<Anchor<'a>>);
@@ -65,6 +83,7 @@ pub(super) fn document_title_parts<'a>(
     let block_metadata = BlockParsingMetadata::new(state.options.compatibility_mode);
     let (kept, anchor) = split_trailing_anchor(state, &block_metadata, start, 0, title, has_id)?;
     let title = &title[..kept];
+    let _scope = CounterScope::enter(&state.counters, CounterContext::DocumentTitle);
     let (mut inlines, _) = process_inlines(state, &block_metadata, start, start + title.len(), 0, title)?;
     let subtitle = split_subtitle(state, &mut inlines);
     Ok((Title::new(inlines), subtitle.map(Subtitle::new), anchor))

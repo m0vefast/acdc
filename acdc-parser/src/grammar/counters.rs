@@ -4,54 +4,181 @@
 //! (helpers.rb:303-311). One registry serves a document and every document nested in it
 //! (document.rb:568, `@parent_document.counter`).
 
-use std::collections::HashMap;
+//!
+//! Asciidoctor takes a reference's value in one of two passes. Some sites substitute while
+//! parsing; after parsing, `restore_attributes` resets the attributes to the header's
+//! (document.rb:541, :843), and conversion counts again from there. [`phase`] is the one
+//! answer to which pass a reference belongs to.
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+/// Where a counter reference stands, as far as when Asciidoctor takes its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CounterContext {
+    HeaderEntry,
+    DocumentTitle,
+    BodyEntry,
+    BlockAttributeList,
+    BlockMacroTarget,
+    Reftext,
+    IncludeTarget,
+    IfevalExpression,
+    SectionTitle { own_id: bool, sectids: bool },
+    DiscreteTitle { own_id: bool, sectids: bool },
+    BlockTitle { own_id: bool },
+    #[default]
+    Content,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Header,
+    Parse,
+    Convert,
+}
+
+/// When Asciidoctor 2.0.26 takes the value of a reference in `context`.
+fn phase(context: CounterContext) -> Phase {
+    match context {
+        // parser.rb:1825, :1853 (header entries); parser.rb:153-156 (the document title).
+        CounterContext::HeaderEntry | CounterContext::DocumentTitle => Phase::Header,
+        // document.rb:1102-1107; parser.rb:611, :644, :665, :2059; :616, :655;
+        // :1158, :1176-1184, :2052; reader.rb:1038, :1365.
+        CounterContext::BodyEntry
+        | CounterContext::BlockAttributeList
+        | CounterContext::BlockMacroTarget
+        | CounterContext::Reftext
+        | CounterContext::IncludeTarget
+        | CounterContext::IfevalExpression => Phase::Parse,
+        // parser.rb:1647-1649 and :717: a generated id converts the title; an own id converts
+        // a title holding a reference.
+        CounterContext::SectionTitle { own_id, sectids } | CounterContext::DiscreteTitle { own_id, sectids } => {
+            if own_id || sectids { Phase::Parse } else { Phase::Convert }
+        }
+        // parser.rb:935-939.
+        CounterContext::BlockTitle { own_id } => {
+            if own_id { Phase::Parse } else { Phase::Convert }
+        }
+        CounterContext::Content => Phase::Convert,
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
-    /// The value each reference took, by its source offset: a reference parsed again
-    /// (backtracking, a second preprocessing pass) takes the same value.
+    /// The value each reference took, by its offset in the preprocessed buffer: a reference
+    /// parsed again (backtracking, a second preprocessing pass) takes the same value.
     taken: HashMap<usize, String>,
-    /// Each counter's value since its last change, by a counter or an attribute entry.
-    current: HashMap<String, String>,
+    /// Counter values set while reading the header: both passes start from them
+    /// (`@header_attributes`, document.rb:843).
+    header: HashMap<String, String>,
+    /// What each pass changed since: a counter's value, or an entry's (`None`: unset).
+    parse: HashMap<String, Option<String>>,
+    convert: HashMap<String, Option<String>>,
+    /// `@counters`: one table for both passes, read for a locked attribute (document.rb:569).
+    counters: HashMap<String, String>,
+    context: CounterContext,
 }
 
 impl Counters {
-    /// The value the reference at `at` takes; `attribute` is the attribute's current value
-    /// (document.rb:569: the counter's own value first, then the attribute's).
-    pub(crate) fn take(&mut self, at: usize, name: &str, seed: Option<&str>, attribute: Option<&str>) -> String {
-        if let Some(value) = self.taken.get(&at) {
+    /// The value the reference at buffer offset `at` takes (`None`: a reference evaluated
+    /// once, by the preprocessor). `attribute` is the attribute's value where the reference
+    /// stands; `locked`, whether the caller locked it (document.rb:569-576).
+    pub(crate) fn take(&mut self, at: Option<usize>, name: &str, seed: Option<&str>, attribute: Option<&str>, locked: bool) -> String {
+        if let Some(value) = at.and_then(|at| self.taken.get(&at)) {
             return value.clone();
         }
-        let current = self.current.get(name).map(String::as_str).or(attribute);
+        let phase = phase(self.context);
+        let current = if locked {
+            self.counters.get(name).map(String::as_str).or(attribute)
+        } else {
+            self.read(phase, name).unwrap_or(attribute)
+        };
         let next = match current.filter(|value| !value.is_empty()) {
             Some(value) => nextval(value),
             None => seed.map_or_else(|| "1".to_string(), str::to_string),
         };
-        self.current.insert(name.to_string(), next.clone());
-        self.taken.insert(at, next.clone());
+        self.counters.insert(name.to_string(), next.clone());
+        if !locked {
+            self.write(phase, name, Some(next.clone()));
+        }
+        if let Some(at) = at {
+            self.taken.insert(at, next.clone());
+        }
         next
     }
 
-    /// What `{name}` reads after a counter set it; None where no counter did. A locked
+    /// What `{name}` reads where a counter set it; None where no counter did. A locked
     /// attribute keeps its own value (document.rb:576): its reader does not ask here.
     pub(crate) fn value(&self, name: &str) -> Option<&str> {
-        self.current.get(name).map(String::as_str)
+        self.read(phase(self.context), name).flatten()
     }
 
     /// An attribute entry sets (`Some`) or unsets (`None`) a counted attribute: the next
-    /// counter goes on from what the entry left.
-    pub(crate) fn assigned(&mut self, name: &str, value: Option<&str>) {
-        if !self.current.contains_key(name) {
+    /// counter goes on from what the entry left. A body entry acts in both passes: it is
+    /// set while parsing and played back while converting (abstract_block.rb `convert`).
+    pub(crate) fn assigned(&mut self, name: &str, value: Option<&str>, in_header: bool) {
+        if !(self.header.contains_key(name) || self.parse.contains_key(name) || self.convert.contains_key(name)) {
             return;
         }
-        match value {
-            Some(value) => {
-                self.current.insert(name.to_string(), value.to_string());
+        if in_header {
+            match value {
+                Some(value) => self.header.insert(name.to_string(), value.to_string()),
+                None => self.header.remove(name),
+            };
+        } else {
+            self.parse.insert(name.to_string(), value.map(str::to_string));
+            self.convert.insert(name.to_string(), value.map(str::to_string));
+        }
+    }
+
+    /// `None`: this pass knows nothing of `name`; `Some(None)`: an entry unset it.
+    fn read(&self, phase: Phase, name: &str) -> Option<Option<&str>> {
+        let pass = match phase {
+            Phase::Header => None,
+            Phase::Parse => self.parse.get(name),
+            Phase::Convert => self.convert.get(name),
+        };
+        match pass {
+            Some(value) => Some(value.as_deref()),
+            None => self.header.get(name).map(|value| Some(value.as_str())),
+        }
+    }
+
+    fn write(&mut self, phase: Phase, name: &str, value: Option<String>) {
+        match phase {
+            Phase::Header => {
+                if let Some(value) = value {
+                    self.header.insert(name.to_string(), value);
+                }
             }
-            None => {
-                self.current.remove(name);
+            Phase::Parse => {
+                self.parse.insert(name.to_string(), value);
+            }
+            Phase::Convert => {
+                self.convert.insert(name.to_string(), value);
             }
         }
+    }
+}
+
+/// Sets the context counter references are read in until dropped, on every exit path.
+pub(crate) struct CounterScope {
+    counters: Rc<RefCell<Counters>>,
+    outer: CounterContext,
+}
+
+impl CounterScope {
+    pub(crate) fn enter(counters: &Rc<RefCell<Counters>>, context: CounterContext) -> Self {
+        let outer = std::mem::replace(&mut counters.borrow_mut().context, context);
+        Self { counters: Rc::clone(counters), outer }
+    }
+}
+
+impl Drop for CounterScope {
+    fn drop(&mut self) {
+        // Every borrow of the registry ends inside the call that took it, before an
+        // enclosing scope drops, unwinding included.
+        self.counters.borrow_mut().context = self.outer;
     }
 }
 
@@ -119,38 +246,96 @@ mod tests {
     #[test]
     fn a_counter_starts_at_one_or_its_seed_and_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(0, "n", None, None), "1");
-        assert_eq!(c.take(10, "n", None, None), "2");
-        assert_eq!(c.take(20, "x", Some("a"), None), "a");
-        assert_eq!(c.take(30, "x", Some("a"), None), "b");
-        assert_eq!(c.take(40, "y", Some("5"), None), "5");
+        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
+        assert_eq!(c.take(Some(10), "n", None, None, false), "2");
+        assert_eq!(c.take(Some(20), "x", Some("a"), None, false), "a");
+        assert_eq!(c.take(Some(30), "x", Some("a"), None, false), "b");
+        assert_eq!(c.take(Some(40), "y", Some("5"), None, false), "5");
         assert_eq!(c.value("n"), Some("2"));
     }
 
     #[test]
     fn a_reference_parsed_again_takes_its_value_again() {
         let mut c = Counters::default();
-        assert_eq!(c.take(0, "n", None, None), "1");
-        assert_eq!(c.take(0, "n", None, None), "1");
-        assert_eq!(c.take(5, "n", None, None), "2");
+        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
+        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
+        assert_eq!(c.take(Some(5), "n", None, None, false), "2");
     }
 
     #[test]
     fn an_attribute_value_is_where_a_counter_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(0, "n", Some("9"), Some("4")), "5");
-        c.assigned("n", Some("10"));
-        assert_eq!(c.take(5, "n", None, Some("10")), "11");
-        c.assigned("n", None);
-        assert_eq!(c.take(9, "n", None, None), "1");
+        assert_eq!(c.take(Some(0), "n", Some("9"), Some("4"), false), "5");
+        c.assigned("n", Some("10"), false);
+        assert_eq!(c.take(Some(5), "n", None, Some("10"), false), "11");
+        c.assigned("n", None, false);
+        assert_eq!(c.take(Some(9), "n", None, None, false), "1");
         // An empty value counts as none (document.rb:569 `nil_or_empty?`).
-        assert_eq!(c.take(12, "e", Some("3"), Some("")), "3");
+        assert_eq!(c.take(Some(12), "e", Some("3"), Some(""), false), "3");
     }
 
     #[test]
     fn a_locked_attribute_is_where_its_counter_starts_then_the_counter_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(0, "n", None, Some("7")), "8");
-        assert_eq!(c.take(5, "n", None, Some("7")), "9");
+        assert_eq!(c.take(Some(0), "n", None, Some("7"), true), "8");
+        assert_eq!(c.take(Some(5), "n", None, Some("7"), true), "9");
+    }
+
+    fn in_context(c: &Rc<RefCell<Counters>>, context: CounterContext, at: usize) -> String {
+        let _scope = CounterScope::enter(c, context);
+        c.borrow_mut().take(Some(at), "n", None, None, false)
+    }
+
+    #[test]
+    fn conversion_counts_again_from_the_header_values() {
+        let c = Rc::new(RefCell::new(Counters::default()));
+        assert_eq!(in_context(&c, CounterContext::HeaderEntry, 0), "1");
+        assert_eq!(in_context(&c, CounterContext::SectionTitle { own_id: false, sectids: true }, 5), "2");
+        assert_eq!(in_context(&c, CounterContext::Content, 9), "2");
+        assert_eq!(in_context(&c, CounterContext::BlockTitle { own_id: true }, 12), "3");
+        assert_eq!(in_context(&c, CounterContext::BlockTitle { own_id: false }, 15), "3");
+        assert_eq!(in_context(&c, CounterContext::SectionTitle { own_id: false, sectids: false }, 18), "4");
+    }
+
+    #[test]
+    fn a_locked_attribute_counts_on_across_both_passes() {
+        let c = Rc::new(RefCell::new(Counters::default()));
+        let take = |context, at| {
+            let _scope = CounterScope::enter(&c, context);
+            c.borrow_mut().take(Some(at), "n", None, Some("7"), true)
+        };
+        assert_eq!(take(CounterContext::Reftext, 0), "8");
+        assert_eq!(take(CounterContext::Content, 5), "9");
+    }
+
+    #[test]
+    fn a_body_entry_acts_in_both_passes() {
+        let c = Rc::new(RefCell::new(Counters::default()));
+        assert_eq!(in_context(&c, CounterContext::Reftext, 0), "1");
+        assert_eq!(in_context(&c, CounterContext::Content, 5), "1");
+        c.borrow_mut().assigned("n", Some("10"), false);
+        assert_eq!(in_context(&c, CounterContext::Reftext, 9), "11");
+        assert_eq!(in_context(&c, CounterContext::Content, 12), "11");
+    }
+
+    fn fails_inside_a_title(c: &Rc<RefCell<Counters>>) -> Result<(), ()> {
+        let _scope = CounterScope::enter(c, CounterContext::BlockTitle { own_id: true });
+        c.borrow_mut().take(Some(0), "n", None, None, false);
+        Err(())?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_scope_left_early_or_by_a_panic_restores_the_context() {
+        let c = Rc::new(RefCell::new(Counters::default()));
+        assert!(fails_inside_a_title(&c).is_err());
+        assert_eq!(in_context(&c, CounterContext::Content, 5), "1");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _scope = CounterScope::enter(&c, CounterContext::Reftext);
+            panic!("inside a reftext");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(c.borrow().context, CounterContext::Content);
+        assert_eq!(in_context(&c, CounterContext::Content, 9), "2");
     }
 }

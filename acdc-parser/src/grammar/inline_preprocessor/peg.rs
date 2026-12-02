@@ -153,15 +153,16 @@ peg::parser! {
               name:$(counter_name_char()+)
               seed:(":" seed:$(counter_seed_char()*) { seed })?
               "}" end:position!()
-            {
+            {?
                 let end_offset = start_offset + end - start;
-                let value = state.take_counter(start_offset, name, seed, document_attributes);
+                let value = state.take_counter(start_offset, name, seed, document_attributes)
+                    .ok_or("a counter in text already substituted")?;
                 let drawn = if counter_type == "counter" { value } else { String::new() };
                 state.source_map.borrow_mut().add_replacement(
                     start_offset, end_offset, drawn.len(), ProcessedKind::Attribute,
                 );
                 state.advance_by(end - start);
-                drawn
+                Ok(drawn)
             }
 
         // A `\` before the closing brace escapes the reference (rx.rb:153 `(\\)?\}`).

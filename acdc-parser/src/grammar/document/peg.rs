@@ -1382,7 +1382,8 @@ peg::parser! {
                     &mut state.footnote_tracker,
                     Rc::new(std::cell::RefCell::new(crate::grammar::state::FootnoteTracker::provisional())),
                 ));
-                let resolved = resolve_title(state, source, offset);
+                let own_id = Section::explicit_id(&attributes.metadata).is_some();
+                let resolved = resolve_title(state, source, offset, own_id);
                 if let Some(tracker) = carried {
                     state.footnote_tracker = tracker;
                 }
@@ -3044,7 +3045,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
-                Rc::clone(&state.counters),
+                state.counter_source(),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {
@@ -3088,7 +3089,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
-                Rc::clone(&state.counters),
+                state.counter_source(),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
                 .map_err(|_| {
@@ -3146,7 +3147,7 @@ peg::parser! {
                 state.line_map.clone(),
                 state.input,
                 state.arena,
-                Rc::clone(&state.counters),
+                state.counter_source(),
             );
             let processed = inline_preprocessing::run(path, &state.document_attributes, &inline_state)
             .map_err(|_| {

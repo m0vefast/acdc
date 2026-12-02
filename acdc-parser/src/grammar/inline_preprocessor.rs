@@ -65,8 +65,8 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     pub(crate) attributes_enabled: Cell<bool>,
     pub(super) defer_monospace: bool,
     pub(super) attribute_value_ranges: Vec<Range<usize>>,
-    /// The document's counters (`ParserState::counters`).
-    pub(super) counters: Rc<RefCell<super::counters::Counters>>,
+    /// The document's counters, and where `full_input` sits in the preprocessed buffer.
+    pub(super) counters: super::state::CounterSource,
 }
 
 impl<'a> InlinePreprocessorParserState<'a> {
@@ -79,14 +79,14 @@ impl<'a> InlinePreprocessorParserState<'a> {
     /// * `arena` - Arena for interning synthesized strings
     /// * `macros_enabled` - Whether macro substitutions are active
     /// * `attributes_enabled` - Whether attribute substitutions are active
-    pub(crate) fn new(
+    pub(super) fn new(
         input: &'a str,
         line_map: Rc<LineMap>,
         full_input: &'a str,
         arena: &'a Bump,
         macros_enabled: bool,
         attributes_enabled: bool,
-        counters: Rc<RefCell<super::counters::Counters>>,
+        counters: super::state::CounterSource,
     ) -> Self {
         Self {
             pass_found_count: Cell::new(0),
@@ -113,7 +113,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
         line_map: Rc<LineMap>,
         full_input: &'a str,
         arena: &'a Bump,
-        counters: Rc<RefCell<super::counters::Counters>>,
+        counters: super::state::CounterSource,
     ) -> Self {
         Self::new(input, line_map, full_input, arena, true, true, counters)
     }
@@ -432,13 +432,19 @@ impl<'a> InlinePreprocessorParserState<'a> {
     }
 
     /// The next value of counter `name` for the reference at `at` (document.rb:567-578).
-    fn take_counter(&self, at: usize, name: &str, seed: Option<&str>, document_attributes: &DocumentAttributes<'a>) -> String {
+    /// The value the counter reference at `local` takes: the offset in this state's input
+    /// its source map records, which the origin chain carries to the preprocessed buffer.
+    /// None where the text is not source but text already substituted: Asciidoctor
+    /// substitutes a reference once, where it stands.
+    fn take_counter(&self, local: usize, name: &str, seed: Option<&str>, document_attributes: &DocumentAttributes<'a>) -> Option<String> {
+        let at = self.counters.origin.to_buffer(local)?;
         let attribute = document_attributes.get(name).map(|resolved| {
             let mut text = String::new();
             let _ = resolved.write_text(&mut text);
             text
         });
-        self.counters.borrow_mut().take(at, name, seed, attribute.as_deref())
+        let locked = document_attributes.is_locked(name);
+        Some(self.counters.counters.borrow_mut().take(Some(at), name, seed, attribute.as_deref(), locked))
     }
 
     fn expand_attribute_reference(
@@ -452,7 +458,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
         }
 
         // A counter sets its attribute (document.rb:576), unless the attribute is locked.
-        let counted = self.counters.borrow().value(attribute_name).map(str::to_string);
+        let counted = self.counters.counters.borrow().value(attribute_name).map(str::to_string);
         if let Some(value) = counted
             && !document_attributes.is_locked(attribute_name)
         {

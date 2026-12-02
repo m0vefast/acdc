@@ -79,6 +79,7 @@ pub(super) fn process_mapped_inlines<'a>(
         },
     );
     child.document_attributes = Rc::clone(attributes);
+    child.origin = Rc::new(super::state::InputOrigin::Mapped(Rc::new(source_map.clone()), Rc::clone(&state.origin)));
     child.warnings = Rc::default();
     child.warnings_start = 0;
     child.text_gaps = local_gaps(state, text, source_map)?;
@@ -318,7 +319,7 @@ fn preprocess_inline_content<'a>(
         state.arena,
         substitutions.enabled(&Substitution::Macros),
         substitutions.enabled(&Substitution::Attributes),
-        Rc::clone(&state.counters),
+        state.counter_source(),
     );
     inline_state.defer_monospace = !substitutions.enabled(&Substitution::Attributes)
         || substitutions.precedes(&Substitution::Quotes, &Substitution::Attributes);
