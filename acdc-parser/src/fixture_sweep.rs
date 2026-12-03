@@ -80,6 +80,32 @@ fn serialized_headings(value: &serde_json::Value) -> usize {
     }
 }
 
+// Every delimiter in every fixture followed by a character of more than one byte: the parser
+// never steps one byte past a delimiter into the middle of a character.
+#[test]
+fn a_multibyte_character_after_any_delimiter_parses_without_a_panic() {
+    const DELIMITERS: &[char] = &['[', ']', '{', '}', '<', '>', ':', '*', '_', '#', '`', '+', '^', '~', '|', '\\', '.', ','];
+    let mut panicked = Vec::new();
+    let mut parses = 0;
+    for (file, source, options) in every_fixture() {
+        for &delimiter in DELIMITERS {
+            if !source.contains(delimiter) {
+                continue;
+            }
+            let mutated = source.replace(delimiter, &format!("{delimiter}é"));
+            parses += 1;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = crate::parse(&mutated, &options);
+            }));
+            if outcome.is_err() {
+                panicked.push(format!("{} after {delimiter:?}", file.display()));
+            }
+        }
+    }
+    assert!(parses > 1000, "only {parses} documents parsed");
+    assert!(panicked.is_empty(), "{} of {parses} documents panicked: {panicked:#?}", panicked.len());
+}
+
 // A parsed heading's id is decided (assigned, or omitted under `:sectids!:`), never left
 // for a reader to generate. The serialized tree counts headings by a walk of its own, so a
 // heading the id pass never reaches shows up as a count mismatch.

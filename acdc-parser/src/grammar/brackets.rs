@@ -176,9 +176,9 @@ fn quote_attrlist_end(input: &str, at: usize) -> Option<usize> {
     let rest = input.get(at..)?.strip_prefix('[')?;
     let close = rest.find(']').filter(|&close| close > 0)?;
     let after = at + 1 + close + 1;
-    let tail = &input[after..];
-    let mark = tail.chars().next()?;
-    let body = &tail[1..];
+    let mut tail = input[after..].chars();
+    let mark = tail.next()?;
+    let body = tail.as_str();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     // Only the constrained forms: an unconstrained one (`##`, `^`, `~`) matches its attribute
     // list from the macro's own `[` (`[^\]]+` spans the inner `[`), which is the quotes-before-
