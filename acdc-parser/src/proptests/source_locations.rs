@@ -26,7 +26,7 @@ use proptest::strategy::ValueTree;
 use super::documents::{diff_document, env_u64, fixture_sources, seeded_tree};
 use crate::{
     Options,
-    ast::{ContentOwnerRef, InlineKind, LocationRef, StructuralRef},
+    ast::{BlockKind, ContentOwnerRef, InlineKind, LocationRef, StructuralRef},
     parse,
 };
 
@@ -240,9 +240,40 @@ fn check_blocks(label: &str, src: &str, parsed: &crate::ParseResult, report: &mu
     }
 }
 
+/// Every table cell's location, specifier location and taken specifier location gives the
+/// line and column its offsets give; an empty one (its end before its start) ends on the
+/// character before it.
+fn check_cells(label: &str, src: &str, parsed: &crate::ParseResult, report: &mut Report) {
+    let normalized = preprocessed(src);
+    for node in parsed.document().descendants() {
+        let StructuralRef::Block(block) = node else { continue };
+        let BlockKind::Table(table) = block.kind() else { continue };
+        let rows = table.header().into_iter().chain(table.rows()).chain(table.footer());
+        for cell in rows.flat_map(|row| row.cells()) {
+            let named = [("cell", Some(cell.location())), ("spec", Some(cell.spec_location())), ("taken spec", cell.taken_spec_location())];
+            for (what, loc) in named {
+                let Some(loc) = loc else { continue };
+                if loc.start().include_chain().is_some() || loc.end().include_chain().is_some() {
+                    continue;
+                }
+                let start = (loc.start().line() as usize, loc.start().column() as usize);
+                let end = (loc.end().line() as usize, loc.end().column() as usize);
+                let (abs_start, abs_end) = (loc.absolute_start(), loc.absolute_end());
+                let at = |offset| position_at(&normalized, offset);
+                if at(abs_start) != Some(start) || at(abs_end) != Some(end) {
+                    report.fail(format!("table {what}: offsets disagree with its line/column"), || {
+                        format!("{label}: named {start:?}..={end:?}, offsets {abs_start}..={abs_end} are {:?}..={:?}", at(abs_start), at(abs_end))
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn check(label: &str, src: &str, report: &mut Report) {
     let Ok(parsed) = parse(src, &Options::default()) else { return };
     check_blocks(label, src, &parsed, report);
+    check_cells(label, src, &parsed, report);
     let normalized = preprocessed(src);
     let excerpt = |start: usize| {
         let line_start = src[..start.min(src.len())].rfind('\n').map_or(0, |i| i + 1);

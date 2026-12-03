@@ -284,11 +284,7 @@ impl<'a> Remapper<'a> {
         else {
             return;
         };
-        // `absolute_end` is inclusive; probe the last byte (clamped) for its range.
-        let end_probe = loc
-            .absolute_end
-            .min(self.input.len().saturating_sub(1))
-            .max(loc.absolute_start);
+        let end_probe = end_probe(loc, self.input.len());
         let (src_end, end_line, end_range) = self
             .map_offset(end_probe)
             .or_else(|| self.map_offset(self.source_end(loc, end_probe)))
@@ -313,15 +309,27 @@ impl<'a> Remapper<'a> {
     }
 }
 
+/// The byte whose range maps a location's end: its last byte (`absolute_end` is inclusive),
+/// clamped into the input and to its start; an empty location's end is the byte before its
+/// start (`create_empty_location`) and maps as that byte.
+pub(super) fn end_probe(location: &Location, input_len: usize) -> usize {
+    let last = location.absolute_end.min(input_len.saturating_sub(1));
+    if location.absolute_end < location.absolute_start { last } else { last.max(location.absolute_start) }
+}
+
 /// Apply each endpoint's source line, column, and byte mapping.
-/// Reindented ranges retain their merged byte offsets.
+/// Reindented ranges retain their merged byte offsets. An empty location stays empty: its
+/// end keeps its own line and byte, before its start.
 pub(super) fn remap_endpoints(
     location: &mut Location,
     (start_offset, start_line, start_range): (usize, u32, &SourceRange),
     (end_offset, end_line, end_range): (usize, u32, &SourceRange),
 ) {
+    let empty = location.absolute_end < location.absolute_start;
     location.start.line = start_line;
-    location.end.line = if start_range.file_chain == end_range.file_chain {
+    location.end.line = if empty {
+        end_line
+    } else if start_range.file_chain == end_range.file_chain {
         end_line.max(start_line)
     } else {
         end_line
@@ -342,7 +350,11 @@ pub(super) fn remap_endpoints(
     if start_range.column_shift == 0 {
         location.absolute_start = start_offset;
     }
-    if end_range.column_shift == 0 {
+    if empty {
+        if end_range.column_shift == 0 {
+            location.absolute_end = end_offset;
+        }
+    } else if end_range.column_shift == 0 {
         location.absolute_end = end_offset.max(location.absolute_start);
     } else {
         location.absolute_end = location.absolute_end.max(location.absolute_start);

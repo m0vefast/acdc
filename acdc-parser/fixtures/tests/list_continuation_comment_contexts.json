@@ -414,21 +414,6 @@
                         ],
                         "blocks": [
                           {
-                            "name": "comment",
-                            "type": "block",
-                            "content": " Cell comment.",
-                            "location": [
-                              {
-                                "line": 18,
-                                "col": 1
-                              },
-                              {
-                                "line": 18,
-                                "col": 16
-                              }
-                            ]
-                          },
-                          {
                             "name": "paragraph",
                             "type": "block",
                             "inlines": [
