@@ -1251,6 +1251,44 @@ fn asciidoctor_diff_anchor_xref_text() {
     differ_table("anchor xref text", ANCHOR_XREF_TEXT_CASES);
 }
 
+const BLANK_PARAGRAPH: Option<&str> = Some(
+    "acdc keeps no content for a paragraph that is only spaces once expanded (f25af970); Asciidoctor keeps the spaces, which draw nothing",
+);
+
+/// A paragraph that is only a space, a no-break space or nothing once expanded.
+const BLANK_EXPANSION_CASES: &[(&str, &str, Option<&str>)] = &[
+    ("one space", ":empty:\n\n{sp}\n\nAfter.\n", BLANK_PARAGRAPH),
+    ("two spaces", ":empty:\n\n{sp}{sp}\n\nAfter.\n", BLANK_PARAGRAPH),
+    ("no-break space", ":empty:\n\n{nbsp}\n\nAfter.\n", None),
+    ("empty", ":empty:\n\n{empty}\n\nAfter.\n", None),
+    ("no-break space between words", "a {nbsp} b\n", None),
+];
+
+const QUOTE_HOLDS_BRACKET: Option<&str> = Some(
+    "DECISIONS 211: Asciidoctor substitutes quotes before macros, then closes the macro at a `]` inside the quoted text or its attribute list and leaves crossed tags; acdc keeps what the user wrote",
+);
+
+/// Quoted text inside a macro's brackets, holding a `]` in its text or its attribute list.
+const QUOTE_IN_MACRO_CASES: &[(&str, &str, Option<&str>)] = &[
+    ("footnote, unconstrained with an id", "p footnote:[[#outer]##é [#target]~text~##] tail.\n", QUOTE_HOLDS_BRACKET),
+    ("link, code holding a link", "p https://a.b/x[Before `https://a.b/y[Code]` after] tail.\n", QUOTE_HOLDS_BRACKET),
+    ("link, strong holding a bracket", "p link:https://a.b/x[Before *c]d* after] tail.\n", QUOTE_HOLDS_BRACKET),
+    ("xref, mark with an id", "p xref:t[Before [#q]##cd## after] tail.\n", QUOTE_HOLDS_BRACKET),
+    ("link, quote without a bracket", "p link:https://a.b/x[Before *cd* after] tail.\n", None),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_quote_in_macro() {
+    differ_named_table("quoted text in macro brackets", QUOTE_IN_MACRO_CASES);
+}
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_blank_expansions() {
+    differ_named_table("blank expansion", BLANK_EXPANSION_CASES);
+}
+
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_doctitle() {
@@ -1304,10 +1342,16 @@ fn differ_table(what: &str, cases: &[&str]) {
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_counters() {
+    differ_named_table("counter", COUNTER_CASES);
+}
+
+/// Each named case judged against Asciidoctor; a case that differs for a recorded reason is
+/// reported as known, any other difference fails. The table is written to `ADOC_DIFF_REPORT`.
+fn differ_named_table(what: &str, cases: &[(&str, &str, Option<&str>)]) {
     let mut asciidoctor = Asciidoctor::spawn();
     let mut red = Vec::new();
-    let mut md = String::from("# acdc / asciidoctor counter differential\n\n");
-    for (name, src, known) in COUNTER_CASES {
+    let mut md = format!("# acdc / asciidoctor {what} differential\n\n");
+    for (name, src, known) in cases {
         let verdict = judge(&mut asciidoctor, src);
         let status = match (&verdict, known) {
             (Verdict::Agree, _) => "agree".to_string(),
@@ -1319,10 +1363,10 @@ fn asciidoctor_diff_counters() {
         };
         let _ = write!(md, "## {name} · {status}\n\n```adoc\n{src}```\n\n{}\n\n", describe(&verdict));
     }
-    let _ = write!(md, "cases {} · red {}\n", COUNTER_CASES.len(), red.len());
+    let _ = write!(md, "cases {} · red {}\n", cases.len(), red.len());
     if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
         std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
     }
     println!("{md}");
-    assert!(red.is_empty(), "{} of {} counter cases differ from Asciidoctor: {red:?}", red.len(), COUNTER_CASES.len());
+    assert!(red.is_empty(), "{} of {} {what} cases differ from Asciidoctor: {red:?}", red.len(), cases.len());
 }

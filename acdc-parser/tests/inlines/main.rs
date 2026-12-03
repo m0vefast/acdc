@@ -48,6 +48,7 @@ mod passthrough_recovery;
 mod positional_mapping;
 mod profile_diagnostics;
 mod quote_content;
+mod quoted_text_in_macro_brackets;
 mod quoted_media_targets;
 mod single_plus_boundaries;
 mod source_recovery_policy;

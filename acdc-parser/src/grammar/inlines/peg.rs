@@ -493,7 +493,7 @@ peg::parser! {
             (cross_reference_shorthand_match() / cross_reference_macro_match()
             / footnote_match() / link_macro_match() / mailto_macro_match()
             // These empty forms still recognize an escape in Asciidoctor.
-            / "footnote:[]" / "link:[" ("\\]" / !"]" [_])* "]"
+            / "footnote:[]" / "link:[" (asciidoctor_mode() macro_bracket_body(6) {} / !asciidoctor_mode() ("\\]" / !"]" [_])*) "]"
             / inline_image_match() / inline_icon_match() / inline_stem_match()
             / inline_keyboard_match() / inline_button_match() / inline_menu_match() / inline_implicit_menu_match()
             / inline_pass_match() / inline_anchor_match())
@@ -1009,7 +1009,7 @@ peg::parser! {
 
         // Explicit `link:` macros consume their own prefix and bypass URI boundaries.
         rule url_macro_syntax()
-        = url_macro_target_match() "[" ("\\]" / !"]" [_])* "]"
+        = url_macro_target_match() "[" (asciidoctor_mode() macro_bracket_body(5) {} / !asciidoctor_mode() ("\\]" / !"]" [_])*) "]"
 
         rule check_url_opening(bare: bool, escaped: bool)
         = position:position!() {?
@@ -1058,7 +1058,7 @@ peg::parser! {
         /// Match mailto macro without consuming - for use in negative lookaheads.
         /// Inlines the url/email_address patterns to avoid action-block processing.
         rule mailto_macro_match()
-        = "mailto:" email_address() ("?" url_path_char()*)? "[" ("\\]" / !"]" [_])* "]"
+        = "mailto:" email_address() ("?" url_path_char()*)? "[" (asciidoctor_mode() macro_bracket_body(6) {} / !asciidoctor_mode() ("\\]" / !"]" [_])*) "]"
 
         rule check_autolinks() -> ()
         = {? if state.inline_ctx.rules.contains(InlineRules::AUTOLINKS) { Ok(()) } else { Err("autolinks suppressed") } }
@@ -1251,7 +1251,7 @@ peg::parser! {
 
         /// Match an icon without building its metadata.
         rule inline_icon_match()
-        = "icon:" source() "[" (!"]" [_])* "]"
+        = "icon:" source() "[" (asciidoctor_mode() macro_bracket_body(3) {} / !asciidoctor_mode() (!"]" [_])*) "]"
 
         // asciidoctor `InlineStemMacroRx` / `InlineKbdBtnMacroRx` / `InlineMenuMacroRx`:
         // `(CC_ALL*?[^\\])\]`, so an empty `[]` runs to the next `]`. Only UI labels nest the
@@ -1349,7 +1349,7 @@ peg::parser! {
 
         /// Match inline image without consuming - for use in negative lookaheads.
         rule inline_image_match()
-        = "image:" media_source() "[" (!"]" [_])* "]"
+        = "image:" media_source() "[" (asciidoctor_mode() macro_bracket_body(3) {} / !asciidoctor_mode() (!"]" [_])*) "]"
 
         /// Parse a link target and its optional label or named attributes.
         rule link_macro() -> InlineNode<'input>
@@ -1380,8 +1380,10 @@ peg::parser! {
 
         /// Recognize link syntax for escaping and inline lookahead.
         rule link_macro_match()
-        = "link:" link_macro_source() open:position!() "["
-          ("\\]" / !"]" [_])* close:position!() "]" check_macro_delimiters(open, close)
+        = "link:" target_start:position!() link_macro_source() open:position!() "["
+          (asciidoctor_mode() macro_bracket_body(outer_rank(&state.input[target_start.saturating_sub(5)..open]).unwrap_or(6)) {}
+          / !asciidoctor_mode() ("\\]" / !"]" [_])*)
+          close:position!() "]" check_macro_delimiters(open, close)
 
         // Later attribute values cannot supply a macro's opening or closing delimiter.
         rule check_macro_delimiters(open: usize, close: usize)
@@ -2745,11 +2747,13 @@ peg::parser! {
 
         /// A construct asciidoctor substitutes before cross references, taking the `[` it is
         /// written with: an inline image or icon, a URL, `link:`, `mailto:`, an inline
-        /// anchor, or quoted text with an attribute list.
+        /// anchor, or quoted text with an attribute list. An attribute list holding another `[`
+        /// is Asciidoctor's `[^\]]+` reaching into the macro's own text: the macro keeps it,
+        /// as every other macro does (DECISIONS 211).
         rule substituted_before_xrefs()
         = inline_image_match() / inline_icon_match() / url_macro_match(false) / link_macro_match()
         / mailto_macro_match() / inline_anchor_match()
-        / &"[" (bold_text_unconstrained_match() / bold_text_constrained_match()
+        / &"[" !("[" [^ ']' | '[']* "[") (bold_text_unconstrained_match() / bold_text_constrained_match()
             / italic_text_unconstrained_match() / italic_text_constrained_match()
             / monospace_text_unconstrained_match() / monospace_text_constrained_match()
             / highlight_text_unconstrained_match() / highlight_text_constrained_match()

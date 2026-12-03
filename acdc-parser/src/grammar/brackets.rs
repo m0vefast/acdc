@@ -78,13 +78,16 @@ pub(super) fn unescaped_bracket_end(
     syntax: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let Nesting::Except(outer) = nesting else {
-        return bracket_end(input, start, &syntax, Reading::Literal);
+        return bracket_end(input, start, &syntax, Reading::Literal, false);
     };
     // An anchor is catalogued from the raw text (`Parser.catalog_inline_anchors`,
-    // `InlineAnchorScanRx`), where no macro has been substituted yet.
-    bracket_end(input, start, &syntax, Reading::Kept(outer))
-        .or_else(|| bracket_end(input, start, &syntax, Reading::Earlier(outer)))
-        .or_else(|| (outer == ANCHOR_RANK).then(|| bracket_end(input, start, &syntax, Reading::Literal)).flatten())
+    // `InlineAnchorScanRx`), where no macro has been substituted yet. Quoted text that would
+    // leave the macro unclosed does not hold its `]`: Asciidoctor's macro closes there.
+    [true, false].into_iter().find_map(|quotes| {
+        bracket_end(input, start, &syntax, Reading::Kept(outer), quotes)
+            .or_else(|| bracket_end(input, start, &syntax, Reading::Earlier(outer), quotes))
+    })
+    .or_else(|| (outer == ANCHOR_RANK).then(|| bracket_end(input, start, &syntax, Reading::Literal, false)).flatten())
 }
 
 /// Which macros inside keep their brackets.
@@ -119,18 +122,15 @@ impl Reading {
         }
     }
 
-    /// Quoted text is substituted before every macro (`sub_quotes` precedes `sub_macros`), so the
-    /// attribute list of `[.role]#text#` is gone by the time a macro's brackets are matched.
-    fn keeps_quotes(self) -> bool {
-        !matches!(self, Self::Literal)
-    }
-
     fn later(self, rank: u8) -> bool {
         matches!(self, Self::Kept(outer) if rank > outer)
     }
 }
 
-fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, reading: Reading) -> Option<usize> {
+/// `quotes`: complete quoted text keeps its brackets. Quoted text is substituted before every
+/// macro (`sub_quotes` precedes `sub_macros`), so a `]` in it or in its attribute list is gone by
+/// the time a macro's brackets are matched (DECISIONS 211).
+fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, reading: Reading, quotes: bool) -> Option<usize> {
     let bytes = input.as_bytes();
     let mut depth = 0usize;
     let mut past_later = false;
@@ -139,7 +139,7 @@ fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, readi
         let shorthand = anchor_shorthand_end(input, index)
             .filter(|_| reading.keeps_anchor(past_later))
             .or_else(|| xref_shorthand_end(input, index).filter(|_| reading.keeps(XREF_RANK, past_later)));
-        let shorthand = shorthand.or_else(|| quote_attrlist_end(input, index).filter(|_| reading.keeps_quotes()));
+        let shorthand = shorthand.or_else(|| quotes.then(|| quoted_text_end(input, index)).flatten());
         if let Some(after) = shorthand.filter(|_| syntax(index)) {
             past_later |= reading.later(XREF_RANK) && xref_shorthand_end(input, index).is_some();
             index = after;
@@ -169,38 +169,56 @@ fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, readi
     None
 }
 
-/// Past the `]` of the attribute list of quoted text at `at` (`QUOTE_SUBS`:
-/// `(?:\[([^\]]+)\])?` before constrained quoted text), when the quoted text it opens is
-/// complete.
-fn quote_attrlist_end(input: &str, at: usize) -> Option<usize> {
-    let rest = input.get(at..)?.strip_prefix('[')?;
-    let close = rest.find(']').filter(|&close| close > 0)?;
-    let after = at + 1 + close + 1;
-    let mut tail = input[after..].chars();
-    let mark = tail.next()?;
-    let body = tail.as_str();
+/// Past the closing mark of complete quoted text that starts at `at`, its attribute list
+/// included (Asciidoctor 2.0.26 `QUOTE_SUBS`, in its order).
+fn quoted_text_end(input: &str, at: usize) -> Option<usize> {
+    if !input.is_char_boundary(at) {
+        return None;
+    }
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    // Only the constrained forms: an unconstrained one (`##`, `^`, `~`) matches its attribute
-    // list from the macro's own `[` (`[^\]]+` spans the inner `[`), which is the quotes-before-
-    // macros class, not a bracket rule.
-    let quoted = match mark {
-        '*' | '_' | '`' | '#' if !body.starts_with(mark) => {
-            // (^|[^\w;:}])…X(\S|\S.*?\S)X(?!\w); `#` also not after `&`, `` ` `` not after `"'`
-            let before = input[..at].chars().next_back();
-            let opens = before.is_none_or(|c| {
-                !(word(c) || matches!(c, ';' | ':' | '}') || (mark == '#' && c == '&') || (mark == '`' && matches!(c, '"' | '\'' | '`')))
-            });
-            opens
-                && body.chars().next().is_some_and(|c| !c.is_whitespace())
-                && body.match_indices(mark).any(|(end, _)| {
-                    end > 0
-                        && !body[..end].ends_with(char::is_whitespace)
-                        && body[end + 1..].chars().next().is_none_or(|c| !(word(c) || (mark == '`' && matches!(c, '"' | '\'' | '`'))))
-                })
-        }
-        _ => false,
+    let before = input[..at].chars().next_back();
+    let after = match input.get(at..)?.strip_prefix('[') {
+        // (?:\[([^\]]+)\])?
+        Some(rest) => at + 1 + rest.find(']').filter(|&close| close > 0)? + 1,
+        None => at,
     };
-    quoted.then_some(after)
+    let rest = &input[after..];
+    // \\?…XX(CC_ALL+?)XX: an escaped one is text.
+    let unconstrained = |mark: &str| {
+        let body = rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
+        let first = body.chars().next()?.len_utf8();
+        let end = body[first..].find(mark)?;
+        Some(after + mark.len() + first + end + mark.len())
+    };
+    // (^|[^\w;:}…])…X(\S|\S.*?\S)X(?!\w…)
+    let constrained = |open: &str, close: &str, not_before: &str, not_after: &str| {
+        let opens = before.is_none_or(|c| !(word(c) || not_before.contains(c)));
+        let body = rest.strip_prefix(open).filter(|_| opens)?;
+        body.chars().next().filter(|c| !c.is_whitespace())?;
+        body.match_indices(close).find_map(|(end, _)| {
+            let closes = end > 0 && !body[..end].ends_with(char::is_whitespace);
+            let next = body[end + close.len()..].chars().next();
+            (closes && next.is_none_or(|c| !(word(c) || not_after.contains(c)))).then_some(after + open.len() + end + close.len())
+        })
+    };
+    // \\?…X(\S+?)X
+    let tight = |mark: char| {
+        let body = rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
+        let end = body.find(mark).filter(|&end| end > 0)?;
+        (!body[..end].contains(char::is_whitespace)).then_some(after + 1 + end + 1)
+    };
+    unconstrained("**")
+        .or_else(|| constrained("*", "*", ";:}", ""))
+        .or_else(|| constrained("\"`", "`\"", ";:}", ""))
+        .or_else(|| constrained("'`", "`'", ";:`}", ""))
+        .or_else(|| unconstrained("``"))
+        .or_else(|| constrained("`", "`", ";:\"'`}", "\"'`"))
+        .or_else(|| unconstrained("__"))
+        .or_else(|| constrained("_", "_", ";:}", ""))
+        .or_else(|| unconstrained("##"))
+        .or_else(|| constrained("#", "#", "&;:}", ""))
+        .or_else(|| tight('^'))
+        .or_else(|| tight('~'))
 }
 
 const ANCHOR_RANK: u8 = 8;

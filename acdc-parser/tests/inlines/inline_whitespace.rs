@@ -130,7 +130,9 @@ fn whitespace_and_empty_attributes_keep_constrained_quote_order() -> Result<(), 
 
 #[test]
 fn blank_block_expansions_keep_their_existing_empty_content() -> Result<(), Error> {
-    for body in ["{sp}", "{sp}{sp}", "{nbsp}", "{empty}"] {
+    // A no-break space is content, as Asciidoctor draws it (`<p>&#160;</p>`); spaces and
+    // `{empty}` leave the paragraph with none.
+    for (body, text) in [("{sp}", None), ("{sp}{sp}", None), ("{nbsp}", Some("\u{a0}")), ("{empty}", None)] {
         let source = format!(":empty:\n\n{body}\n\nAfter.");
         let parsed = parse(&source, &Options::default())?;
         let [BlockKind::Paragraph(blank), BlockKind::Paragraph(after)] = &*parsed
@@ -141,7 +143,12 @@ fn blank_block_expansions_keep_their_existing_empty_content() -> Result<(), Erro
         else {
             return Err("expected the blank paragraph and its following sibling".into());
         };
-        assert!(blank.content().is_empty(), "{source}");
+        let drawn = blank.content().inlines().map(InlineRef::kind).collect::<Vec<_>>();
+        match (text, drawn.as_slice()) {
+            (None, []) => {}
+            (Some(text), [InlineKind::Plain(plain)]) => assert_eq!(plain.text(), text, "{source}"),
+            _ => return Err(format!("{source}: {drawn:?}").into()),
+        }
         assert!(!after.content().is_empty());
     }
     Ok(())

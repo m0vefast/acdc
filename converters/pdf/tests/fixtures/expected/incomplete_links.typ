@@ -133,7 +133,7 @@
 
 #text("L24 link:école.html[Unfinished")
 
-#text("L25 ")#text("link:manual.html")#text("[Unfinished ")#link("https://inner.example")[#text("Inner")]
+#text("L25 link:manual.html[Unfinished ")#link("https://inner.example")[#text("Inner")]
 
 #text("L26 ")#text("link:https://unfinished.example")#text("[Unfinished")
 

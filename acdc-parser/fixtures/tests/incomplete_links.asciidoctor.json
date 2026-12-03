@@ -1485,41 +1485,11 @@
             {
               "name": "text",
               "type": "string",
-              "value": "L25 ",
+              "value": "L25 link:manual.html[Unfinished ",
               "location": [
                 {
                   "line": 58,
                   "col": 1
-                },
-                {
-                  "line": 58,
-                  "col": 4
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "link:manual.html",
-              "location": [
-                {
-                  "line": 58,
-                  "col": 5
-                },
-                {
-                  "line": 58,
-                  "col": 20
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "[Unfinished ",
-              "location": [
-                {
-                  "line": 58,
-                  "col": 21
                 },
                 {
                   "line": 58,
