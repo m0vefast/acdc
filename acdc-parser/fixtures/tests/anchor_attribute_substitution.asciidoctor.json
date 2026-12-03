@@ -38,17 +38,64 @@
   },
   "blocks": [
     {
-      "name": "section",
+      "name": "paragraph",
       "type": "block",
-      "title": [
+      "inlines": [
+        {
+          "name": "anchor",
+          "type": "inline",
+          "id": "doc-intro",
+          "xreflabel": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "Introduction",
+              "location": [
+                {
+                  "line": 7,
+                  "col": 18
+                },
+                {
+                  "line": 7,
+                  "col": 31
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": " Section",
+              "location": [
+                {
+                  "line": 7,
+                  "col": 32
+                },
+                {
+                  "line": 7,
+                  "col": 39
+                }
+              ]
+            }
+          ],
+          "location": [
+            {
+              "line": 7,
+              "col": 1
+            },
+            {
+              "line": 7,
+              "col": 41
+            }
+          ]
+        },
         {
           "name": "text",
           "type": "string",
-          "value": "Introduction",
+          "value": "\n== Introduction",
           "location": [
             {
-              "line": 8,
-              "col": 4
+              "line": 7,
+              "col": 42
             },
             {
               "line": 8,
@@ -57,78 +104,25 @@
           ]
         }
       ],
-      "level": 1,
-      "id": "doc-intro",
-      "metadata": {
-        "anchors": [
-          {
-            "id": "doc-intro",
-            "xreflabel": [
-              {
-                "name": "text",
-                "type": "string",
-                "value": "Introduction",
-                "location": [
-                  {
-                    "line": 7,
-                    "col": 18
-                  },
-                  {
-                    "line": 7,
-                    "col": 31
-                  }
-                ]
-              },
-              {
-                "name": "text",
-                "type": "string",
-                "value": " Section",
-                "location": [
-                  {
-                    "line": 7,
-                    "col": 32
-                  },
-                  {
-                    "line": 7,
-                    "col": 39
-                  }
-                ]
-              }
-            ],
-            "location": [
-              {
-                "line": 7,
-                "col": 1
-              },
-              {
-                "line": 7,
-                "col": 41
-              }
-            ]
-          }
-        ]
-      },
-      "blocks": [
+      "location": [
         {
-          "name": "paragraph",
-          "type": "block",
-          "inlines": [
-            {
-              "name": "text",
-              "type": "string",
-              "value": "This section tests block-level anchor substitution.",
-              "location": [
-                {
-                  "line": 10,
-                  "col": 1
-                },
-                {
-                  "line": 10,
-                  "col": 51
-                }
-              ]
-            }
-          ],
+          "line": 7,
+          "col": 1
+        },
+        {
+          "line": 8,
+          "col": 15
+        }
+      ]
+    },
+    {
+      "name": "paragraph",
+      "type": "block",
+      "inlines": [
+        {
+          "name": "text",
+          "type": "string",
+          "value": "This section tests block-level anchor substitution.",
           "location": [
             {
               "line": 10,
@@ -143,7 +137,7 @@
       ],
       "location": [
         {
-          "line": 7,
+          "line": 10,
           "col": 1
         },
         {
@@ -153,17 +147,32 @@
       ]
     },
     {
-      "name": "section",
+      "name": "paragraph",
       "type": "block",
-      "title": [
+      "inlines": [
+        {
+          "name": "anchor",
+          "type": "inline",
+          "id": "doc-details",
+          "location": [
+            {
+              "line": 12,
+              "col": 1
+            },
+            {
+              "line": 12,
+              "col": 20
+            }
+          ]
+        },
         {
           "name": "text",
           "type": "string",
-          "value": "Details",
+          "value": "\n== Details",
           "location": [
             {
-              "line": 13,
-              "col": 4
+              "line": 12,
+              "col": 21
             },
             {
               "line": 13,
@@ -172,46 +181,25 @@
           ]
         }
       ],
-      "level": 1,
-      "id": "doc-details",
-      "metadata": {
-        "anchors": [
-          {
-            "id": "doc-details",
-            "location": [
-              {
-                "line": 12,
-                "col": 1
-              },
-              {
-                "line": 12,
-                "col": 20
-              }
-            ]
-          }
-        ]
-      },
-      "blocks": [
+      "location": [
         {
-          "name": "paragraph",
-          "type": "block",
-          "inlines": [
-            {
-              "name": "text",
-              "type": "string",
-              "value": "This section has an ID-only anchor with substitution.",
-              "location": [
-                {
-                  "line": 15,
-                  "col": 1
-                },
-                {
-                  "line": 15,
-                  "col": 53
-                }
-              ]
-            }
-          ],
+          "line": 12,
+          "col": 1
+        },
+        {
+          "line": 13,
+          "col": 10
+        }
+      ]
+    },
+    {
+      "name": "paragraph",
+      "type": "block",
+      "inlines": [
+        {
+          "name": "text",
+          "type": "string",
+          "value": "This section has an ID-only anchor with substitution.",
           "location": [
             {
               "line": 15,
@@ -226,7 +214,7 @@
       ],
       "location": [
         {
-          "line": 12,
+          "line": 15,
           "col": 1
         },
         {

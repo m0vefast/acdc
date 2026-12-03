@@ -1137,6 +1137,12 @@ const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ("two ifevals", "ifeval::[{counter:n} == 1]\na\nendif::[]\n\nifeval::[{counter:n} == 2]\nb\nendif::[]\n\np {counter:n}\n", DIRECTIVE_PASS),
     ("ifeval with a block attribute list after", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\n[title=\"T {counter:n}\"]\np {counter:n}\n", DIRECTIVE_PASS),
     ("id shorthand with a counter", "[#b{counter:n}]\np {counter:n}\n", None),
+    ("id shorthand with an attribute reference", ":x: q\n\n[#b{x}]\np {counter:n}\n", None),
+    ("id shorthand with a counter after a paragraph", "p\n\n[#b{counter:n}]\nq {counter:n}\n", None),
+    ("block anchor with a counter", "[[b{counter:n}]]\np {counter:n}\n", None),
+    ("anchor macro with a counter", "p anchor:a{counter:n}[]x {counter:n}\n", None),
+    ("inline anchor with a counter", "p [[a{counter:n}]]x {counter:n}\n", None),
+    ("inline anchor with a counter, the counter first", "p {counter:n} [[a{counter:n}]]x\n", None),
     ("cross reference to a later title", "<<s>> {counter:n}\n\n[[s]]\n== S {counter:n}\n\np {counter:n}\n", None),
     ("asciidoc cell", "|===\na|\n[#i]\n.T {counter:n}\n----\nx\n----\n\np {counter:n}\n| b {counter:n}\n|===\n\np {counter:n}\n", None),
     ("nested block, same offset as the title", "== {counter:n}\n\n====\n.. {counter:c:a} x\n====\n", None),
@@ -1190,6 +1196,60 @@ const DOCTITLE_CASES: &[&str] = &[
     "= T\n:doctitle!:\n\np {doctitle}\n",
     "= T\n:doctitle: D\n\np {doctitle}\n",
 ];
+
+/// Which ids an anchor takes, block `[[id]]`, inline `[[id]]` and `anchor:id[]`
+/// (Asciidoctor `[\p{Alpha}_:][\p{Word}\-:.]*`, rx.rb:164 and :443).
+const ANCHOR_ID_CASES: &[&str] = &[
+    "[[a]]\np\n",
+    "[[1a]]\np\n",
+    "[[-a]]\np\n",
+    "[[_a]]\np\n",
+    "[[:a]]\np\n",
+    "[[a.b-c:d]]\np\n",
+    "[[a/b]]\np\n",
+    "[[a$b]]\np\n",
+    "[[é]]\np\n",
+    "[[a\u{301}]]\np\n",
+    "[[a\u{200d}b]]\np\n",
+    ":x: y\n\n[[a{x}]]\np\n",
+    "[[a,Ref]]\np\n",
+    "[[1a,Ref]]\np\n",
+    "p [[a]]x\n",
+    "p [[1a]]x\n",
+    "p [[a/b]]x\n",
+    "p [[é]]x\n",
+    "p [[a,Ref]]x\n",
+    "p anchor:a[]x\n",
+    "p anchor:1a[]x\n",
+    "p anchor:a/b[]x\n",
+    "p anchor:é[Ref]x\n",
+    "p anchor:a\u{200d}b[]x\n",
+    "p anchor:topic🚀[]x\n",
+    "[[topic🚀]]\np\n",
+    "p [[topic🚀]]x\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_anchor_ids() {
+    differ_table("anchor id", ANCHOR_ID_CASES);
+}
+
+/// The text an xref to an anchor shows, and an anchor id spelled with a no-break space.
+const ANCHOR_XREF_TEXT_CASES: &[&str] = &[
+    ":p: doc\n:s: Introduction\n\n[[{p}-intro,{s} Section]]\n== Introduction\n\nSee <<doc-intro>>.\n",
+    "anchor::colon[Colon]anchor:_under[Underscore]Targets.\n\n<<_under>>\n",
+    "anchor:under[Underscore]Targets.\n\n<<under>>\n",
+    "anchor:quoted[\"Quoted\"]x\n\n<<quoted>>\n",
+    "anchor:open[Open [ bracket]x\n\n<<open>>\n",
+    "anchor:bad\u{a0}id[Nonbreaking space]Remain literal.\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_anchor_xref_text() {
+    differ_table("anchor xref text", ANCHOR_XREF_TEXT_CASES);
+}
 
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]

@@ -37,10 +37,10 @@ anchor:indented[Indented]Literal.
 .fi
 .if n .RE
 .sp
-Symbol in an ID. Punctuation in an ID.
+anchor:topic🚀[Rocket]Symbol in an ID. anchor:a·b[Middle dot]Punctuation in an ID.
 .sp
 Join control in an ID.
 .sp
-See Rocket, Middle dot, and Joiner\&.
+See [topic🚀], [a·b], and Joiner\&.
 .sp
 anchor:🚀bad[Symbol start] anchor:bad\ id[Nonbreaking space]Remain literal.

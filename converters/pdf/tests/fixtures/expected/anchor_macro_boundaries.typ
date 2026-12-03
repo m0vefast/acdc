@@ -109,10 +109,10 @@
 
 #raw(block: true, "anchor:indented[Indented]Literal.")
 
-#metadata(none)<id-746f706963f09f9a80>#text("Symbol in an ID. ")#metadata(none)<id-61c2b762>#text("Punctuation in an ID.")
+#text("anchor:topic🚀[Rocket]Symbol in an ID. anchor:a·b[Middle dot]Punctuation in an ID.")
 
 #metadata(none)<id-61e2808d62>#text("Join control in an ID.")
 
-#text("See ")#context link(query(<id-746f706963f09f9a80>).first().location())[#text("Rocket")]#text(", ")#context link(query(<id-61c2b762>).first().location())[#text("Middle dot")]#text(", and ")#context link(query(<id-61e2808d62>).first().location())[#text("Joiner")]#text(".")
+#text("See ")#text("[topic🚀]")#text(", ")#text("[a·b]")#text(", and ")#context link(query(<id-61e2808d62>).first().location())[#text("Joiner")]#text(".")
 
 #text("anchor:🚀bad[Symbol start] anchor:bad id[Nonbreaking space]Remain literal.")

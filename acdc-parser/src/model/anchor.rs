@@ -103,6 +103,14 @@ impl Serialize for Anchor<'_> {
     }
 }
 
+/// Whether `id` is the id of a `[[id]]` anchor, block or inline: Asciidoctor's
+/// `[\p{Alpha}_:][\p{Word}\-:.]*` (rx.rb:164 `BlockAnchorRx`, :443 `InlineAnchorRx`).
+pub(crate) fn is_anchor_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|first| first.is_alphabetic() || matches!(first, '_' | ':'))
+        && chars.all(|c| regex_syntax::is_word_character(c) || matches!(c, '-' | ':' | '.'))
+}
+
 impl<'a> Anchor<'a> {
     pub(super) fn serialize_fields<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
         map.serialize_entry("id", &self.id)?;

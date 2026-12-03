@@ -4651,7 +4651,8 @@
           "footnotes",
           "toc_entries",
           "references",
-          "location"
+          "location",
+          "manname_from_section"
         ],
         "variants": {}
       },
@@ -4687,6 +4688,9 @@
         "location": {
           "policy": "use-authored-endpoint-coordinates-omit-an-unavailable",
           "upstream": "#/$defs/location"
+        },
+        "manname_from_section": {
+          "policy": "derived-catalog"
         }
       },
       "strict_export_group": "core"
@@ -4970,6 +4974,42 @@
       },
       "strict_export_group": "blocks"
     },
+    "src/model/section.rs::HeadingId": {
+      "shape": {
+        "kind": "enum",
+        "fields": [],
+        "variants": {
+          "Assigned": [
+            "0"
+          ],
+          "Omitted": [],
+          "Unassigned": []
+        }
+      },
+      "representation": {
+        "policy": "direct-property",
+        "upstream": "#/$defs/abstractBlock/properties/id"
+      },
+      "properties": {
+        "variant:Assigned": {
+          "policy": "direct-property",
+          "upstream": "#/$defs/abstractBlock/properties/id"
+        },
+        "Assigned.0": {
+          "policy": "direct-property",
+          "upstream": "#/$defs/abstractBlock/properties/id"
+        },
+        "variant:Omitted": {
+          "policy": "direct-property",
+          "upstream": "#/$defs/abstractBlock/properties/id"
+        },
+        "variant:Unassigned": {
+          "policy": "direct-property",
+          "upstream": "#/$defs/abstractBlock/properties/id"
+        }
+      },
+      "strict_export_group": "core"
+    },
     "src/model/section.rs::NumberingState": {
       "shape": {
         "kind": "struct",
@@ -5102,7 +5142,8 @@
         "kind": "struct",
         "fields": [
           "prefix",
-          "separator"
+          "separator",
+          "enabled"
         ],
         "variants": {}
       },
@@ -5114,6 +5155,9 @@
           "policy": "derived-catalog"
         },
         "separator": {
+          "policy": "derived-catalog"
+        },
+        "enabled": {
           "policy": "derived-catalog"
         }
       },
@@ -5521,6 +5565,50 @@
       },
       "strict_export_group": "tables"
     },
+    "src/model/tables.rs::ColumnSource": {
+      "shape": {
+        "kind": "struct",
+        "fields": [
+          "record",
+          "spec",
+          "width"
+        ],
+        "variants": {}
+      },
+      "representation": {
+        "policy": "source-state"
+      },
+      "properties": {
+        "record": {
+          "policy": "source-state"
+        },
+        "spec": {
+          "policy": "source-state"
+        },
+        "width": {
+          "policy": "source-state"
+        }
+      },
+      "strict_export_group": "tables"
+    },
+    "src/model/tables.rs::ColumnSources": {
+      "shape": {
+        "kind": "struct",
+        "fields": [
+          "0"
+        ],
+        "variants": {}
+      },
+      "representation": {
+        "policy": "source-state"
+      },
+      "properties": {
+        "0": {
+          "policy": "source-state"
+        }
+      },
+      "strict_export_group": "tables"
+    },
     "src/model/tables.rs::ColumnStyle": {
       "shape": {
         "kind": "enum",
@@ -5660,6 +5748,7 @@
           "body_format",
           "separator",
           "missing_lead",
+          "column_sources",
           "location"
         ],
         "variants": {}
@@ -5693,6 +5782,9 @@
           "policy": "source-state"
         },
         "missing_lead": {
+          "policy": "source-state"
+        },
+        "column_sources": {
           "policy": "source-state"
         },
         "location": {

@@ -313,9 +313,10 @@ fn a_quotes_side_records_stand_where_their_bytes_do() -> Result<(), Error> {
         failures.push(format!("{doc:?} footnotes at {got:?}, want [{want:?}]"));
     }
 
-    let doc = "Intro.\n\n> a {counter:n} b";
+    // An inline warning: a reference to an id the document does not have.
+    let doc = "Intro.\n\n> a <<nowhere>> b";
     let parsed = parse(doc, &options)?;
-    let at = doc.find('{').ok_or("no counter")?;
+    let at = doc.find("<<").ok_or("no reference")?;
     let got: Vec<(usize, usize, u32, u32)> = parsed
         .warnings()
         .iter()
@@ -329,7 +330,7 @@ fn a_quotes_side_records_stand_where_their_bytes_do() -> Result<(), Error> {
             )
         })
         .collect();
-    let end = at + "{counter:n}".len() - 1;
+    let end = at + "<<nowhere>>".len() - 1;
     if got != [(at, end, 3, 5)] {
         failures.push(format!("{doc:?} warnings at {got:?}, want [({at}, {end}, 3, 5)]"));
     }
@@ -521,10 +522,10 @@ fn inline_locations_name_their_source_bytes() -> Result<(), Error> {
         ("x *a* y", &[("plain x ", 0, 1), ("bold", 2, 4), ("plain a", 3, 3), ("plain  y", 5, 6)]),
         ("x **a** y", &[("plain x ", 0, 1), ("bold", 2, 6), ("plain a", 4, 4), ("plain  y", 7, 8)]),
         ("**bb**q**cc**", &[("bold", 0, 5), ("plain bb", 2, 3), ("plain q", 6, 6), ("bold", 7, 12), ("plain cc", 9, 10)]),
-        // A reference removed to nothing: the node right after it starts at its
-        // own first byte.
-        ("n {counter:n}*then*", &[("plain n ", 0, 1), ("bold", 13, 18), ("plain then", 14, 17)]),
-        ("{counter:a}{counter:b}x", &[("plain x", 22, 22)]),
+        // A counter draws its value (DECISIONS 348), a node standing at the whole
+        // reference; after a word character `*` opens no constrained strong.
+        ("n {counter:n}*then*", &[("plain n ", 0, 1), ("plain 1", 2, 12), ("plain *then*", 13, 18)]),
+        ("{counter:a}{counter:b}x", &[("plain 1", 0, 10), ("plain 1", 11, 21), ("plain x", 22, 22)]),
         (":e:\n\n{e}*b*", &[("bold", 8, 10), ("plain b", 9, 9)]),
         // The text around a passthrough, after a reference that was expanded or
         // removed.
@@ -536,7 +537,7 @@ fn inline_locations_name_their_source_bytes() -> Result<(), Error> {
         (":n: Kevin\n\nHello {n}, welcome.", &[("plain Hello ", 11, 16), ("plain Kevin", 17, 19), ("plain , welcome.", 20, 29)]),
         (":e:\n\na {e} b", &[("plain a ", 5, 6), ("plain  b", 10, 11)]),
         (":l: pass:c[R & <D>]\n\nO: {l}.", &[("plain O: ", 21, 23), ("plain R ", 24, 26), ("raw &", 24, 26), ("plain  ", 24, 26), ("raw <", 24, 26), ("plain D", 24, 26), ("raw >", 24, 26), ("plain .", 27, 27)]),
-        ("{counter:n} +x+ tail", &[("plain  ", 11, 11), ("raw x", 13, 13), ("plain  tail", 15, 19)]),
+        ("{counter:n} +x+ tail", &[("plain 1", 0, 10), ("plain  ", 11, 11), ("raw x", 13, 13), ("plain  tail", 15, 19)]),
         // A passthrough's content is where its source stands, after `pass:` and
         // its substitutions; content its substitutions changed is the whole span
         // it was read from.

@@ -1915,7 +1915,6 @@ fn named_pdf_destinations_export_rendered_source_ids() -> Result<(), Error> {
         "empty",
         "code",
         "café",
-        "topic🚀",
         "a:b",
         "id-63686170746572",
         "url-id",
@@ -1935,7 +1934,8 @@ fn named_pdf_destinations_export_rendered_source_ids() -> Result<(), Error> {
             "missing {id}: {destinations:?}"
         );
     }
-    for id in ["unused-header", "escaped", "raw"] {
+    // A symbol is not an anchor id character (Asciidoctor rx.rb:443): `anchor:topic🚀[]` is text.
+    for id in ["unused-header", "escaped", "raw", "topic🚀"] {
         assert!(!destinations.contains_key(id), "unexpected {id}");
     }
     Ok(())

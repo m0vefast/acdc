@@ -308,14 +308,19 @@ fn inline_identity_attributes_cannot_create_html_elements() -> Result<(), Error>
             )?;
             let output = String::from_utf8(output)?;
             assert!(!output.contains("<svg"), "{output}");
+            // A quote or `<` is not an anchor id character (Asciidoctor rx.rb:443): the
+            // `[[…]]` stays text, escaped.
+            for id in ["unsafe", "quote", "code"] {
+                assert!(!output.contains(&format!("id=\"{id}")), "{id}: {output}");
+            }
             for expected in [
-                "id=\"unsafe&quot;&gt;&lt;svg/onload=alert(1)&gt;\"",
-                "id=\"quote&quot;target\"",
+                "Before [[unsafe\"&gt;&lt;svg/onload=alert(1)&gt;]] after.",
+                "A [[quote\"target]] target",
+                "Code [[code",
                 "href=\"#quote&quot;target\"",
                 "id=\"link&quot;target\"",
                 "id=\"url&quot;target\"",
                 "id=\"mail&quot;target\"",
-                "id=\"code&quot;target\"",
                 "class=\"safe&quot;data\"",
                 "target=\"frame&quot;pane\"",
             ] {

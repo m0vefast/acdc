@@ -1547,92 +1547,13 @@
       "type": "block",
       "inlines": [
         {
-          "name": "anchor",
-          "type": "inline",
-          "id": "topic🚀",
-          "xreflabel": [
-            {
-              "name": "text",
-              "type": "string",
-              "value": "Rocket",
-              "location": [
-                {
-                  "line": 38,
-                  "col": 15
-                },
-                {
-                  "line": 38,
-                  "col": 20
-                }
-              ]
-            }
-          ],
+          "name": "text",
+          "type": "string",
+          "value": "anchor:topic🚀[Rocket]Symbol in an ID. anchor:a·b[Middle dot]Punctuation in an ID.",
           "location": [
             {
               "line": 38,
               "col": 1
-            },
-            {
-              "line": 38,
-              "col": 21
-            }
-          ]
-        },
-        {
-          "name": "text",
-          "type": "string",
-          "value": "Symbol in an ID. ",
-          "location": [
-            {
-              "line": 38,
-              "col": 22
-            },
-            {
-              "line": 38,
-              "col": 38
-            }
-          ]
-        },
-        {
-          "name": "anchor",
-          "type": "inline",
-          "id": "a·b",
-          "xreflabel": [
-            {
-              "name": "text",
-              "type": "string",
-              "value": "Middle dot",
-              "location": [
-                {
-                  "line": 38,
-                  "col": 50
-                },
-                {
-                  "line": 38,
-                  "col": 59
-                }
-              ]
-            }
-          ],
-          "location": [
-            {
-              "line": 38,
-              "col": 39
-            },
-            {
-              "line": 38,
-              "col": 60
-            }
-          ]
-        },
-        {
-          "name": "text",
-          "type": "string",
-          "value": "Punctuation in an ID.",
-          "location": [
-            {
-              "line": 38,
-              "col": 61
             },
             {
               "line": 38,

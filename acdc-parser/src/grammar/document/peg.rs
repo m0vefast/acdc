@@ -2167,7 +2167,7 @@ peg::parser! {
           open_square_bracket() attribute_list_content(BlockAttributeMode::Block) (eol() / ![_])
 
         rule anchor_line_match()
-        = double_open_square_bracket() [^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+
+        = double_open_square_bracket() anchor_id()
           (comma() block_anchor_reftext(0, false) / double_close_square_bracket()) (eol() / ![_])
 
         rule attribute_or_anchor_line_match()
@@ -2846,10 +2846,10 @@ peg::parser! {
             //
             // Whitespace is excluded per AsciiDoc documentation at
             // https://docs.asciidoctor.org/asciidoc/latest/attributes/id/#valid-id-characters
-            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) comma() reftext:block_anchor_reftext(offset, true) {
+            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:anchor_id() comma() reftext:block_anchor_reftext(offset, true) {
                 (id, Some(reftext))
             } /
-            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) double_close_square_bracket() {
+            double_open_square_bracket() warn_anchor_id_with_whitespace()? id:anchor_id() double_close_square_bracket() {
                 (id, None)
             } /
             // Single-bracket [#id] shorthand - exclude '.', '%' as they start role/option
@@ -2871,7 +2871,24 @@ peg::parser! {
         eol()
         {
             let (id, reftext) = result;
-            let substituted_id = state.intern_cow(apply_attribute_substitutions(id, HEADER, &state.document_attributes));
+            // An anchor line is a block attribute line: substituted, counters included, as
+            // any attribute list is (parser.rb:2059 `sub_input`).
+            let id_start = state.input_offset(id).unwrap_or(span_start);
+            let substituted_id = {
+                let _scope = crate::grammar::counters::CounterScope::enter(
+                    &state.counters,
+                    state.metadata_context(id_start, crate::grammar::counters::CounterContext::BlockAttributeList),
+                );
+                let mut count = state.count_at(id_start);
+                crate::grammar::attributes::expand_counted_attribute_list(
+                    id,
+                    &state.document_attributes,
+                    state.options.compatibility_mode,
+                    Some(&mut count),
+                )
+                .text
+            };
+            let substituted_id = state.intern_cow(substituted_id);
             Anchor {
                 id: substituted_id,
                 xreflabel: None,
@@ -2912,11 +2929,17 @@ peg::parser! {
                 .ok_or("block anchor reference text")
         }
 
+        // A `[[id]]` anchor's id, block or inline (`model::is_anchor_id`).
+        rule anchor_id() -> &'input str
+        = id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) {?
+            if crate::model::is_anchor_id(id) { Ok(id) } else { Err("anchor id") }
+        }
+
         rule inline_anchor(offset: usize) -> InlineNode<'input>
         = double_open_square_bracket()
         // Whitespace is excluded - IDs must not contain spaces
         warn_anchor_id_with_whitespace()?
-        id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+)
+        id:anchor_id()
         reftext:(
             comma() start:position!() reftext:$([^']']+) {
                 Some((start, reftext))
@@ -2941,7 +2964,7 @@ peg::parser! {
         }
 
         rule inline_anchor_match() -> ()
-        = double_open_square_bracket() [^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+ (comma() [^']']+)? double_close_square_bracket()
+        = double_open_square_bracket() anchor_id() (comma() [^']']+)? double_close_square_bracket()
 
         rule invalid_bibliography_anchor(offset: usize) -> InlineNode<'input>
         = syntax:$("[[[" [^']' | '\n']* "]]]") {?

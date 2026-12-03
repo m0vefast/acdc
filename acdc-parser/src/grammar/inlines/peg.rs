@@ -2351,9 +2351,9 @@ peg::parser! {
         // tables. This is broader than Asciidoctor's word class; ASCII syntax,
         // whitespace, controls, and the first character remain constrained.
         rule anchor_macro_id() -> &'input str
-        = id:$(anchor_id_start_char()
-          (['a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' | ':' | '.']
-          / non_ascii_id_char())*) { id }
+        = id:$([^'[' | ']' | ' ' | '\t' | '\n' | '\r']+) {?
+            if crate::model::is_anchor_id(id) { Ok(id) } else { Err("anchor id") }
+        }
 
         rule anchor_id_start_char()
         = ['_' | ':'] / c:[_] {? c.is_alphabetic().then_some(()).ok_or("anchor ID start") }
@@ -2375,7 +2375,7 @@ peg::parser! {
         / start:position!() double_open_square_bracket()
         // Whitespace is excluded - IDs must not contain spaces
         warn_anchor_id_with_whitespace()?
-        id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+)
+        id:anchor_id()
         reftext:(
             comma() text_start:position!() reftext:anchor_reftext(start) {
                 Some((text_start, reftext))
@@ -2401,7 +2401,13 @@ peg::parser! {
 
         rule inline_anchor_match() -> ()
         = anchor_macro_pattern() {}
-        / start:position!() double_open_square_bracket() [^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+ (comma() anchor_reftext(start))? double_close_square_bracket()
+        / start:position!() double_open_square_bracket() anchor_id() (comma() anchor_reftext(start))? double_close_square_bracket()
+
+        // A `[[id]]` anchor's id, block or inline (`model::is_anchor_id`).
+        rule anchor_id() -> &'input str
+        = id:$([^'\'' | ',' | ']' | '[' | ' ' | '\t' | '\n' | '\r']+) {?
+            if crate::model::is_anchor_id(id) { Ok(id) } else { Err("anchor id") }
+        }
 
         rule bibliography_anchor_start(start: usize)
         = {?

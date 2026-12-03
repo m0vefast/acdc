@@ -11,7 +11,7 @@ mod admonition;
 mod anchor;
 pub(crate) use anchor::{
     BibliographyLabel, DocumentReferenceLabel, SectionOccurrence, SectionReference,
-    displayed_reference_label,
+    displayed_reference_label, is_anchor_id,
 };
 mod attributes;
 mod attribution;

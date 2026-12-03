@@ -113,7 +113,7 @@
 
 #text("P03 ")#metadata(none)<id-656d707479>#strong[]#text(" Empty and ")#raw("x")#metadata(none)<id-636f6465>#raw("y")#text(".")
 
-#text("P04 ")#metadata(none)<id-636166c3a9>#text("Accent and ")#metadata(none)<id-746f706963f09f9a80>#text("Rocket.")
+#text("P04 ")#metadata(none)<id-636166c3a9>#text("Accent and anchor:topic🚀[]Rocket.")
 
 #text("P05 ")#metadata(none)<id-613a62>#text("Colon and ")#metadata(none)<id-69642d3633363836313730373436353732>#text("Encoded-name collision.")
 
@@ -151,4 +151,4 @@
 
 #text("P15 ")#text("Second duplicate.")
 
-#text("See ")#context link(query(<id-646f63756d656e742d746f70>).first().location())[#text("Document")]#text(", ")#context link(query(<id-63686170746572>).first().location())[#text("Chapter")]#text(", ")#context link(query(<id-696e6c696e65>).first().location())[#text("Inline")]#text(", ")#context link(query(<id-636166c3a9>).first().location())[#text("Accent")]#text(", ")#context link(query(<id-746f706963f09f9a80>).first().location())[#text("Rocket")]#text(", ")#context link(query(<id-69642d3633363836313730373436353732>).first().location())[#text("Collision")]#text(", ")#context link(query(<id-626f6f6b>).first().location())[#text("Book")]#text(", and ")#context link(query(<id-6475706c6963617465>).first().location())[#text("First")]#text(".")
+#text("See ")#context link(query(<id-646f63756d656e742d746f70>).first().location())[#text("Document")]#text(", ")#context link(query(<id-63686170746572>).first().location())[#text("Chapter")]#text(", ")#context link(query(<id-696e6c696e65>).first().location())[#text("Inline")]#text(", ")#context link(query(<id-636166c3a9>).first().location())[#text("Accent")]#text(", ")#text("Rocket")#text(", ")#context link(query(<id-69642d3633363836313730373436353732>).first().location())[#text("Collision")]#text(", ")#context link(query(<id-626f6f6b>).first().location())[#text("Book")]#text(", and ")#context link(query(<id-6475706c6963617465>).first().location())[#text("First")]#text(".")

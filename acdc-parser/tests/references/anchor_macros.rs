@@ -1,6 +1,6 @@
 use acdc_parser::{
     Options, WarningKind,
-    ast::{InlineKind, InlineRef},
+    ast::{BlockKind, BlockRef, InlineKind, InlineRef},
     parse,
 };
 
@@ -81,7 +81,16 @@ fn anchor_macros_warn_on_duplicates_and_keep_first_label() -> Result<(), Error> 
 fn anchor_macros_do_not_register_escaped_invalid_or_literal_ids() -> Result<(), Error> {
     let source = include_str!("../../fixtures/tests/anchor_macro_boundaries.adoc");
     let parsed = parse(source, &Options::default())?;
-    assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());
+    // The two macros whose ids are not ids leave the xrefs to them unresolved.
+    let unresolved = parsed
+        .warnings()
+        .iter()
+        .map(|warning| match &warning.kind {
+            WarningKind::UnresolvedReference { target } => Ok(target.as_str()),
+            other => Err(format!("{other:?}")),
+        })
+        .collect::<Result<Vec<&str>, _>>()?;
+    assert_eq!(unresolved, ["topic🚀", "a·b"]);
     let references = parsed.document().references();
     for id in [
         "café",
@@ -97,8 +106,6 @@ fn anchor_macros_do_not_register_escaped_invalid_or_literal_ids() -> Result<(), 
         "equals",
         "bracket",
         "open",
-        "topic🚀",
-        "a·b",
         "a\u{200d}b",
     ] {
         assert!(references.contains(id), "missing {id}");
@@ -122,6 +129,8 @@ fn anchor_macros_do_not_register_escaped_invalid_or_literal_ids() -> Result<(), 
         "indented",
         "🚀bad",
         "bad\u{a0}id",
+        "topic🚀",
+        "a·b",
     ] {
         assert!(!references.contains(id), "unexpected {id}");
     }
@@ -141,12 +150,7 @@ fn anchor_macros_preserve_unicode_ids_without_normalizing() -> Result<(), Error>
         "a\u{203f}b",
         "a\u{ff3f}b",
         "a١b",
-        "topic🚀",
-        "topic©",
-        "a–b",
-        "a·b",
         "a\u{200d}b",
-        "a\u{ad}b",
     ] {
         let source = format!("anchor:{id}[Label]Target.\n\n<<{id}>>.\n");
         let parsed = parse(&source, &Options::default())?;
@@ -158,6 +162,32 @@ fn anchor_macros_preserve_unicode_ids_without_normalizing() -> Result<(), Error>
             "{id:?}: {:?}",
             parsed.warnings()
         );
+    }
+    Ok(())
+}
+
+// A symbol, a dash, other punctuation or a format character is not an id character
+// (Asciidoctor rx.rb:443, `[\p{Word}\-:.]`): the macro stays text, as Asciidoctor keeps it.
+#[test]
+fn anchor_macros_leave_symbol_and_punctuation_ids_as_text() -> Result<(), Error> {
+    for id in ["topic🚀", "topic©", "a–b", "a·b", "a\u{ad}b"] {
+        let source = format!("anchor:{id}[Label]Target.\n");
+        let parsed = parse(&source, &Options::default())?;
+        assert_eq!(parsed.document().references().len(), 0, "{id:?}");
+        let Some(BlockKind::Paragraph(paragraph)) =
+            parsed.document().blocks().next().map(BlockRef::kind)
+        else {
+            return Err(format!("{id:?}: missing paragraph").into());
+        };
+        let [InlineKind::Plain(text)] = &*paragraph
+            .content()
+            .inlines()
+            .map(InlineRef::kind)
+            .collect::<Vec<_>>()
+        else {
+            return Err(format!("{id:?}: not one plain text: {paragraph:?}").into());
+        };
+        assert_eq!(text.text(), format!("anchor:{id}[Label]Target."), "{id:?}");
     }
     Ok(())
 }

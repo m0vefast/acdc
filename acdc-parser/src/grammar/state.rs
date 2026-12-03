@@ -804,7 +804,7 @@ impl<'a> ParserState<'a> {
     }
 
     /// Where `text` starts in the input; None when it is not a slice of it.
-    fn input_offset(&self, text: &str) -> Option<usize> {
+    pub(super) fn input_offset(&self, text: &str) -> Option<usize> {
         let start = (text.as_ptr() as usize).checked_sub(self.input.as_ptr() as usize)?;
         (start + text.len() <= self.input.len()).then_some(start)
     }
