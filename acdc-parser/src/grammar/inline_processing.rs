@@ -79,7 +79,7 @@ pub(super) fn process_mapped_inlines<'a>(
         },
     );
     child.document_attributes = Rc::clone(attributes);
-    child.origin = Rc::new(super::state::InputOrigin::Mapped(Rc::new(source_map.clone()), Rc::clone(&state.origin)));
+    child.origin = super::state::InputOrigin::Mapped(Rc::new(source_map.clone()), Rc::new(state.origin.clone()));
     child.warnings = Rc::default();
     child.warnings_start = 0;
     child.text_gaps = local_gaps(state, text, source_map)?;

@@ -1104,6 +1104,11 @@ fn asciidoctor_diff_fixtures() {
 /// condition on both sides), or while converting, in the html5 converter's order (each block
 /// kind with a counter in its title and in its content). A row with a reason is a known
 /// difference the user accepted; every other row must read as Asciidoctor reads it.
+/// DECISIONS 402: Asciidoctor's lazy reader takes a directive's counters in whichever pass
+/// reaches its line (the header pass peeks past the header); acdc's preprocessor takes them
+/// once, in the parse pass, before the parse.
+const DIRECTIVE_PASS: Option<&str> = Some("DECISIONS 402: an ifeval's counters count once, in the parse pass");
+
 const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ("header entry", "= T\n:x: {counter:n}\n\n{x} {counter:n}\n", None),
     ("body entry", "p\n\n:x: {counter:n}\n\n{x} {counter:n}\n", None),
@@ -1122,7 +1127,16 @@ const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ("block title, no id", ".T {counter:n}\np {counter:n}\n", None),
     ("block anchor reftext", "[[a,R {counter:n}]]\np {counter:n}\n\n<<a>>\n", None),
     ("inline anchor reftext", "p [[a,R {counter:n}]] x {counter:n}\n\n<<a>>\n", None),
-    ("ifeval expression", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\np {counter:n}\n", None),
+    ("ifeval expression", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\np {counter:n}\n", DIRECTIVE_PASS),
+    ("ifeval after a paragraph", "p {counter:n}\n\nifeval::[{counter:n} == 1]\nyes\nendif::[]\n\nq {counter:n}\n", None),
+    ("ifeval after a body entry", ":x: {counter:n}\n\nifeval::[{counter:n} == 2]\nyes\nendif::[]\n\np {counter:n} {x}\n", DIRECTIVE_PASS),
+    ("ifeval after a header entry", "= T\n:x: {counter:n}\n\nifeval::[{counter:n} == 2]\nyes\nendif::[]\n\np {counter:n}\n", DIRECTIVE_PASS),
+    ("ifeval before a body entry", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\n:x: {counter:n}\n\np {x}\n", None),
+    ("ifeval in the header", "= T\nifeval::[{counter:n} == 1]\n:y: yes\nendif::[]\n\np {y} {counter:n}\n", DIRECTIVE_PASS),
+    ("ifeval false", "ifeval::[{counter:n} == 5]\nno\nendif::[]\n\np {counter:n}\n", DIRECTIVE_PASS),
+    ("two ifevals", "ifeval::[{counter:n} == 1]\na\nendif::[]\n\nifeval::[{counter:n} == 2]\nb\nendif::[]\n\np {counter:n}\n", DIRECTIVE_PASS),
+    ("ifeval with a block attribute list after", "ifeval::[{counter:n} == 1]\nyes\nendif::[]\n\n[title=\"T {counter:n}\"]\np {counter:n}\n", DIRECTIVE_PASS),
+    ("id shorthand with a counter", "[#b{counter:n}]\np {counter:n}\n", None),
     ("cross reference to a later title", "<<s>> {counter:n}\n\n[[s]]\n== S {counter:n}\n\np {counter:n}\n", None),
     ("asciidoc cell", "|===\na|\n[#i]\n.T {counter:n}\n----\nx\n----\n\np {counter:n}\n| b {counter:n}\n|===\n\np {counter:n}\n", None),
     ("nested block, same offset as the title", "== {counter:n}\n\n====\n.. {counter:c:a} x\n====\n", None),
@@ -1150,6 +1164,39 @@ const COUNTER_CASES: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
+/// Where the document title comes from (DECISIONS 368): with and without a `= Title`
+/// line, a `:doctitle:` entry above it, in the header, in the body or nowhere, with
+/// attribute references and markup (asciidoctor parser.rb:126-187).
+const DOCTITLE_CASES: &[&str] = &[
+    "= T\n\np\n",
+    ":doctitle: D\n\np\n",
+    ":doctitle: D\n\n== S\n\np\n",
+    "= T\n:doctitle: D\n\np\n",
+    "= T\n:doctitle: T\n\np\n",
+    ":doctitle: D\n= T\n\np\n",
+    "= T\n\n:doctitle: D\n\np\n",
+    "p\n\n:doctitle: D\n\nq\n",
+    "== S\n\np\n",
+    ":product: Glyph\n:doctitle: {product} Guide\n\np\n",
+    "= {product}\n:product: Glyph\n\np\n",
+    "= T\n:product: Glyph\n:doctitle: {product} Guide\n\np\n",
+    ":doctitle: *Bold* D\n\np\n",
+    ":doctitle!:\n\np\n",
+    "= T\n:doctitle!:\n\np\n",
+    "= T\nA Author\n:doctitle: D\n\np\n",
+    "= T\n\np {doctitle}\n",
+    "= T *B*\n\np {doctitle}\n",
+    ":doctitle: D\n\np {doctitle}\n",
+    "= T\n:doctitle!:\n\np {doctitle}\n",
+    "= T\n:doctitle: D\n\np {doctitle}\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_doctitle() {
+    differ_table("document title", DOCTITLE_CASES);
+}
+
 /// Whether a heading has an id (DECISIONS 365): section and discrete headings, with
 /// `sectids` on, off and switched midway, with and without an id of their own.
 const SECTIDS_CASES: &[&str] = &[
@@ -1170,10 +1217,15 @@ const SECTIDS_CASES: &[&str] = &[
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_sectids() {
+    differ_table("heading id", SECTIDS_CASES);
+}
+
+/// Each case judged against Asciidoctor; the table is written to `ADOC_DIFF_REPORT`.
+fn differ_table(what: &str, cases: &[&str]) {
     let mut asciidoctor = Asciidoctor::spawn();
     let mut red = Vec::new();
-    let mut md = String::from("# acdc / asciidoctor heading id differential\n\n");
-    for src in SECTIDS_CASES {
+    let mut md = format!("# acdc / asciidoctor {what} differential\n\n");
+    for src in cases {
         let verdict = judge(&mut asciidoctor, src);
         if !matches!(verdict, Verdict::Agree) {
             red.push(*src);
@@ -1181,12 +1233,12 @@ fn asciidoctor_diff_sectids() {
         let status = if matches!(verdict, Verdict::Agree) { "agree" } else { "**RED**" };
         let _ = write!(md, "## {status}\n\n```adoc\n{src}```\n\n{}\n\n", describe(&verdict));
     }
-    let _ = write!(md, "cases {} · red {}\n", SECTIDS_CASES.len(), red.len());
+    let _ = write!(md, "cases {} · red {}\n", cases.len(), red.len());
     if let Ok(path) = std::env::var("ADOC_DIFF_REPORT") {
         std::fs::write(&path, &md).unwrap_or_else(|e| panic!("{path}: {e}"));
     }
     println!("{md}");
-    assert!(red.is_empty(), "{} of {} heading id cases differ from Asciidoctor", red.len(), SECTIDS_CASES.len());
+    assert!(red.is_empty(), "{} of {} {what} cases differ from Asciidoctor", red.len(), cases.len());
 }
 
 #[test]

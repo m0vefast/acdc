@@ -1038,6 +1038,16 @@ impl<'a> DocumentAttributes<'a> {
         value: DocumentAttributeValue<'static>,
     ) {
         debug_assert!(is_intrinsic(&name));
+        self.set_base(name, value);
+    }
+
+    /// A value the parser computes for the document, under any entry of the document's own
+    /// (Asciidoctor's `doctitle`, parser.rb:157-160): read, never one of its assignments.
+    pub(crate) fn set_computed(&mut self, name: AttributeName<'static>, value: DocumentAttributeValue<'static>) {
+        self.set_base(name, value);
+    }
+
+    fn set_base(&mut self, name: AttributeName<'static>, value: DocumentAttributeValue<'static>) {
         Arc::make_mut(self.base.get_or_insert_with(|| {
             Arc::new(FxHashMap::with_capacity_and_hasher(16, FxBuildHasher))
         }))

@@ -589,8 +589,12 @@ fn parse_input(
         source_files,
         result.conditionals,
         move |owner| {
-            let mut state =
-                grammar::ParserState::new(&owner.source, &owner.arena, Rc::new(options_owned));
+            let mut state = grammar::ParserState::with_counters(
+                &owner.source,
+                &owner.arena,
+                Rc::new(options_owned),
+                result.counters.unwrap_or_default(),
+            );
             state.current_file = file_path.map(std::sync::Arc::new);
             state.leveloffset_ranges = result.leveloffset_ranges;
             state.leveloffset_scopes = leveloffset_scopes;

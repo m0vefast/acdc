@@ -165,7 +165,7 @@ impl ContentOrigin {
         let outer_list_item = state.list_item_offset.take();
         let outer_placeholders = mem::replace(&mut state.placeholder_lines, Rc::from([]));
         let outer_warnings_start = mem::replace(&mut state.warnings_start, warnings_before);
-        let inner_origin = Rc::new(InputOrigin::Content(Rc::new(self.clone()), Rc::clone(&state.origin)));
+        let inner_origin = InputOrigin::Content(Rc::new(self.clone()), Rc::new(state.origin.clone()));
         let outer_origin = mem::replace(&mut state.origin, inner_origin);
         state.reset_offset_caches();
 

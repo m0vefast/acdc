@@ -60,11 +60,31 @@ fn phase(context: CounterContext) -> Phase {
     }
 }
 
+/// Which reading of a reference takes a value: the text it stands in, or the `doctitle`
+/// attribute Asciidoctor derives from the document title before converting the title
+/// (parser.rb:157-160), which takes the title's counters once more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Reading {
+    Text,
+    DoctitleAttribute,
+    /// A preprocessor directive (`ifeval`), keyed by its offset in the source it was read from.
+    Directive,
+}
+
+/// `text`, an `ifeval` expression at offset `at` of its source, with its counter references
+/// drawn once, in the parse pass (DECISIONS 402: before the parse, not in document order
+/// among the parse pass's other references, as Asciidoctor's lazy reader takes them).
+pub(crate) fn draw_directive(counters: &Rc<RefCell<Counters>>, text: &str, at: usize, attributes: &crate::DocumentAttributes<'_>) -> Option<String> {
+    let _scope = CounterScope::enter(counters, CounterContext::BodyEntry);
+    draw_references(counters, &super::state::InputOrigin::Buffer, text, at, attributes, Reading::Directive)
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
-    /// The value each reference took, by its offset in the preprocessed buffer: a reference
-    /// parsed again (backtracking, a second preprocessing pass) takes the same value.
-    taken: HashMap<usize, String>,
+    /// The value each reference took, by its offset in the preprocessed buffer and its
+    /// reading: a reference parsed again (backtracking, a second preprocessing pass) takes
+    /// the same value.
+    taken: HashMap<(usize, Reading), String>,
     /// Counter values set while reading the header: both passes start from them
     /// (`@header_attributes`, document.rb:843).
     header: HashMap<String, String>,
@@ -80,7 +100,7 @@ impl Counters {
     /// The value the reference at buffer offset `at` takes (`None`: a reference evaluated
     /// once, by the preprocessor). `attribute` is the attribute's value where the reference
     /// stands; `locked`, whether the caller locked it (document.rb:569-576).
-    pub(crate) fn take(&mut self, at: Option<usize>, name: &str, seed: Option<&str>, attribute: Option<&str>, locked: bool) -> String {
+    pub(crate) fn take(&mut self, at: Option<(usize, Reading)>, name: &str, seed: Option<&str>, attribute: Option<&str>, locked: bool) -> String {
         if let Some(value) = at.and_then(|at| self.taken.get(&at)) {
             return value.clone();
         }
@@ -200,14 +220,14 @@ pub(crate) fn body_at(text: &str, at: usize) -> Option<CounterBody<'_>> {
 
 /// The value the reference `body` at buffer offset `at` takes, read against the attributes
 /// where it stands.
-pub(crate) fn take_reference(counters: &RefCell<Counters>, at: usize, body: &CounterBody<'_>, attributes: &crate::DocumentAttributes<'_>) -> String {
+pub(crate) fn take_reference(counters: &RefCell<Counters>, at: usize, reading: Reading, body: &CounterBody<'_>, attributes: &crate::DocumentAttributes<'_>) -> String {
     let attribute = attributes.get(body.name).map(|resolved| {
         let mut text = String::new();
         let _ = resolved.write_text(&mut text);
         text
     });
     let locked = attributes.is_locked(body.name);
-    counters.borrow_mut().take(Some(at), body.name, body.seed, attribute.as_deref(), locked)
+    counters.borrow_mut().take(Some((at, reading)), body.name, body.seed, attribute.as_deref(), locked)
 }
 
 /// `text` with its counter references drawn, `text` starting at offset `start` of an input
@@ -219,6 +239,7 @@ pub(crate) fn draw_references(
     text: &str,
     start: usize,
     attributes: &crate::DocumentAttributes<'_>,
+    reading: Reading,
 ) -> Option<String> {
     let mut drawn = String::new();
     let mut written = 0;
@@ -237,7 +258,7 @@ pub(crate) fn draw_references(
                 continue;
             }
         };
-        let value = take_reference(counters, at, &body, attributes);
+        let value = take_reference(counters, at, reading, &body, attributes);
         drawn.push_str(&text[written..open]);
         if body.drawn {
             drawn.push_str(&value);
@@ -352,44 +373,44 @@ mod tests {
     #[test]
     fn a_counter_starts_at_one_or_its_seed_and_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
-        assert_eq!(c.take(Some(10), "n", None, None, false), "2");
-        assert_eq!(c.take(Some(20), "x", Some("a"), None, false), "a");
-        assert_eq!(c.take(Some(30), "x", Some("a"), None, false), "b");
-        assert_eq!(c.take(Some(40), "y", Some("5"), None, false), "5");
+        assert_eq!(c.take(Some((0, Reading::Text)),"n", None, None, false), "1");
+        assert_eq!(c.take(Some((10, Reading::Text)),"n", None, None, false), "2");
+        assert_eq!(c.take(Some((20, Reading::Text)),"x", Some("a"), None, false), "a");
+        assert_eq!(c.take(Some((30, Reading::Text)),"x", Some("a"), None, false), "b");
+        assert_eq!(c.take(Some((40, Reading::Text)),"y", Some("5"), None, false), "5");
         assert_eq!(c.value("n"), Some("2"));
     }
 
     #[test]
     fn a_reference_parsed_again_takes_its_value_again() {
         let mut c = Counters::default();
-        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
-        assert_eq!(c.take(Some(0), "n", None, None, false), "1");
-        assert_eq!(c.take(Some(5), "n", None, None, false), "2");
+        assert_eq!(c.take(Some((0, Reading::Text)),"n", None, None, false), "1");
+        assert_eq!(c.take(Some((0, Reading::Text)),"n", None, None, false), "1");
+        assert_eq!(c.take(Some((5, Reading::Text)),"n", None, None, false), "2");
     }
 
     #[test]
     fn an_attribute_value_is_where_a_counter_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(Some(0), "n", Some("9"), Some("4"), false), "5");
+        assert_eq!(c.take(Some((0, Reading::Text)),"n", Some("9"), Some("4"), false), "5");
         c.assigned("n", Some("10"), false);
-        assert_eq!(c.take(Some(5), "n", None, Some("10"), false), "11");
+        assert_eq!(c.take(Some((5, Reading::Text)),"n", None, Some("10"), false), "11");
         c.assigned("n", None, false);
-        assert_eq!(c.take(Some(9), "n", None, None, false), "1");
+        assert_eq!(c.take(Some((9, Reading::Text)),"n", None, None, false), "1");
         // An empty value counts as none (document.rb:569 `nil_or_empty?`).
-        assert_eq!(c.take(Some(12), "e", Some("3"), Some(""), false), "3");
+        assert_eq!(c.take(Some((12, Reading::Text)),"e", Some("3"), Some(""), false), "3");
     }
 
     #[test]
     fn a_locked_attribute_is_where_its_counter_starts_then_the_counter_goes_on() {
         let mut c = Counters::default();
-        assert_eq!(c.take(Some(0), "n", None, Some("7"), true), "8");
-        assert_eq!(c.take(Some(5), "n", None, Some("7"), true), "9");
+        assert_eq!(c.take(Some((0, Reading::Text)),"n", None, Some("7"), true), "8");
+        assert_eq!(c.take(Some((5, Reading::Text)),"n", None, Some("7"), true), "9");
     }
 
     fn in_context(c: &Rc<RefCell<Counters>>, context: CounterContext, at: usize) -> String {
         let _scope = CounterScope::enter(c, context);
-        c.borrow_mut().take(Some(at), "n", None, None, false)
+        c.borrow_mut().take(Some((at, Reading::Text)),"n", None, None, false)
     }
 
     #[test]
@@ -408,7 +429,7 @@ mod tests {
         let c = Rc::new(RefCell::new(Counters::default()));
         let take = |context, at| {
             let _scope = CounterScope::enter(&c, context);
-            c.borrow_mut().take(Some(at), "n", None, Some("7"), true)
+            c.borrow_mut().take(Some((at, Reading::Text)),"n", None, Some("7"), true)
         };
         assert_eq!(take(CounterContext::Reftext, 0), "8");
         assert_eq!(take(CounterContext::Content, 5), "9");
@@ -440,7 +461,7 @@ mod tests {
 
     fn fails_inside_a_title(c: &Rc<RefCell<Counters>>) -> Result<(), ()> {
         let _scope = CounterScope::enter(c, CounterContext::BlockTitle { own_id: true });
-        c.borrow_mut().take(Some(0), "n", None, None, false);
+        c.borrow_mut().take(Some((0, Reading::Text)),"n", None, None, false);
         Err(())?;
         Ok(())
     }

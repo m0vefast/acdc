@@ -13,7 +13,7 @@ use bitflags::bitflags;
 use bumpalo::Bump;
 
 use crate::{
-    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributes, Error, Footnote,
+    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributeValue, DocumentAttributes, Error, Footnote,
     FootnoteDefinition, Location, Options, Passthrough, SourceLocation, TocEntry, Warning,
     WarningKind, XrefCaptionLabel, XrefSignifier,
     document_attribute::{
@@ -22,7 +22,7 @@ use crate::{
     },
     grammar::{
         LineMap,
-        counters::{CounterContext, CounterScope, draw_references},
+        counters::{CounterContext, CounterScope, Reading, draw_references},
     },
     model::{
         DocumentAttributeStatus, LeveloffsetRange, REFSIG_ATTRIBUTES, SourceRange,
@@ -62,6 +62,14 @@ pub(super) struct UntitledHeaderEntries<'a> {
     pub(super) attributes: Option<Rc<DocumentAttributes<'a>>>,
 }
 
+/// A `doctitle` attribute entry: where it starts, and the span of the value it set
+/// (None: it unset the attribute or set it empty, or its value is not text of the input).
+#[derive(Debug, Clone)]
+pub(super) struct DoctitleEntry {
+    pub(super) start: usize,
+    pub(super) value: Option<(usize, usize)>,
+}
+
 /// A table cell the preprocessor changed: where the grammar read it, and what it is in the
 /// document as written.
 #[derive(Debug)]
@@ -87,6 +95,10 @@ pub(crate) struct ParserState<'a> {
     pub(super) header_reftext_source: Option<usize>,
     pub(super) body_reftext_source: Option<usize>,
     pub(super) untitled_header_entries: Option<UntitledHeaderEntries<'a>>,
+    /// Every `doctitle` entry applied, in source order (DECISIONS 368).
+    pub(super) doctitle_entries: Vec<DoctitleEntry>,
+    /// The `doctitle` the title line set (parser.rb:157-160).
+    pub(super) derived_doctitle: Option<String>,
     /// Attributes inherited by the current nested document. Asciidoctor-style
     /// table cells may read these values, but attribute entries in the cell
     /// cannot replace or unset them.
@@ -131,7 +143,7 @@ pub(crate) struct ParserState<'a> {
     /// The document's counters, shared by every nested document and inline sub-parse.
     pub(super) counters: Rc<RefCell<super::counters::Counters>>,
     /// Where this state's input sits in the preprocessed buffer.
-    pub(super) origin: Rc<InputOrigin>,
+    pub(super) origin: InputOrigin,
     xref_caption_label_snapshots: Rc<RefCell<XrefCaptionLabelSnapshots<'a>>>,
     /// TOC entries collected during parsing, in document order. A section pushes its
     /// [`TocEntry`] here as soon as its title is parsed; `numbered` is `false` for
@@ -222,7 +234,7 @@ pub(crate) struct ParserState<'a> {
 
 /// Where a byte of a state's input sits in the preprocessed buffer, through the same
 /// mappings that move a nested parse's locations back once it returns.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) enum InputOrigin {
     /// The preprocessed buffer itself.
     #[default]
@@ -260,7 +272,7 @@ impl InputOrigin {
 #[derive(Debug, Clone, Default)]
 pub(super) struct CounterSource {
     pub(super) counters: Rc<RefCell<super::counters::Counters>>,
-    pub(super) origin: Rc<InputOrigin>,
+    pub(super) origin: InputOrigin,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -732,6 +744,71 @@ impl<'a> ParserState<'a> {
         DocumentAttributes::clone(&self.document_attributes)
     }
 
+    /// Asciidoctor's `doctitle` from the title line at `start` (parser.rb:141-160): unless an
+    /// entry above the line set it, the line with its references substituted, which takes the
+    /// title's counters once before the title itself is converted.
+    pub(super) fn derive_doctitle_attribute(&mut self, start: usize, text: &'a str) {
+        if self.doctitle_entries.iter().rev().find(|entry| entry.start < start).is_some_and(|entry| entry.value.is_some()) {
+            return;
+        }
+        let drawn = {
+            let _scope = CounterScope::enter(&self.counters, CounterContext::HeaderEntry);
+            draw_references(&self.counters, &self.origin, text, start, &self.document_attributes, Reading::DoctitleAttribute)
+        };
+        let value = drawn.unwrap_or_else(|| text.to_string());
+        self.assign_doctitle(value.clone(), false);
+        self.derived_doctitle = Some(value);
+    }
+
+    /// The span of the `doctitle` entry that is the document title, if one is (parser.rb:141-187).
+    /// With a title line starting at `title`: an entry above the line, else the last entry in
+    /// the header (before `end`) whose value differs from the line's; an entry that unsets it
+    /// puts the line's value back. Without a title line: the last entry before `end`.
+    pub(super) fn doctitle_source(&mut self, title: Option<usize>, end: usize) -> Option<(usize, usize)> {
+        let last_before = |limit: usize| self.doctitle_entries.iter().rev().find(|entry| entry.start < limit).cloned();
+        let Some(title) = title else { return last_before(end)?.value };
+        if let Some(span) = last_before(title).and_then(|entry| entry.value) {
+            return Some(span);
+        }
+        let in_header = self.doctitle_entries.iter().rev().find(|entry| entry.start > title && entry.start < end).cloned()?;
+        let derived = self.derived_doctitle.clone()?;
+        let current = self.document_attributes.get("doctitle").map(|value| {
+            let mut text = String::new();
+            let _ = value.write_text(&mut text);
+            text
+        });
+        match in_header.value {
+            Some(span) if current.as_deref() != Some(derived.as_str()) => Some(span),
+            _ => {
+                self.assign_doctitle(derived, true);
+                None
+            }
+        }
+    }
+
+    /// `doctitle` set by the header itself, not by an entry of the document; `restore`: over
+    /// an entry that unset it (parser.rb:179-181).
+    fn assign_doctitle(&mut self, value: String, restore: bool) {
+        let attributes = Rc::make_mut(&mut self.document_attributes);
+        if restore {
+            attributes.remove_explicit("doctitle");
+        }
+        attributes.set_computed(Cow::Borrowed("doctitle"), DocumentAttributeValue::from(Cow::<'static, str>::Owned(value)));
+    }
+
+    /// Where `text` lies in the input, its end inclusive; None when it is not a slice of it.
+    fn input_span(&self, text: &str) -> Option<(usize, usize)> {
+        let text = text.trim();
+        let start = self.input_offset(text)?;
+        (!text.is_empty()).then(|| (start, start + text.len() - 1))
+    }
+
+    /// Where `text` starts in the input; None when it is not a slice of it.
+    fn input_offset(&self, text: &str) -> Option<usize> {
+        let start = (text.as_ptr() as usize).checked_sub(self.input.as_ptr() as usize)?;
+        (start + text.len() <= self.input.len()).then_some(start)
+    }
+
     /// Apply an attribute entry declared by document content: expand `{attr}`
     /// references at definition time (matching `asciidoctor`), retain the result
     /// for the parse, and store it unless the built-in policy, parser options, or
@@ -762,6 +839,13 @@ impl<'a> ParserState<'a> {
             return None;
         }
         let set = !matches!(value, RawAttributeValue::Unset);
+        if key == "doctitle" {
+            let value = match value {
+                RawAttributeValue::Text(text) if !text.trim().is_empty() => self.input_span(text),
+                _ => None,
+            };
+            self.doctitle_entries.push(DoctitleEntry { start: location.absolute_start, value });
+        }
         let previous_attributes = (key == "reftext").then(|| Rc::clone(&self.document_attributes));
         // An entry's value takes its substitutions, counters included, as it is set
         // (document.rb:1102-1107): in the header pass or the parse pass.
@@ -769,7 +853,8 @@ impl<'a> ParserState<'a> {
             RawAttributeValue::Text(text) => {
                 let context = if in_header { CounterContext::HeaderEntry } else { CounterContext::BodyEntry };
                 let _scope = CounterScope::enter(&self.counters, context);
-                draw_references(&self.counters, &self.origin, text, location.absolute_start, &self.document_attributes)
+                let at = self.input_offset(text).unwrap_or(location.absolute_start);
+                draw_references(&self.counters, &self.origin, text, at, &self.document_attributes, Reading::Text)
             }
             _ => None,
         };
@@ -899,6 +984,16 @@ impl<'a> ParserState<'a> {
     }
 
     pub(crate) fn new(input: &'a str, arena: &'a Bump, options: Rc<Options<'a>>) -> Self {
+        Self::with_counters(input, arena, options, Rc::default())
+    }
+
+    /// A state for a document whose preprocessor already counted in `counters`.
+    pub(crate) fn with_counters(
+        input: &'a str,
+        arena: &'a Bump,
+        options: Rc<Options<'a>>,
+        counters: Rc<RefCell<super::counters::Counters>>,
+    ) -> Self {
         let substitutions = SubstitutionPlan::for_mode(options.compatibility_mode);
         let mut state = Self {
             attribute_sources: Rc::default(),
@@ -907,6 +1002,8 @@ impl<'a> ParserState<'a> {
             header_reftext_source: None,
             body_reftext_source: None,
             untitled_header_entries: None,
+            doctitle_entries: Vec::new(),
+            derived_doctitle: None,
             document_attributes: Rc::new(options.document_attributes.clone()),
             options,
             nested_parent_attributes: None,
@@ -919,8 +1016,8 @@ impl<'a> ParserState<'a> {
             input,
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
-            counters: Rc::default(),
-            origin: Rc::default(),
+            counters,
+            origin: InputOrigin::Buffer,
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -972,6 +1069,8 @@ impl<'a> ParserState<'a> {
             header_reftext_source: None,
             body_reftext_source: None,
             untitled_header_entries: None,
+            doctitle_entries: Vec::new(),
+            derived_doctitle: None,
             document_attributes: Rc::new(DocumentAttributes::empty()),
             nested_parent_attributes: None,
             hardbreaks: false,
@@ -984,7 +1083,7 @@ impl<'a> ParserState<'a> {
             arena,
             footnote_tracker: Rc::new(RefCell::new(FootnoteTracker::new())),
             counters: Rc::default(),
-            origin: Rc::default(),
+            origin: InputOrigin::Buffer,
             xref_caption_label_snapshots: Rc::default(),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -1032,6 +1131,8 @@ impl<'a> ParserState<'a> {
             header_reftext_source: parent.header_reftext_source,
             body_reftext_source: parent.body_reftext_source,
             untitled_header_entries: None,
+            doctitle_entries: Vec::new(),
+            derived_doctitle: None,
             document_attributes: Rc::clone(&parent.document_attributes),
             nested_parent_attributes: parent.nested_parent_attributes.clone(),
             hardbreaks: parent.hardbreaks,
@@ -1050,7 +1151,7 @@ impl<'a> ParserState<'a> {
             counters: Rc::clone(&parent.counters),
             // A child reads text the parent already substituted, unless its caller says
             // where the text stands (`process_mapped_inlines`).
-            origin: Rc::new(InputOrigin::Derived),
+            origin: InputOrigin::Derived,
             xref_caption_label_snapshots: Rc::clone(&parent.xref_caption_label_snapshots),
             toc_entries: Vec::new(),
             manname_from_section: false,
@@ -1220,7 +1321,7 @@ impl<'a> ParserState<'a> {
     /// the document, while it reads the header (parser.rb:128): only blank lines, comments,
     /// attribute entries, block attribute lines and block titles precede it.
     pub(super) fn before_first_block(&self, at: usize) -> bool {
-        matches!(*self.origin, InputOrigin::Buffer)
+        matches!(self.origin, InputOrigin::Buffer)
             && self.nested_parent_attributes.is_none()
             && self.input.get(..at).is_some_and(|before| {
                 before.lines().all(|line| {
@@ -1244,7 +1345,7 @@ impl<'a> ParserState<'a> {
     /// by its offset in that text.
     pub(super) fn count_at(&self, base: usize) -> impl FnMut(&super::counters::CounterBody<'_>, usize) -> Option<String> + '_ {
         move |body, at| match self.origin.to_buffer(base + at) {
-            Ok(key) => Some(super::counters::take_reference(&self.counters, key, body, &self.document_attributes)),
+            Ok(key) => Some(super::counters::take_reference(&self.counters, key, Reading::Text, body, &self.document_attributes)),
             Err(why) => {
                 super::counters::untaken(why);
                 None
@@ -1255,7 +1356,7 @@ impl<'a> ParserState<'a> {
     pub(super) fn counter_source(&self) -> CounterSource {
         CounterSource {
             counters: Rc::clone(&self.counters),
-            origin: Rc::clone(&self.origin),
+            origin: self.origin.clone(),
         }
     }
 

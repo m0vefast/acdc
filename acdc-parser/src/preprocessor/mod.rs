@@ -17,6 +17,7 @@ use crate::{
     IncludeSourceError, IncludeSourceErrorKind, IncludeSourceProvider, IncludeSourceTarget,
     Location, Options, Warning, WarningKind,
     error::{Error, SourceLocation},
+    grammar::{Counters, draw_directive},
     model::{LeveloffsetRange, Position, SourceRange, StandsFor},
     warning::WarningCollection,
 };
@@ -84,6 +85,8 @@ pub(crate) struct PreprocessorResult<'input> {
     /// The input as written, when the preprocessor changed it: the bytes the primary
     /// ranges' source offsets name.
     pub(crate) origin: Option<Cow<'input, str>>,
+    /// The document's counter registry, which its `ifeval` expressions already counted in.
+    pub(crate) counters: Option<Rc<RefCell<Counters>>>,
 }
 
 impl PreprocessorResult<'_> {
@@ -102,6 +105,7 @@ impl PreprocessorResult<'_> {
             front_matter: self.front_matter,
             comment_context: self.comment_context,
             origin: self.origin.map(|origin| Cow::Owned(origin.into_owned())),
+            counters: self.counters,
         }
     }
 }
@@ -589,6 +593,7 @@ impl<'input> PreprocessorState<'input> {
             front_matter,
             comment_context,
             origin: None,
+            counters: None,
         }
     }
 
@@ -949,6 +954,8 @@ impl SourcePositions<'_> {
 pub(crate) struct Preprocessor {
     warnings: Rc<RefCell<WarningCollection>>,
     include_context: IncludeContext,
+    /// The document's counter registry: the parser takes it from the result.
+    counters: Rc<RefCell<Counters>>,
 }
 
 impl Preprocessor {
@@ -956,16 +963,24 @@ impl Preprocessor {
         Self {
             warnings,
             include_context: IncludeContext::root(options),
+            counters: Rc::default(),
         }
+    }
+
+    /// `result` carrying this document's counter registry.
+    fn with_counters<'input>(&self, mut result: PreprocessorResult<'input>) -> PreprocessorResult<'input> {
+        result.counters = Some(Rc::clone(&self.counters));
+        result
     }
 
     /// Preprocessor for the content of a resolved include: one level deeper than
     /// the include that produced it. Keeps the depth increment in one place
     /// instead of at each site that recurses.
-    fn nested(warnings: &Rc<RefCell<WarningCollection>>, context: IncludeContext) -> Self {
+    fn nested(warnings: &Rc<RefCell<WarningCollection>>, counters: Rc<RefCell<Counters>>, context: IncludeContext) -> Self {
         Self {
             warnings: Rc::clone(warnings),
             include_context: context.nested(),
+            counters,
         }
     }
 
@@ -1134,9 +1149,8 @@ impl Preprocessor {
         let source_origin = SourceOrigin::memory(options.base_dir.as_deref());
         let preprocessor = Self::new(options, warnings);
         let mut options = options.clone();
-        Ok(preprocessor
-            .process_inner(&input, Some(&source_origin), &mut options)?
-            .into_owned())
+        let result = preprocessor.process_inner(&input, Some(&source_origin), &mut options)?;
+        Ok(preprocessor.with_counters(result.into_owned()))
     }
 
     #[tracing::instrument(skip_all, fields(input_len = input.len(), safe_mode = ?options.safe_mode))]
@@ -1148,7 +1162,8 @@ impl Preprocessor {
         let source_origin = SourceOrigin::memory(options.base_dir.as_deref());
         let preprocessor = Self::new(options, warnings);
         let mut options = options.clone();
-        preprocessor.process_inner(input, Some(&source_origin), &mut options)
+        let result = preprocessor.process_inner(input, Some(&source_origin), &mut options)?;
+        Ok(preprocessor.with_counters(result))
     }
 
     /// Process text from a file that the caller has already read.
@@ -1162,7 +1177,8 @@ impl Preprocessor {
         let source_origin = SourceOrigin::entry_file(file_path, options.base_dir.as_deref())?;
         let preprocessor = Self::new(options, warnings);
         let mut options = options.clone();
-        preprocessor.process_inner(input, Some(&source_origin), &mut options)
+        let result = preprocessor.process_inner(input, Some(&source_origin), &mut options)?;
+        Ok(preprocessor.with_counters(result))
     }
 
     #[cfg(test)]
@@ -1225,7 +1241,10 @@ impl Preprocessor {
             include_context,
             &self.warnings,
         ) {
-            Ok(include) => include,
+            Ok(mut include) => {
+                include.counters = Some(Rc::clone(&self.counters));
+                include
+            }
             Err(error @ (Error::Parse(..) | Error::InvalidLineRange(..) | Error::Url(..))) => {
                 self.recover_content_at(
                     format!("invalid include directive; preserving source: {error}"),
@@ -1444,6 +1463,17 @@ impl Preprocessor {
     ///
     /// Returns `true` when `line` was a conditional directive and therefore
     /// must not be emitted as ordinary document content.
+    fn parse_conditional<'line>(
+        line: &'line str,
+        ctx: &DirectiveContext<'_>,
+        mode: crate::CompatibilityMode,
+    ) -> Result<conditional::Conditional<'line>, Error> {
+        match conditional::asciidoctor_ifeval(line, mode) {
+            Some(conditional) => Ok(conditional),
+            None => conditional::parse_line(line, ctx.source_line, ctx.current_offset, ctx.current_file()),
+        }
+    }
+
     fn process_conditional_line<'input>(
         &self,
         line: &'input str,
@@ -1464,15 +1494,14 @@ impl Preprocessor {
             || line.starts_with("ifeval::")
         {
             let mut content = String::new();
-            let parsed = match conditional::asciidoctor_ifeval(line, scanner.compatibility_mode()) {
-                Some(conditional) => Ok(conditional),
-                None => conditional::parse_line(
-                    line,
-                    ctx.source_line,
-                    ctx.current_offset,
-                    ctx.current_file(),
-                ),
-            };
+            let mode = scanner.compatibility_mode();
+            let parsed = Self::parse_conditional(line, ctx, mode);
+            // The expression's counters take their value once (DECISIONS 402).
+            let drawn = line
+                .starts_with("ifeval::")
+                .then(|| draw_directive(&self.counters, line, ctx.current_offset, attributes))
+                .flatten();
+            let drawn = drawn.as_deref().and_then(|drawn| Self::parse_conditional(drawn, ctx, mode).ok());
             let conditional = match parsed {
                 Ok(conditional) => conditional,
                 Err(Error::InvalidConditionalDirective(_)) => {
@@ -1487,7 +1516,7 @@ impl Preprocessor {
             let parent_active = stack.last().is_none_or(|frame| frame.active);
             let is_inline = conditional.has_inline_content();
             let active = parent_active
-                && match conditional.is_true(
+                && match drawn.as_ref().unwrap_or(&conditional).is_true(
                     attributes,
                     &mut content,
                     ctx.source_line,
@@ -1712,6 +1741,7 @@ impl Preprocessor {
                 front_matter: None,
                 comment_context: scanner.block_context(),
                 origin: None,
+                counters: None,
             });
         }
 
@@ -1775,6 +1805,7 @@ impl Preprocessor {
                 front_matter: None,
                 comment_context: scanner.block_context(),
                 origin: None,
+                counters: None,
             };
             return Ok(NestedPreprocessorResult {
                 result,

@@ -452,7 +452,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
             Err(super::state::Unplaced::Lost)
         };
         match placed {
-            Ok(at) => Some(super::counters::take_reference(&self.counters.counters, at, body, document_attributes)),
+            Ok(at) => Some(super::counters::take_reference(&self.counters.counters, at, super::counters::Reading::Text, body, document_attributes)),
             Err(why) => {
                 super::counters::untaken(why);
                 None

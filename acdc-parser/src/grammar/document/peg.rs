@@ -405,6 +405,11 @@ peg::parser! {
             if let Some((((title_start, title_text), (authors, revision)), end)) = titled {
                 let mut metadata = metadata?;
                 let has_id = Section::explicit_id(&metadata).is_some();
+                let input = state.input;
+                let (title_start, title_text) = match state.doctitle_source(Some(title_start), end) {
+                    Some((from, to)) => (from, &input[from..=to]),
+                    None => (title_start, title_text),
+                };
                 let (title, subtitle, trailing_anchor) = document_title_parts(state, title_start, title_text, has_id)?;
                 metadata.anchors.extend(trailing_anchor);
                 crate::grammar::reference_text::resolve_metadata(state, &mut metadata)?;
@@ -448,6 +453,22 @@ peg::parser! {
                 let end = entries.as_ref().map(|entries| entries.range.end).or(leading_end);
                 let untitled_location = end.map(|end| header_span(state, start, end));
                 state.untitled_header_entries = entries;
+                // A `doctitle` entry above the first block is the document title (parser.rb:141-142).
+                if let Some(end) = end
+                    && let Some((from, to)) = state.doctitle_source(None, end)
+                {
+                    let input = state.input;
+                    let (title, subtitle, _) = document_title_parts(state, from, &input[from..=to], false)?;
+                    let header = Header {
+                        metadata: BlockMetadata::default(),
+                        title,
+                        subtitle,
+                        authors: Vec::new(),
+                        revision: None,
+                        location: header_span(state, start, end),
+                    };
+                    return Ok(ParsedHeader { header: Some(header), untitled_location });
+                }
                 Ok(ParsedHeader { header: None, untitled_location })
             }
         }
@@ -567,12 +588,19 @@ peg::parser! {
         // them outside optional metadata parsing so backtracking cannot assign
         // an entry twice; a blank line still ends the header.
         = title:document_title_raw()
+          doctitle_attribute(title)
           (eol() (document_attribute() / header_comment()))*
           authors:(eol() authors:authors_and_revision() { authors })?
           &(eol() / ![_])
         {
             tracing::debug!("Found title and authors in the document header.");
             (title, authors.unwrap_or_default())
+        }
+
+        // Asciidoctor sets `doctitle` from the title line before it reads the header's
+        // entries (parser.rb:157-160).
+        rule doctitle_attribute(title: (usize, &'input str)) = {
+            state.derive_doctitle_attribute(title.0, title.1);
         }
 
         pub(in crate::grammar::document) rule document_title(has_id: bool) -> DocumentTitleParts<'input>

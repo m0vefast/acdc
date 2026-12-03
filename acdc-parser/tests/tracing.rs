@@ -145,6 +145,12 @@ fn reader_file_and_include_traces_omit_source_details() -> TestResult {
 #[tracing_test::traced_test]
 fn nested_include_traces_omit_content_and_source_paths() -> TestResult {
     let provider = |target: &IncludeSourceTarget| -> Result<IncludeSource, IncludeSourceError> {
+        // The nested include's own warning: a file it names that is not there.
+        if matches!(target, IncludeSourceTarget::File(path) if path.ends_with("PRIVATE_NESTED_WARNING.adoc"))
+            || matches!(target, IncludeSourceTarget::Uri(uri) if uri.ends_with("PRIVATE_NESTED_WARNING.adoc"))
+        {
+            return Err(IncludeSourceError::new(IncludeSourceErrorKind::NotFound, "missing include in tracing test"));
+        }
         let first = match target {
             IncludeSourceTarget::File(path) => path.ends_with("PRIVATE_FIRST.adoc"),
             IncludeSourceTarget::Uri(uri) => uri.ends_with("PRIVATE_FIRST.adoc"),
@@ -158,7 +164,7 @@ fn nested_include_traces_omit_content_and_source_paths() -> TestResult {
         Ok(IncludeSource::from_string(if first {
             "include::PRIVATE_SECOND.adoc[]\n\nPRIVATE_FIRST_BODY\n"
         } else {
-            "*PRIVATE_NESTED_BODY* {counter:PRIVATE_NESTED_WARNING}\n"
+            "*PRIVATE_NESTED_BODY*\n\ninclude::PRIVATE_NESTED_WARNING.adoc[]\n"
         }))
     };
     let options = Options::builder()

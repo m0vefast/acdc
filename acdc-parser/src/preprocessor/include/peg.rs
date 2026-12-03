@@ -33,6 +33,7 @@ peg::parser! {
                     line_number: inputs.location.line_number,
                     current_file: inputs.location.current_file.map(Path::to_path_buf),
                     warnings: Rc::clone(inputs.warnings),
+                    counters: None,
                 };
                 include.parse_attributes(attrs)?;
                 Ok(include)

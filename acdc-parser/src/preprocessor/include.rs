@@ -90,6 +90,7 @@ use crate::{
     Preprocessor, SafeMode, Warning,
     document_attribute::{AttributeDeclaration, RawAttributeValue},
     error::{Error, SourceLocation},
+    grammar::Counters,
     model::{LeveloffsetRange, Position, SourceRange},
     warning::WarningCollection,
 };
@@ -146,6 +147,9 @@ pub(super) struct Include<'a> {
     /// non-fatal include conditions (disabled URL includes, missing
     /// files, bad line numbers) reach `ParseResult::warnings()`.
     warnings: Rc<RefCell<WarningCollection>>,
+    /// The including document's counter registry, which the included content's `ifeval`
+    /// expressions count in.
+    pub(super) counters: Option<Rc<RefCell<Counters>>>,
 }
 
 /// The one content selector that applies to an include after attribute
@@ -944,7 +948,7 @@ impl<'a> Include<'a> {
                 context.local_depth_limit = Some(depth);
             }
         }
-        let mut preprocessed = Preprocessor::nested(&self.warnings, context)
+        let mut preprocessed = Preprocessor::nested(&self.warnings, self.counters.clone().unwrap_or_default(), context)
             .process_mapped(
                 take(&mut included.content),
                 source_origin,
