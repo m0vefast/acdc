@@ -38,8 +38,12 @@ enum Phase {
 /// When Asciidoctor 2.0.26 takes the value of a reference in `context`.
 fn phase(context: CounterContext) -> Phase {
     match context {
-        // parser.rb:1825, :1853 (header entries); parser.rb:153-156 (the document title).
-        CounterContext::HeaderEntry | CounterContext::DocumentTitle => Phase::Header,
+        // parser.rb:1825, :1853 (header entries). The title line's `doctitle` (parser.rb:153-156)
+        // is drawn once in this pass by `ParserState::derive_doctitle_attribute`.
+        CounterContext::HeaderEntry => Phase::Header,
+        // The title itself is substituted when it is converted (document.rb `doctitle`), ahead of
+        // the body in a standalone page.
+        CounterContext::DocumentTitle => Phase::Convert,
         // document.rb:1102-1107; parser.rb:611, :644, :665, :2059; :616, :655;
         // :1158, :1176-1184, :2052. Include targets and ifeval expressions (reader.rb:1038,
         // :1365) count in the preprocessor, which holds no counters yet (D348 ifeval row).
