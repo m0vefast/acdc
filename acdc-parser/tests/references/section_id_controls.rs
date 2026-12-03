@@ -200,3 +200,37 @@ fn custom_id_settings_apply_to_setext_headings() -> Result<(), Error> {
     );
     Ok(())
 }
+
+// Where a manual page's name came from (parser.rb `parse_manpage_header`), whether or not the
+// Name section has an id: `manname-id` is that id, and only Asciidoctor sets it.
+#[test]
+fn a_manual_page_says_whether_its_name_came_from_its_name_section() -> Result<(), Error> {
+    let section = "= cmd(1)\n:doctype: manpage\n\n== Name\n\ncmd - does things\n\n== Synopsis\n\ncmd\n";
+    let unnamed = "= cmd(1)\n:doctype: manpage\n:sectids!:\n\n== Name\n\ncmd - does things\n\n== Synopsis\n\ncmd\n";
+    let attributes = "= cmd(1)\n:doctype: manpage\n:manname: cmd\n:manpurpose: does things\n:sectids!:\n\n== Synopsis\n\ncmd\n";
+    let article = "= Doc\n\n== Name\n\ncmd - does things\n";
+    let rows: [(&str, CompatibilityMode, bool, Option<&str>); 8] = [
+        (section, CompatibilityMode::Asciidoctor, true, Some("_name")),
+        (section, CompatibilityMode::Draft, true, None),
+        (unnamed, CompatibilityMode::Asciidoctor, true, None),
+        (unnamed, CompatibilityMode::Draft, true, None),
+        (attributes, CompatibilityMode::Asciidoctor, false, None),
+        (attributes, CompatibilityMode::Draft, false, None),
+        (article, CompatibilityMode::Asciidoctor, false, None),
+        (article, CompatibilityMode::Draft, false, None),
+    ];
+    let mut wrong = Vec::new();
+    for (source, mode, from_section, id) in rows {
+        let parsed = parse(source, &Options::builder().with_compatibility_mode(mode).build()?)?;
+        let document = parsed.document();
+        let got = (
+            document.manname_from_section(),
+            document.attributes().get("manname-id").and_then(|value| value.text()),
+        );
+        if got != (from_section, id) {
+            wrong.push(format!("{mode:?} {source:?}: got {got:?}, want {:?}", (from_section, id)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}

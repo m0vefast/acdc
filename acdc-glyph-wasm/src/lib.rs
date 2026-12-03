@@ -635,6 +635,13 @@ fn document_envelope(
                 &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
             );
             annotate_unset_attributes(&mut json, result.document());
+            // Where a manual page's name came from: `manname-id` says it only when the Name
+            // section has an id.
+            if result.document().manname_from_section()
+                && let Some(object) = json.as_object_mut()
+            {
+                object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
+            }
             annotate_table_cells(&mut json, &table_cell_locations(result.document()));
             annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
             to_js(&serde_json::json!({ "ok": true, "value": json, "warnings": warnings }))

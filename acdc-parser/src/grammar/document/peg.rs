@@ -228,6 +228,7 @@ peg::parser! {
                 footnotes: state.footnote_tracker.borrow().footnotes.clone(),
                 toc_entries,
                 references: references.entries,
+                manname_from_section: false,
             };
             register_document_references(state, &mut document, &xrefs, &mut references.natural_targets)?;
             let reference_ids = document.references.keys().copied().collect::<HashSet<_>>();
@@ -273,7 +274,9 @@ peg::parser! {
             // has none.
             // asciidoctor `parse_manpage_header`: `manname-id` is the id of the section the
             // name came from.
+            document.manname_from_section = state.manname_from_section;
             if state.manname_from_section
+                && state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
                 && let Some(id) = document.blocks.iter().find_map(|block| {
                     if let Block::Section(section) = block { Some(section.id.assigned()) } else { None }
                 }).flatten()

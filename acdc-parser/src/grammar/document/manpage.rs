@@ -59,9 +59,9 @@ pub(super) fn prepare_manpage_name_attributes<'input>(
         let title = apply_attribute_substitutions(section.title, HEADER, &attributes);
         let title = state.intern_str(&title);
         set_manpage_name_attributes(state, name, Some(purpose), Some(title));
+        state.manname_from_section = true;
         if state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor {
             Rc::make_mut(&mut state.document_attributes).set_text("mannames".into(), mannames.into());
-            state.manname_from_section = true;
         }
         return;
     }

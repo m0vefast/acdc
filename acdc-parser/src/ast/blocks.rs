@@ -215,6 +215,13 @@ impl<'doc> BlockRef<'doc> {
 }
 
 impl<'doc> DocumentRef<'doc> {
+    /// Whether a manual page took its name and purpose from its first section, whether or
+    /// not that section has an id.
+    #[must_use]
+    pub fn manname_from_section(self) -> bool {
+        self.node.manname_from_section
+    }
+
     /// The highest stored caption ordinal for this category, or zero if none is assigned.
     ///
     /// Scans the block tree, including nested lists and table cells, without
@@ -528,6 +535,7 @@ impl<'doc> From<DocumentRef<'doc>> for Document<'doc> {
             toc_entries: document.toc_entries.clone(),
             references: document.references.clone(),
             location: document.location.clone(),
+            manname_from_section: document.manname_from_section,
         }
     }
 }

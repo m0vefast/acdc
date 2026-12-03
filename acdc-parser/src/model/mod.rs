@@ -99,6 +99,9 @@ pub struct Document<'a> {
     /// `footnotes`, this is not serialized.
     pub(crate) references: HashMap<&'a str, ReferenceTarget<'a>>,
     pub(crate) location: Location,
+    /// A manual page's name and purpose came from its first section (Asciidoctor
+    /// `parse_manpage_header`), whether or not that section has an id. Not serialized.
+    pub(crate) manname_from_section: bool,
 }
 
 impl<'a> Document<'a> {
