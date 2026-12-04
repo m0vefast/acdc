@@ -305,3 +305,6 @@ $stdin.each_line do |line|
   end
   puts reply
 end
+# Loaded by `asciidoctor -r` after `asciidoctor_runtime.rb`: stop before the CLI reads stdin
+# itself. `exit!`: the CLI swallows `exit` inside a required library.
+exit!(0)
