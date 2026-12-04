@@ -13,6 +13,13 @@ use crate::{
     preprocessor::LeveloffsetScope,
 };
 
+/// The sorted `gaps` strictly after `start` and before `end`.
+fn gaps_between(gaps: &[usize], start: usize, end: usize) -> &[usize] {
+    let first = gaps.partition_point(|&gap| gap <= start);
+    gaps.get(first..gaps.partition_point(|&gap| gap < end).max(first))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::grammar) struct ContentOrigin {
     /// Source byte of content offset 0, before any bytes removed there.
@@ -51,7 +58,10 @@ impl ContentOrigin {
 
     pub(in crate::grammar) fn to_source(&self, local: usize) -> usize {
         let n = self.removals.partition_point(|(at, ..)| *at <= local);
-        let removed = n.checked_sub(1).map_or(0, |i| self.removals[i].1);
+        let removed = n
+            .checked_sub(1)
+            .and_then(|i| self.removals.get(i))
+            .map_or(0, |(_, removed, _)| *removed);
         self.base + local + removed
     }
 
@@ -61,7 +71,7 @@ impl ContentOrigin {
         let n = self
             .removals
             .partition_point(|(at, removed, len)| self.base + at + removed - len <= source);
-        let before = n.checked_sub(1).map(|i| &self.removals[i]);
+        let before = n.checked_sub(1).and_then(|i| self.removals.get(i));
         match before {
             Some((at, removed, _)) => source.saturating_sub(self.base + removed).max(*at),
             None => source.saturating_sub(self.base),
@@ -132,9 +142,7 @@ impl ContentOrigin {
             })
             .collect();
         let source_end = self.to_source(content.len());
-        let gaps = state.text_gaps();
-        let first = gaps.partition_point(|&gap| gap <= self.base);
-        let inside = &gaps[first..gaps.partition_point(|&gap| gap < source_end).max(first)];
+        let inside = gaps_between(state.text_gaps(), self.base, source_end);
         let mut local_gaps: Vec<usize> = self
             .removals
             .iter()
