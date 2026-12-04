@@ -111,12 +111,14 @@ fn drawn_cases(drawn: Drawn) -> Vec<(&'static str, String, Vec<String>, bool, Op
     match drawn {
         // "Unresolved directive in <stdin> - include::…[]" is three DSV fields, the middle one
         // empty (Asciidoctor 2.0.26: ["Unresolved directive in … - include", "", "….inc[]"]).
+        // Each field is the directive's bytes it shows; a piece cut from the drawn line has no
+        // edit of its own, so the table still says so.
         Drawn::Unresolved => vec![
             (
                 "dsv: the directive drawn as three fields of a three-column row",
                 format!("[format=dsv,cols=3]\n|===\nh:h2:h3\n{INC}\nx:y:z\n|===\n"),
-                cells(&["h", "h2", "h3", INC, "", INC, "x", "y", "z"]),
-                false,
+                cells(&["h", "h2", "h3", "include", "", "missing-table-include.inc[]", "x", "y", "z"]),
+                true,
                 Some(2),
             ),
             // The cell's bytes are written in part.adoc, not in this document.

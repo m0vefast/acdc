@@ -55,6 +55,22 @@ fn texts(source: &str, file: Option<&str>) -> Result<Vec<(String, usize, usize)>
     Ok(out)
 }
 
+/// Whether the document says a table's cells are not each written in it (the grid refuses
+/// such a table).
+fn refused(source: &str, file: Option<&str>) -> Result<bool, Error> {
+    let options = Options::builder()
+        .with_safe_mode(SafeMode::Unsafe)
+        .build()?;
+    let parsed = match file {
+        Some(path) => parse_file_text(source, path, &options)?,
+        None => parse(source, &options)?,
+    };
+    Ok(parsed
+        .warnings()
+        .iter()
+        .any(|w| format!("{:?}", w.kind).starts_with("TableCellsFromInclude")))
+}
+
 const PREFIX: &str = "Unresolved directive in <stdin> - ";
 
 /// The UTF-16 offset of byte `at` in `source`, the unit `texts` reads positions in.
@@ -261,6 +277,15 @@ fn every_document_name_leaves_the_lead_at_the_directive_start() -> Result<(), Er
                         "{name}: lead piece {piece:?} is not the lead's text after {from}"
                     )),
                 }
+            }
+            // A table row cut from the drawn line has no edit of its own: the table says so.
+            let cut = case.source.contains("===\n") && inside.len() > 1;
+            if refused(case.source, *file)? != cut {
+                wrong.push(format!(
+                    "{name}: the table refused = {}, its line cut into {} pieces",
+                    !cut,
+                    inside.len()
+                ));
             }
             if from != lead.len() {
                 wrong.push(format!(

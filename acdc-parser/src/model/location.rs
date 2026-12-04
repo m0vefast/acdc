@@ -198,6 +198,16 @@ impl SourceRange {
         gaps
     }
 
+    /// Whether `from..=to` reads part of the text drawn in place of a construct but not all
+    /// of it: a piece a separator cut from it, which no edit of its own can stand for.
+    #[must_use]
+    pub(crate) fn cuts_drawn(&self, from: usize, to: usize) -> bool {
+        self.stands_for.is_some_and(|line| {
+            let drawn_end = self.start_offset + line.drawn_bytes;
+            from < drawn_end && to >= self.start_offset && (from > self.start_offset || to + 1 < drawn_end)
+        })
+    }
+
     /// For a span lying wholly inside text drawn in place of a construct, the
     /// construct's line: its first and last byte offsets and columns. A span wholly
     /// inside the lead of a drawn text that shows its line holds none of the line's
