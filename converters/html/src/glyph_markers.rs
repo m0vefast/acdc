@@ -1,0 +1,134 @@
+//! Markers of Glyph's export (`RenderOptions::glyph_export`).
+
+use std::io::Write;
+
+use acdc_parser::ast::{BlockKind, InlineKind, LocationRef};
+
+/// A stable name per block kind, written in block markers.
+#[must_use]
+pub fn glyph_block_kind(kind: &BlockKind<'_>) -> &'static str {
+    match kind {
+        BlockKind::TableOfContents(_) => "TableOfContents",
+        BlockKind::Admonition(_) => "Admonition",
+        BlockKind::DiscreteHeading(_) => "DiscreteHeading",
+        BlockKind::DocumentAttribute(_) => "DocumentAttribute",
+        BlockKind::ThematicBreak(_) => "ThematicBreak",
+        BlockKind::PageBreak(_) => "PageBreak",
+        BlockKind::UnorderedList(_) => "UnorderedList",
+        BlockKind::OrderedList(_) => "OrderedList",
+        BlockKind::CalloutList(_) => "CalloutList",
+        BlockKind::DescriptionList(_) => "DescriptionList",
+        BlockKind::Section(_) => "Section",
+        BlockKind::Paragraph(_) => "Paragraph",
+        BlockKind::Image(_) => "Image",
+        BlockKind::Audio(_) => "Audio",
+        BlockKind::Video(_) => "Video",
+        BlockKind::Comment(_) => "Comment",
+        BlockKind::DelimitedComment(_) => "DelimitedComment",
+        BlockKind::Example(_) => "Example",
+        BlockKind::Listing(_) => "Listing",
+        BlockKind::Literal(_) => "Literal",
+        BlockKind::Open(_) => "Open",
+        BlockKind::Sidebar(_) => "Sidebar",
+        BlockKind::Table(_) => "Table",
+        BlockKind::Passthrough(_) => "Passthrough",
+        BlockKind::Quote(_) => "Quote",
+        BlockKind::Verse(_) => "Verse",
+        BlockKind::Stem(_) => "Stem",
+        _ => "Other",
+    }
+}
+
+/// A stable name per inline kind, written in inline markers.
+#[must_use]
+pub fn glyph_inline_kind(kind: &InlineKind<'_>) -> &'static str {
+    match kind {
+        InlineKind::Plain(_) => "Plain",
+        InlineKind::Symbol(_) => "Symbol",
+        InlineKind::CharacterReference(_) => "CharacterReference",
+        InlineKind::Raw(_) => "Raw",
+        InlineKind::Verbatim(_) => "Verbatim",
+        InlineKind::Bold(_) => "Bold",
+        InlineKind::Italic(_) => "Italic",
+        InlineKind::Monospace(_) => "Monospace",
+        InlineKind::Highlight(_) => "Highlight",
+        InlineKind::Subscript(_) => "Subscript",
+        InlineKind::Superscript(_) => "Superscript",
+        InlineKind::DoubleQuotedSpan(_) => "DoubleQuotedSpan",
+        InlineKind::SingleQuotedSpan(_) => "SingleQuotedSpan",
+        InlineKind::StandaloneCurvedApostrophe(_) => "StandaloneCurvedApostrophe",
+        InlineKind::LineBreak(_) => "LineBreak",
+        InlineKind::Anchor(_) => "Anchor",
+        InlineKind::Callout(_) => "Callout",
+        InlineKind::Footnote(_) => "Footnote",
+        InlineKind::Icon(_) => "Icon",
+        InlineKind::Image(_) => "Image",
+        InlineKind::KeyboardShortcut(_) => "KeyboardShortcut",
+        InlineKind::Button(_) => "Button",
+        InlineKind::MenuPath(_) => "MenuPath",
+        InlineKind::UrlMacro(_) => "UrlMacro",
+        InlineKind::Link(_) => "Link",
+        InlineKind::Mailto(_) => "Mailto",
+        InlineKind::Autolink(_) => "Autolink",
+        InlineKind::CrossReference(_) => "CrossReference",
+        InlineKind::Passthrough(_) => "Passthrough",
+        InlineKind::Stem(_) => "Stem",
+        InlineKind::IndexTerm(_) => "IndexTerm",
+        _ => "Other",
+    }
+}
+
+/// ` @a>b` for content that came through includes: each target as written,
+/// outermost first, with `%`, space, `-` and `>` percent-encoded so no target
+/// can end the comment or split the chain.
+fn write_chain(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) -> std::io::Result<()> {
+    let Some(targets) = location.start().include_chain() else {
+        return Ok(());
+    };
+    write!(writer, " @")?;
+    for (index, target) in targets.enumerate() {
+        if index > 0 {
+            write!(writer, ">")?;
+        }
+        for c in target.chars() {
+            match c {
+                '%' => write!(writer, "%25")?,
+                ' ' => write!(writer, "%20")?,
+                '-' => write!(writer, "%2D")?,
+                '>' => write!(writer, "%3E")?,
+                _ => write!(writer, "{c}")?,
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn open_block(writer: &mut (impl Write + ?Sized), kind: &str, location: LocationRef<'_>) -> std::io::Result<()> {
+    write!(writer, "<!--B {kind} {} {}", location.absolute_start(), location.absolute_end())?;
+    write_chain(writer, location)?;
+    write!(writer, "-->")
+}
+
+pub(crate) fn close_block(writer: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
+    write!(writer, "<!--/B-->")
+}
+
+pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>) -> std::io::Result<()> {
+    write!(writer, "<!--T {} {}", first.absolute_start(), last.absolute_end())?;
+    write_chain(writer, first)?;
+    write!(writer, "-->")
+}
+
+pub(crate) fn close_run(writer: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
+    write!(writer, "<!--/T-->")
+}
+
+pub(crate) fn open_inline(writer: &mut (impl Write + ?Sized), kind: &str, location: LocationRef<'_>) -> std::io::Result<()> {
+    write!(writer, "<!--I {kind} {} {}", location.absolute_start(), location.absolute_end())?;
+    write_chain(writer, location)?;
+    write!(writer, "-->")
+}
+
+pub(crate) fn close_inline(writer: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
+    write!(writer, "<!--/I-->")
+}

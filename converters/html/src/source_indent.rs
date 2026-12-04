@@ -19,7 +19,7 @@ impl<'a, W: Write> crate::HtmlVisitor<'a, '_, W> {
         crate::source::with_source_inlines(
             content,
             element_attributes,
-            crate::callouts::font_icons(traversal),
+            crate::callouts::font_icons(traversal) && !self.render_options.glyph_export,
             width,
             |inlines| self.visit_inline_refs(traversal, inlines.iter().copied()),
         )

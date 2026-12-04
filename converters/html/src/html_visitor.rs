@@ -274,6 +274,11 @@ pub(crate) struct HtmlVisitor<'a, 'd, W: Write> {
     /// Surrounding label link, suspended around child anchors and their formatting.
     pub(crate) inline_link: Option<crate::inlines::InlineLink>,
     pub(crate) captured_raw_fragments: Option<Vec<String>>,
+    /// Glyph export markers; off in sub-visitors whose output is reused as text.
+    pub(crate) glyph_markers: bool,
+    /// Text runs open around the node being drawn: only the outermost run of
+    /// a field and its direct inline nodes carry markers.
+    pub(crate) glyph_text_depth: usize,
     /// Resolved docinfo content for injection at head, header, and footer positions.
     docinfo: DocInfo,
     pub(crate) text_boundaries: TextBoundaries,
@@ -298,10 +303,13 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
                 &mut diagnostics,
             )
         };
+        let glyph_markers = render_options.glyph_export;
         Self {
             writer,
             converter,
 
+            glyph_markers,
+            glyph_text_depth: 0,
             render_options,
             diagnostics,
             current_subs: NORMAL.to_vec(),
@@ -663,7 +671,10 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         in_cell: bool,
     ) -> Result<(), Error> {
         let mut footnotes = footnotes.peekable();
-        if traversal.contains_key("nofootnotes") || footnotes.peek().is_none() {
+        if self.render_options.glyph_export
+            || traversal.contains_key("nofootnotes")
+            || footnotes.peek().is_none()
+        {
             return Ok(());
         }
         if self.converter.variant() == HtmlVariant::Semantic {
@@ -735,6 +746,26 @@ impl<'a, W: Write> BlockVisitor<'a> for HtmlVisitor<'a, '_, W> {
         context: &mut TraversalContext<'a>,
         block: BlockRef<'a>,
     ) -> Result<(), Self::Error> {
+        if !self.glyph_markers {
+            return self.visit_block_unmarked(context, block);
+        }
+        crate::glyph_markers::open_block(
+            &mut self.writer,
+            crate::glyph_block_kind(&block.kind()),
+            block.location(),
+        )?;
+        self.visit_block_unmarked(context, block)?;
+        crate::glyph_markers::close_block(&mut self.writer)?;
+        Ok(())
+    }
+}
+
+impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
+    fn visit_block_unmarked(
+        &mut self,
+        context: &mut TraversalContext<'a>,
+        block: BlockRef<'a>,
+    ) -> Result<(), Error> {
         match block.kind() {
             BlockKind::Section(section) => self.visit_section_ref(context, section),
             BlockKind::Paragraph(paragraph) => self.visit_paragraph_ref(context, paragraph),
@@ -1017,11 +1048,25 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         traversal: &mut TraversalContext<'a>,
         header: HeaderRef<'_>,
     ) -> Result<(), Error> {
+        if self.glyph_markers {
+            write!(self.writer, "<!--H-->")?;
+            self.render_header_chrome(traversal, header)?;
+            write!(self.writer, "<!--/H-->")?;
+            return Ok(());
+        }
         if self.render_options.embedded {
             // In embedded mode, render the TOC but skip the header chrome
             self.render_toc(traversal, None, "auto")?;
             return Ok(());
         }
+        self.render_header_chrome(traversal, header)
+    }
+
+    fn render_header_chrome(
+        &mut self,
+        traversal: &mut TraversalContext<'a>,
+        header: HeaderRef<'_>,
+    ) -> Result<(), Error> {
         if traversal.contains_key("noheader") {
             return Ok(());
         }

@@ -193,7 +193,21 @@ fn toc_class(toc_macro: Option<TableOfContentsRef<'_>>, default: &str, embedded:
 }
 
 impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
+    /// The entries repeat titles drawn at their own blocks, so they carry no
+    /// Glyph markers.
     pub(crate) fn render_toc(
+        &mut self,
+        traversal: &mut TraversalContext<'a>,
+        toc_macro: Option<TableOfContentsRef<'_>>,
+        placement: &str,
+    ) -> Result<(), Error> {
+        let markers = std::mem::replace(&mut self.glyph_markers, false);
+        let result = self.render_toc_unmarked(traversal, toc_macro, placement);
+        self.glyph_markers = markers;
+        result
+    }
+
+    fn render_toc_unmarked(
         &mut self,
         traversal: &mut TraversalContext<'a>,
         toc_macro: Option<TableOfContentsRef<'_>>,

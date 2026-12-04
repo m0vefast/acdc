@@ -114,7 +114,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             traversal,
             data.items(),
             self,
-            data.options().contains("interactive"),
+            self.render_options.glyph_export || data.options().contains("interactive"),
         )?;
         writeln!(self.writer, "</ul>")?;
         writeln!(self.writer, "</{wrapper_tag}>")?;
@@ -189,7 +189,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             traversal,
             data.items(),
             self,
-            data.options().contains("interactive"),
+            self.render_options.glyph_export || data.options().contains("interactive"),
         )?;
         writeln!(self.writer, "</ol>")?;
         writeln!(self.writer, "</{wrapper_tag}>")?;
@@ -604,7 +604,7 @@ fn render_bare_ulist_semantic<'a, W: Write>(
         traversal,
         data.items(),
         visitor,
-        data.options().contains("interactive"),
+        visitor.render_options.glyph_export || data.options().contains("interactive"),
     )?;
     writeln!(visitor.writer, "</ul>")?;
     Ok(())
@@ -630,7 +630,7 @@ fn render_bare_olist_semantic<'a, W: Write>(
         traversal,
         data.items(),
         visitor,
-        data.options().contains("interactive"),
+        visitor.render_options.glyph_export || data.options().contains("interactive"),
     )?;
     writeln!(visitor.writer, "</ol>")?;
     Ok(())
