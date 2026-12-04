@@ -836,9 +836,11 @@ pub struct SourcePositions<'a> {
 impl<'a> SourcePositions<'a> {
     #[must_use]
     pub fn new(input: &'a str) -> Self {
-        let starts: Vec<usize> = std::iter::once(0).chain(input.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        // The parser reads past a leading byte order mark: line 1 starts after it.
+        let first = if input.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+        let starts: Vec<usize> = std::iter::once(first).chain(input.match_indices('\n').map(|(i, _)| i + 1)).collect();
         let mut utf16_starts = Vec::with_capacity(starts.len());
-        let mut units = 0;
+        let mut units = input[..first].encode_utf16().count();
         for (index, &start) in starts.iter().enumerate() {
             utf16_starts.push(units);
             let next = starts.get(index + 1).copied().unwrap_or(input.len());
@@ -1989,6 +1991,23 @@ mod tests {
     use super::*;
     use crate::grammar::LineMap;
     use std::ffi::OsStr;
+
+    /// A leading byte order mark is not a character of line 1: positions agree with the
+    /// parser's own offsets, which start after it.
+    #[test]
+    fn source_positions_skip_a_leading_byte_order_mark() -> Result<(), Box<dyn std::error::Error>> {
+        let input = "\u{feff}中a\nbc";
+        let at = SourcePositions::new(input);
+        assert_eq!(at.byte(1, 1), Some(3));
+        assert_eq!(at.byte(1, 2), Some(6));
+        assert_eq!(at.utf16(1, 1), Some(1));
+        assert_eq!(at.byte(2, 1), Some(8));
+        assert_eq!(at.utf16(2, 1), Some(4));
+        let parsed = crate::parse(input, &Options::default())?;
+        let first = parsed.document().blocks().next().ok_or("no block")?;
+        assert_eq!(Some(first.location().absolute_start()), at.byte(1, 1));
+        Ok(())
+    }
 
     #[test]
     fn include_catalog_distinguishes_full_and_partial_sources() -> Result<(), Error> {
