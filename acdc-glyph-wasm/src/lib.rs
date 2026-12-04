@@ -31,6 +31,8 @@ use acdc_parser::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+mod compose;
+
 /// Where a node stands: start and end line and column, and the include chain.
 type SpanKey = (u32, u32, u32, u32, Vec<String>);
 
@@ -516,8 +518,8 @@ fn ensure_panic_hook() {
     });
 }
 
-#[derive(Serialize)]
-struct WarningJson {
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WarningJson {
     kind: String,
     message: String,
     line: Option<usize>,
@@ -525,7 +527,7 @@ struct WarningJson {
     file: Option<String>,
 }
 
-fn warning_to_json(w: &acdc_parser::Warning) -> WarningJson {
+pub(crate) fn warning_to_json(w: &acdc_parser::Warning) -> WarningJson {
     let (line, column, file) = if let Some(loc) = w.source_location() {
         let f = loc.file.as_ref().map(|p| p.to_string_lossy().to_string());
         (
@@ -623,31 +625,38 @@ fn document_envelope(
         Ok(result) => {
             let warnings: Vec<WarningJson> =
                 result.warnings().iter().map(warning_to_json).collect();
-            let mut json = serde_json::to_value(result.document())
-                .map_err(|e| JsValue::from_str(&format!("serialize document: {e}")))?;
-            let provenance = provenance(
-                result.document().content_occurrences().map(ContentFieldRef::content),
-                Some(result.document().references()),
-            );
-            annotate_provenance(&mut json, &provenance);
-            annotate_blocks(
-                &mut json,
-                &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
-            );
-            annotate_unset_attributes(&mut json, result.document());
-            // Where a manual page's name came from: `manname-id` says it only when the Name
-            // section has an id.
-            if result.document().manname_from_section()
-                && let Some(object) = json.as_object_mut()
-            {
-                object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
-            }
-            annotate_table_cells(&mut json, &table_cell_locations(result.document()));
-            annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
+            let json = document_json(&result, source).map_err(|e| JsValue::from_str(&e))?;
             to_js(&serde_json::json!({ "ok": true, "value": json, "warnings": warnings }))
         }
         Err(e) => err_envelope(e),
     }
+}
+
+/// The parsed document as the page reads it: the serialized tree with what the
+/// serializer leaves out (provenance, caption prefixes, section numbers, unset
+/// attributes, table cell spans) and UTF-16 offsets into `source`.
+pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> Result<serde_json::Value, String> {
+    let mut json = serde_json::to_value(result.document()).map_err(|e| format!("serialize document: {e}"))?;
+    let provenance = provenance(
+        result.document().content_occurrences().map(ContentFieldRef::content),
+        Some(result.document().references()),
+    );
+    annotate_provenance(&mut json, &provenance);
+    annotate_blocks(
+        &mut json,
+        &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
+    );
+    annotate_unset_attributes(&mut json, result.document());
+    // Where a manual page's name came from: `manname-id` says it only when the Name
+    // section has an id.
+    if result.document().manname_from_section()
+        && let Some(object) = json.as_object_mut()
+    {
+        object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
+    }
+    annotate_table_cells(&mut json, &table_cell_locations(result.document()));
+    annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
+    Ok(json)
 }
 
 /// Parse a full AsciiDoc document.
@@ -843,8 +852,8 @@ pub fn version() -> String {
 
 /// One `acdc-lint` diagnostic, flattened for the JS envelope. `lint` is the
 /// stable rule id (kebab-case, e.g. `one-sentence-per-line`).
-#[derive(serde::Serialize)]
-struct LintJson {
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LintJson {
     lint: String,
     level: String,
     message: String,
@@ -853,7 +862,7 @@ struct LintJson {
     column: Option<usize>,
 }
 
-fn lint_diag_to_json(d: &acdc_lint::LintDiagnostic) -> LintJson {
+pub(crate) fn lint_diag_to_json(d: &acdc_lint::LintDiagnostic) -> LintJson {
     let (line, column) = d.location().map_or((None, None), |loc| {
         (
             Some(loc.location.start.line as usize),
