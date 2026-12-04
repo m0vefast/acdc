@@ -4114,7 +4114,8 @@
           "middle_name",
           "last_name",
           "initials",
-          "email"
+          "email",
+          "location"
         ],
         "variants": {}
       },
@@ -4142,6 +4143,9 @@
         "email": {
           "policy": "direct-property",
           "upstream": "#/$defs/author/properties/address"
+        },
+        "location": {
+          "policy": "source-state"
         }
       },
       "strict_export_group": "core"
