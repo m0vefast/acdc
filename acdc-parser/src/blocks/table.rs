@@ -155,7 +155,7 @@ fn split_multi_char(line: &str, separator: &str) -> Vec<CellPart> {
 /// quote (`has_unclosed_quote`); a line with no delimiter left closes its cell unless a quote is
 /// still open; blank lines between closed cells are skipped. Lines are read right-stripped, as
 /// asciidoctor's reader prepares them. One record per line its last cell closes on.
-fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<CellPart>> {
+fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8, unclosed_quotes: &mut Vec<usize>) -> Vec<Vec<CellPart>> {
     let bytes = text.as_bytes();
     let blank = |i: usize| bytes.get(i).is_some_and(|&b| crate::is_ruby_space(char::from(b)));
     let mut rows = Vec::new();
@@ -194,7 +194,7 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<Cel
                 at.push(line_end);
                 cell_open = has_unclosed_quote(&buf);
                 if !cell_open {
-                    record.push(csv_cell(&buf, &at, from, base_offset));
+                    record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
                     buf.clear();
                     at.clear();
                     rows.push(std::mem::take(&mut record));
@@ -210,7 +210,7 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<Cel
                 }
                 continue;
             }
-            record.push(csv_cell(&buf, &at, from, base_offset));
+            record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
             buf.clear();
             at.clear();
             cell_open = false;
@@ -219,7 +219,7 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<Cel
         line_from = line_end + 1;
     }
     if !buf.is_empty() {
-        record.push(csv_cell(&buf, &at, from, base_offset));
+        record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
     }
     if !record.is_empty() {
         rows.push(record);
@@ -270,32 +270,39 @@ fn has_unclosed_quote(buf: &[u8]) -> bool {
 /// One CSV cell as asciidoctor closes it (`Table::ParserContext#close_cell`): stripped; a text
 /// opening and closing with a quote unquoted and stripped again, a lone quote read as an empty
 /// cell; runs of quotes squeezed to one. `at` holds each byte's offset in the body, `from` where
-/// the cell's text starts: an empty cell stands there, or right after its opening quote.
-fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize) -> CellPart {
+/// the cell's text starts: an empty cell stands there, or right after its opening quote. A lone
+/// quote's place goes to `unclosed_quotes`.
+fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize, unclosed_quotes: &mut Vec<usize>) -> CellPart {
     let (mut lo, mut hi) = ruby_strip(buf, 0, buf.len());
     let mut empty_at = from;
     let text = buf.get(lo..hi).unwrap_or_default();
     if text == b"\"" {
+        unclosed_quotes.push(base_offset + at.get(lo).copied().unwrap_or(from));
         hi = lo;
     } else if text.starts_with(b"\"") && text.ends_with(b"\"") {
         empty_at = at.get(lo).map_or(from, |&p| p + 1);
         (lo, hi) = ruby_strip(buf, lo + 1, hi - 1);
     }
     let mut content = Vec::new();
-    let mut kept = Vec::new();
+    // Each content byte's source bytes, first to last: a run of quotes squeezed to one is the
+    // whole run, the bytes before its last removed (`CellPart::removed`).
+    let mut kept: Vec<(usize, usize)> = Vec::new();
     for (&b, &p) in buf.iter().zip(at).take(hi).skip(lo) {
         if b == b'"' && content.last() == Some(&b'"') {
+            if let Some(last) = kept.last_mut() {
+                last.1 = p;
+            }
             continue;
         }
         content.push(b);
-        kept.push(p);
+        kept.push((p, p));
     }
-    let Some(&first) = kept.first() else {
+    let Some(&(first, first_end)) = kept.first() else {
         return CellPart::plain(String::new(), base_offset + empty_at);
     };
-    let mut removed = Vec::new();
+    let mut removed = vec![0; first_end - first];
     for (j, pair) in kept.windows(2).enumerate() {
-        if let [a, b] = *pair {
+        if let [(_, a), (_, b)] = *pair {
             removed.extend(std::iter::repeat_n(j + 1, b.saturating_sub(a + 1)));
         }
     }
@@ -1021,6 +1028,9 @@ pub(crate) struct PastRow {
 pub(crate) struct Drops {
     pub(crate) past: Vec<PastRow>,
     pub(crate) short: Option<(usize, usize)>,
+    /// Where a CSV field opens a quote it never closes: asciidoctor reads it as no text
+    /// ("unclosed quote in CSV data; setting cell to empty").
+    pub(crate) unclosed_quotes: Vec<usize>,
 }
 
 /// Adds one copy of `cell` to `row`: a further copy of a `k*` cell already
@@ -1089,8 +1099,13 @@ impl Table<'_> {
             Ok(rows)
         };
         if let (TableFormat::Csv, &[delimiter]) = (format, separator.as_bytes()) {
-            let records =
-                Self::parse_csv_rows_with_positions(text, has_header, base_offset, delimiter);
+            let records = Self::parse_csv_rows_with_positions(
+                text,
+                has_header,
+                base_offset,
+                delimiter,
+                &mut dropped.unclosed_quotes,
+            );
             return by_column_count(records, dropped);
         }
 
@@ -1185,8 +1200,9 @@ impl Table<'_> {
         has_header: &mut bool,
         base_offset: usize,
         delimiter: u8,
+        unclosed_quotes: &mut Vec<usize>,
     ) -> Vec<Vec<ParsedCell>> {
-        let csv_rows = parse_csv_table(text, base_offset, delimiter);
+        let csv_rows = parse_csv_table(text, base_offset, delimiter, unclosed_quotes);
         let mut rows = Vec::new();
 
         for csv_row in csv_rows {
