@@ -1,0 +1,14 @@
+{
+  "about": "CSV and TSV tables whose quoted fields have blanks around them. asciidoctor strips a field (Ruby strip: NUL, tab, LF, VT, FF, CR, space) before it looks for a quote. Read by acdc's asciidoctor differential (asciidoctor_diff_csv_quoted_blanks) and by the page's table writer (web/tests/asciidoc-csv-quoted-blanks-write.test.ts), which derives from `rows` the exact bytes each edit writes. A table is `head`, each row's fields joined by the format's separator {S} on a line of its own, then `foot`; {F} is the format, {L} / {R} the blanks before / after a quoted field. A TSV table skips a tab blank, its separator.",
+  "formats": { "csv": ",", "tsv": "\t" },
+  "blanks": [" ", "  ", "\t", "\u0000", "\u000b", "\u000c"],
+  "places": [["{B}", ""], ["", "{B}"], ["{B}", "{B}"]],
+  "head": "[%header,format={F}]\n|===\n",
+  "rows": [
+    ["h1", "h2", "h3"],
+    ["{L}\"a{S} b\"{R}", "\"c{S} d\"", "e"],
+    ["f", "{L}\"g{S} h\"{R}", "i"],
+    ["{L}j{R}", "k", "{L}l{R}"]
+  ],
+  "foot": "|===\n"
+}
