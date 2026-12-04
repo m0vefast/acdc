@@ -831,6 +831,9 @@ pub struct SourcePositions<'a> {
     starts: Vec<usize>,
     utf16_starts: Vec<usize>,
     read: Option<Vec<usize>>,
+    /// Per line, where it starts in the text as read and in the input; absent when the
+    /// text as read is the input.
+    read_lines: Option<Vec<(usize, usize)>>,
 }
 
 impl<'a> SourcePositions<'a> {
@@ -846,11 +849,39 @@ impl<'a> SourcePositions<'a> {
             let next = starts.get(index + 1).copied().unwrap_or(input.len());
             units += input[start..next].encode_utf16().count();
         }
-        let read = match Preprocessor::normalize(input) {
-            Cow::Borrowed(_) => None,
-            Cow::Owned(text) => Some(text.split('\n').map(|line| line.chars().count()).collect()),
+        let (read, read_lines) = match Preprocessor::normalize(input) {
+            Cow::Borrowed(_) => (None, None),
+            Cow::Owned(text) => {
+                let mut lines = Vec::new();
+                let (mut read_at, mut input_at) = (0, 0);
+                for line in input.lines() {
+                    lines.push((read_at, input_at));
+                    read_at += line.trim_end_matches(crate::is_ruby_space).len() + 1;
+                    input_at += line.len() + input[input_at + line.len()..].find('\n').map_or(0, |n| n + 1);
+                }
+                (Some(text.split('\n').map(|line| line.chars().count()).collect()), Some(lines))
+            }
         };
-        Self { input, starts, utf16_starts, read }
+        Self { input, starts, utf16_starts, read, read_lines }
+    }
+
+    /// The input byte of `offset` in the text as the parser read it, each line's `\r` and
+    /// trailing blanks dropped: the parser's own offsets (`Location::absolute_start`) count
+    /// that text.
+    #[must_use]
+    pub fn input_byte(&self, offset: usize) -> usize {
+        let Some(lines) = &self.read_lines else { return offset };
+        let index = lines.partition_point(|&(read, _)| read <= offset).saturating_sub(1);
+        lines.get(index).map_or(offset, |&(read, input)| input + (offset - read))
+    }
+
+    /// The UTF-16 offset of input byte `byte`.
+    #[must_use]
+    pub fn utf16_at(&self, byte: usize) -> usize {
+        let index = self.starts.partition_point(|&s| s <= byte).saturating_sub(1);
+        let start = self.starts[index].min(byte);
+        self.utf16_starts[index] - self.input[start..self.starts[index]].encode_utf16().count()
+            + self.input[start..byte].encode_utf16().count()
     }
 
     /// The byte offset of the character at `line` and `column` (1-based; columns count
@@ -1991,6 +2022,22 @@ mod tests {
     use super::*;
     use crate::grammar::LineMap;
     use std::ffi::OsStr;
+
+    /// The parser's own offsets count the text as read (each line's `\r` and trailing blanks
+    /// dropped); `input_byte` takes them back to the input, `utf16_at` counts that in UTF-16.
+    #[test]
+    fn parser_offsets_map_back_to_the_input() -> Result<(), Box<dyn std::error::Error>> {
+        let input = "\u{feff}a😀  \r\n\r\nb\t\r\nc";
+        let at = SourcePositions::new(input);
+        let parsed = crate::parse(input, &Options::default())?;
+        let starts: Vec<usize> = parsed.document().blocks().map(|b| at.input_byte(b.location().absolute_start())).collect();
+        assert_eq!(starts, [3, input.find('b').ok_or("b")?]);
+        let read = "\u{feff}a😀\n\nb\nc";
+        assert_eq!(at.input_byte(read.find('c').ok_or("c")?), input.find('c').ok_or("c")?);
+        assert_eq!(at.utf16_at(input.find('b').ok_or("b")?), input.encode_utf16().position(|u| u == u16::from(b'b')).ok_or("b")?);
+        assert_eq!(SourcePositions::new("plain\ntext").input_byte(7), 7);
+        Ok(())
+    }
 
     /// A leading byte order mark is not a character of line 1: positions agree with the
     /// parser's own offsets, which start after it.
