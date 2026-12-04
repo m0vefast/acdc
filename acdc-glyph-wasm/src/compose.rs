@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use acdc_parser::{Options, OptionsBuilder};
+use acdc_parser::OptionsBuilder;
 use serde_json::Value;
 
 use crate::{LintJson, WarningJson};
@@ -37,6 +37,8 @@ pub struct Composed {
     pub document: Value,
     /// The header's marked HTML, absent without a header.
     pub header: Option<String>,
+    /// The units that are items of one list, which the page draws as one list.
+    pub lists: Vec<std::ops::Range<usize>>,
     pub warnings: Vec<WarningJson>,
     pub lint: Vec<LintJson>,
 }
@@ -73,6 +75,14 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         object.remove("blocks");
     }
     let keys: Vec<String> = raw.iter().map(|unit| relative_key(&unit.html)).collect();
+    let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
+    for (index, unit) in raw.iter().enumerate() {
+        let Some(list) = unit.list else { continue };
+        match lists.last_mut() {
+            Some(range) if range.end == index && raw[range.start].list == Some(list) => range.end = index + 1,
+            _ => lists.push(index..index + 1),
+        }
+    }
     let base = input.base_tick.and_then(|tick| base_keys(input.doc_key, tick));
     let from = base.as_deref().map(|old| align(old, &keys));
     let units = raw
@@ -84,15 +94,41 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         })
         .collect();
     remember(input.doc_key, input.tick, keys);
-    let lint = acdc_lint::lint_parsed(input.source, &parsed, &acdc_lint::LintOptions::new(Vec::new()));
     Ok(Composed {
         full: from.is_none(),
         units,
         document,
         header,
+        lists,
         warnings: parsed.warnings().iter().map(crate::warning_to_json).collect(),
-        lint: lint.diagnostics().iter().map(crate::lint_diag_to_json).collect(),
+        lint: lint(input.source, &parsed),
     })
+}
+
+/// Lint of this parse. A problem in included content is shown on each line of
+/// this document that includes the file it came through, once per line
+/// (user decision 2026-12-04).
+fn lint(source: &str, parsed: &acdc_parser::ParseResult) -> Vec<LintJson> {
+    let report = acdc_lint::lint_parsed(source, parsed, &acdc_lint::LintOptions::new(Vec::new()));
+    let mut out: Vec<LintJson> = Vec::new();
+    for diagnostic in report.diagnostics() {
+        let json = crate::lint_diag_to_json(diagnostic);
+        let outermost = diagnostic
+            .location()
+            .and_then(|at| at.location.start.file.as_ref())
+            .and_then(|chain| chain.first());
+        let Some(target) = outermost else {
+            out.push(json);
+            continue;
+        };
+        for directive in parsed.include_directives().iter().filter(|directive| directive.target == *target) {
+            let moved = LintJson { line: Some(directive.line), column: Some(1), ..json.clone() };
+            if !out.contains(&moved) {
+                out.push(moved);
+            }
+        }
+    }
+    out
 }
 
 fn glyph_html(parsed: &acdc_parser::ParseResult, parser: OptionsBuilder<'static>) -> Result<String, String> {
@@ -276,6 +312,8 @@ fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::Source
 struct RawUnit {
     html: String,
     tree: Value,
+    /// For a list item, which list of this frame it belongs to.
+    list: Option<usize>,
 }
 
 fn units_of(
@@ -284,6 +322,7 @@ fn units_of(
     html: &str,
     positions: &acdc_parser::SourcePositions<'_>,
     out: &mut Vec<RawUnit>,
+    lists: &mut usize,
 ) -> Result<(), String> {
     if marked.len() != tree.len() {
         return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
@@ -297,9 +336,9 @@ fn units_of(
             if let Some(object) = heading.as_object_mut() {
                 object.insert("blocks".into(), Value::Array(Vec::new()));
             }
-            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: heading });
+            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: heading, list: None });
             let children = block.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            units_of(&node.children, children, html, positions, out)?;
+            units_of(&node.children, children, html, positions, out, lists)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
             let items = block.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
@@ -313,10 +352,15 @@ fn units_of(
                 if let Some(object) = list.as_object_mut() {
                     object.insert("items".into(), Value::Array(vec![item_tree.clone()]));
                 }
-                out.push(RawUnit { html: format!("{head}{}{tail}", &html[item.open.at.start..item.close.end]), tree: list });
+                out.push(RawUnit {
+                    html: format!("{head}{}{tail}", &html[item.open.at.start..item.close.end]),
+                    tree: list,
+                    list: Some(*lists),
+                });
             }
+            *lists += 1;
         } else {
-            out.push(RawUnit { html: html[whole].to_string(), tree: block.clone() });
+            out.push(RawUnit { html: html[whole].to_string(), tree: block.clone(), list: None });
         }
     }
     Ok(())
@@ -328,7 +372,7 @@ fn split_units(html: &str, document: &Value, source: &str) -> Result<(Option<Str
     let blocks = document.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let positions = acdc_parser::SourcePositions::new(source);
     let mut units = Vec::new();
-    units_of(&marked, blocks, html, &positions, &mut units)?;
+    units_of(&marked, blocks, html, &positions, &mut units, &mut 0)?;
     Ok((header.map(|range| html[range].to_string()), units))
 }
 
@@ -370,6 +414,8 @@ fn unit_start(tree: &Value) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path};
+
+    use acdc_parser::Options;
 
     use super::*;
 
@@ -544,6 +590,9 @@ mod tests {
         let before = "Intro.\n\n. one\n. two\n. three\n\nOutro.\n";
         let full = run(before, "items", None, 1)?;
         assert_eq!(full.units.len(), 5, "{:#?}", full.units);
+        assert_eq!(full.lists, [1..4]);
+        let two = run("* a\n* b\n\n//-\n\n* c\n", "two-lists", None, 1)?;
+        assert_eq!(two.lists, [0..2, 3..4], "{:#?}", two.units);
         let after = "Intro.\n\n. one\n. twoo\n. three\n\nOutro.\n";
         let changed: Vec<usize> = run(after, "items", Some(1), 2)?
             .units
@@ -576,10 +625,6 @@ mod tests {
         assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &serde_json::json!({ "blocks": [] }), "abcd").is_err());
     }
 
-    /// Diagnostics a separate lint reports that the composed lint does not, and
-    /// the reverse, with why. Kept red until the user confirms the table.
-    const LINT_EXCEPTIONS: &[(&str, &str)] = &[];
-
     #[test]
     fn lint_equals_separate_lint() -> TestResult {
         let mut differences = Vec::new();
@@ -590,15 +635,14 @@ mod tests {
             let Ok(report) = acdc_lint::Lintable::lint(text.as_str(), &options) else { continue };
             checked += 1;
             let separate: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
+            if separate.len() != composed.lint.len() {
+                differences.push(format!("doc {n}: {} separate, {} composed", separate.len(), composed.lint.len()));
+            }
             for d in separate.iter().filter(|d| !composed.lint.contains(d)) {
-                if !LINT_EXCEPTIONS.iter().any(|(lint, _)| *lint == d.lint) {
-                    differences.push(format!("doc {n}: only separate: {} {}", d.lint, d.message));
-                }
+                differences.push(format!("doc {n}: only separate: {} {}", d.lint, d.message));
             }
             for d in composed.lint.iter().filter(|d| !separate.contains(d)) {
-                if !LINT_EXCEPTIONS.iter().any(|(lint, _)| *lint == d.lint) {
-                    differences.push(format!("doc {n}: only composed: {} {}", d.lint, d.message));
-                }
+                differences.push(format!("doc {n}: only composed: {} {}", d.lint, d.message));
             }
         }
         assert!(checked > 400, "checked {checked}");
@@ -606,21 +650,39 @@ mod tests {
         Ok(())
     }
 
+    /// A problem inside an included file is shown on each line of this document
+    /// that includes it, once per line (user decision 2026-12-04); everything
+    /// else equals linting this document alone.
     #[test]
-    fn lint_of_a_document_with_includes_equals_separate_lint() -> TestResult {
+    fn lint_of_included_content_moves_to_the_include_line() -> TestResult {
         let dir = std::env::temp_dir().join(format!("compose-lint-{}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let main = "= Doc\n\nFirst sentence. Second sentence.\n\ninclude::part.adoc[]\n\nimage::own.png[]\n";
-        fs::write(dir.join("part.adoc"), "Included one. Included two.\n\nimage::pic.png[]\n").map_err(|e| e.to_string())?;
+        let main = "= Doc\n\nFirst sentence. Second sentence.\n\ninclude::part.adoc[]\n\nimage::own.png[]\n\ninclude::part.adoc[]\n\ninclude::outer.adoc[]\n";
+        fs::write(dir.join("part.adoc"), "Included one.\n\nimage::pic.png[]\n").map_err(|e| e.to_string())?;
+        fs::write(dir.join("outer.adoc"), "Outer.\n\ninclude::inner.adoc[]\n").map_err(|e| e.to_string())?;
+        fs::write(dir.join("inner.adoc"), "image::deep.png[]\n").map_err(|e| e.to_string())?;
         let file = dir.join("main.adoc");
         let composed = compose(
             &ComposeInput { source: main, file: file.to_str(), doc_key: "lint-include", base_tick: None, tick: 1 },
             builder(),
         )?;
         let report = acdc_lint::Lintable::lint(main, &acdc_lint::LintOptions::new(Vec::new())).map_err(|e| e.to_string())?;
-        let separate: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
+        let mut expected: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
+        let alt = |line| LintJson {
+            lint: "image-alt-text".into(),
+            level: "warn".into(),
+            message: "image is missing alt text".into(),
+            help: Some("add positional alt text or an `alt=` attribute".into()),
+            line: Some(line),
+            column: Some(1),
+        };
+        expected.extend([alt(5), alt(9), alt(11)]);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(composed.lint, separate);
+        let mut got = composed.lint.clone();
+        let order = |d: &LintJson| (d.line, d.column, d.lint.clone(), d.message.clone());
+        got.sort_by_key(order);
+        expected.sort_by_key(order);
+        assert_eq!(got, expected);
         Ok(())
     }
 }

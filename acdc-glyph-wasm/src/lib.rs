@@ -752,6 +752,67 @@ pub fn parse_block_with_resolver(
     document_envelope(source, Some(&virtual_current_file), options)
 }
 
+/// One parse per keystroke for the page: the tree, acdc's marked HTML and lint,
+/// cut into units, handing back only the units whose HTML changed since the frame
+/// the page shows (`base_tick`, from the page's `renderedTick`).
+///
+/// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
+/// - `doc_key`: names the document, so a frame of another document is never a base.
+///
+/// Returns `{ ok: true, full, units, document, header, lists, warnings, lint }`, each unit
+/// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html }`, each list
+/// `[first, end)` unit indices; or `{ ok: false, error }`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn compose_document(
+    source: &str,
+    safe_mode: Option<String>,
+    attributes: Option<js_sys::Object>,
+    file: Option<String>,
+    resolver: Option<js_sys::Function>,
+    doc_key: &str,
+    base_tick: Option<u32>,
+    tick: u32,
+) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    let mut builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
+    if let Some(callback) = resolver {
+        builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
+    }
+    let input = compose::ComposeInput { source, file: file.as_deref(), doc_key, base_tick, tick };
+    match compose::compose(&input, builder) {
+        Ok(composed) => {
+            let units: Vec<serde_json::Value> = composed
+                .units
+                .into_iter()
+                .map(|unit| match unit {
+                    compose::Unit::Kept { index, from, start } => {
+                        serde_json::json!({ "index": index, "kept": true, "from": from, "start": start })
+                    }
+                    compose::Unit::Changed { index, tree, html } => {
+                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html })
+                    }
+                })
+                .collect();
+            let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
+            to_js(&serde_json::json!({
+                "ok": true,
+                "full": composed.full,
+                "units": units,
+                "document": composed.document,
+                "header": composed.header,
+                "lists": lists,
+                "warnings": composed.warnings,
+                "lint": composed.lint,
+            }))
+        }
+        Err(e) => err_envelope(e),
+    }
+}
+
 /// Parse a full AsciiDoc document and render it to HTML: embedded unless `embedded` is
 /// `false`, which renders the standalone page with its header.
 ///
