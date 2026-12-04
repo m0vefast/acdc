@@ -68,9 +68,9 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         None => acdc_parser::parse(input.source, &options),
     }
     .map_err(|e| e.to_string())?;
-    let html = glyph_html(&parsed, parser)?;
+    let html = utf16_markers(&glyph_html(&parsed, parser)?, &acdc_parser::SourcePositions::new(input.source));
     let mut document = crate::document_json(&parsed, input.source)?;
-    let (header, raw) = split_units(&html, &document, input.source)?;
+    let (header, raw) = split_units(&html, &document)?;
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
@@ -144,6 +144,26 @@ fn glyph_html(parsed: &acdc_parser::ParseResult, parser: OptionsBuilder<'static>
             &acdc_converters_html::RenderOptions { embedded: true, glyph_export: true, ..Default::default() },
         )
         .map_err(|e| format!("render: {e}"))
+}
+
+/// `html` with every main-file marker's span counted as the tree counts: UTF-16 offsets of
+/// the caller's text (the parser's own offsets count the text as read, lines trimmed).
+fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> String {
+    let at = |byte: usize| positions.utf16_at(positions.input_byte(byte));
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    for c in comments(html) {
+        let (Some((s, e)), None) = (c.numbers, c.chain) else { continue };
+        out.push_str(&html[last..c.at.start]);
+        last = c.at.end;
+        if c.kind.is_empty() {
+            out.push_str(&format!("<!--{} {} {}-->", c.tag, at(s), at(e)));
+        } else {
+            out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind, at(s), at(e)));
+        }
+    }
+    out.push_str(&html[last..]);
+    out
 }
 
 fn base_keys(doc_key: &str, tick: u32) -> Option<Vec<String>> {
@@ -270,17 +290,16 @@ fn marked_tree(html: &str) -> Result<(Option<std::ops::Range<usize>>, Vec<Marked
     Ok((header, top))
 }
 
-/// The source byte a serialized location starts at, and its include chain.
-fn tree_start(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> (Option<usize>, Vec<String>) {
+/// The UTF-16 offset a serialized location starts at, and its include chain.
+fn tree_start(tree: &Value) -> (Option<usize>, Vec<String>) {
     let start = tree.get("location").and_then(|l| l.get(0));
     let chain = start
         .and_then(|s| s.get("file"))
         .and_then(Value::as_array)
         .map(|files| files.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    let number = |key: &str| start.and_then(|s| s.get(key)).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
-    let byte = number("line").zip(number("col")).and_then(|(line, col)| positions.byte(line, col));
-    (byte, chain)
+    let offset = start.and_then(|s| s.get("offset")).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    (offset, chain)
 }
 
 fn decode_chain(chain: &str) -> Vec<String> {
@@ -291,11 +310,11 @@ fn decode_chain(chain: &str) -> Vec<String> {
 }
 
 /// The marker and the tree node it is paired with stand at the same place.
-fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Result<(), String> {
-    let (byte, chain) = tree_start(tree, positions);
+fn check_pair(marked: &Marked<'_>, tree: &Value) -> Result<(), String> {
+    let (offset, chain) = tree_start(tree);
     let marker_chain = marked.open.chain.map(decode_chain).unwrap_or_default();
     let same = if chain.is_empty() {
-        marker_chain.is_empty() && byte.is_some() && byte == marked.open.numbers.map(|(s, _)| s)
+        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| s)
     } else {
         chain == marker_chain
     };
@@ -303,7 +322,7 @@ fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::Source
         Ok(())
     } else {
         Err(format!(
-            "marker {} {} {:?} does not pair with the tree node at byte {byte:?} chain {chain:?}",
+            "marker {} {} {:?} does not pair with the tree node at {offset:?} chain {chain:?}",
             marked.open.tag, marked.open.kind, marked.open.numbers
         ))
     }
@@ -320,7 +339,6 @@ fn units_of(
     marked: &[Marked<'_>],
     tree: &[Value],
     html: &str,
-    positions: &acdc_parser::SourcePositions<'_>,
     out: &mut Vec<RawUnit>,
     lists: &mut usize,
 ) -> Result<(), String> {
@@ -328,7 +346,7 @@ fn units_of(
         return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
     }
     for (node, block) in marked.iter().zip(tree) {
-        check_pair(node, block, positions)?;
+        check_pair(node, block)?;
         let whole = node.open.at.start..node.close.end;
         if node.open.kind == "Section" {
             let heading_end = node.children.first().map_or(node.close.start, |child| child.open.at.start);
@@ -338,7 +356,7 @@ fn units_of(
             }
             out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: heading, list: None });
             let children = block.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            units_of(&node.children, children, html, positions, out, lists)?;
+            units_of(&node.children, children, html, out, lists)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
             let items = block.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
@@ -347,7 +365,7 @@ fn units_of(
             let head = &html[node.open.at.start..node.children[0].open.at.start];
             let tail = &html[node.children[node.children.len() - 1].close.end..node.close.end];
             for (item, item_tree) in node.children.iter().zip(items) {
-                check_pair(item, item_tree, positions)?;
+                check_pair(item, item_tree)?;
                 let mut list = block.clone();
                 if let Some(object) = list.as_object_mut() {
                     object.insert("items".into(), Value::Array(vec![item_tree.clone()]));
@@ -367,12 +385,11 @@ fn units_of(
 }
 
 /// The header's marked HTML and the units, each paired with its tree node.
-fn split_units(html: &str, document: &Value, source: &str) -> Result<(Option<String>, Vec<RawUnit>), String> {
+fn split_units(html: &str, document: &Value) -> Result<(Option<String>, Vec<RawUnit>), String> {
     let (header, marked) = marked_tree(html)?;
     let blocks = document.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    let positions = acdc_parser::SourcePositions::new(source);
     let mut units = Vec::new();
-    units_of(&marked, blocks, html, &positions, &mut units, &mut 0)?;
+    units_of(&marked, blocks, html, &mut units, &mut 0)?;
     Ok((header.map(|range| html[range].to_string()), units))
 }
 
@@ -620,9 +637,32 @@ mod tests {
         Ok(())
     }
 
+    /// Marker numbers are UTF-16 offsets of the caller's text, as the tree's: a line's `\r`,
+    /// its trailing blanks, a byte order mark and characters outside the BMP move nothing.
+    #[test]
+    fn markers_count_the_callers_text_in_utf16() -> TestResult {
+        let source = "\u{feff}中文 😀 one.  \r\n\r\n* item 😀 \r\n* two\t\r\n\r\nLast line\u{2028}same.";
+        let composed = run(source, "utf16", None, 1)?;
+        let mut checked = 0;
+        for unit in &composed.units {
+            let Unit::Changed { tree, html, .. } = unit else { return Err("full frame".into()) };
+            let first = comments(html).find(|c| c.tag == "L" || (c.tag == "B" && !LIST_KINDS.contains(&c.kind)));
+            let at = first.and_then(|c| c.numbers).map(|(s, _)| s);
+            assert_eq!(at, unit_start(tree), "{html}");
+            for c in comments(html).filter(|c| c.tag == "T") {
+                let (s, e) = c.numbers.ok_or("run without numbers")?;
+                let text: String = source.encode_utf16().skip(s).take(e + 1 - s).map(|u| char::from_u32(u32::from(u)).unwrap_or('?')).collect();
+                assert!(!text.starts_with(char::is_whitespace) && !text.ends_with('\r'), "{text:?} in {html}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 4, "two paragraphs, two list items");
+        Ok(())
+    }
+
     #[test]
     fn markers_that_do_not_pair_are_an_error() {
-        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &serde_json::json!({ "blocks": [] }), "abcd").is_err());
+        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &serde_json::json!({ "blocks": [] })).is_err());
     }
 
     #[test]
