@@ -523,6 +523,7 @@ impl<'doc> From<DocumentRef<'doc>> for Document<'doc> {
                         last_name: author.last_name,
                         initials: author.initials,
                         email: author.email,
+                        location: author.location.clone(),
                     })
                     .collect(),
                 revision: header.revision.clone(),

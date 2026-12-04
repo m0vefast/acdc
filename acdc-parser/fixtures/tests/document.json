@@ -25,14 +25,34 @@
         "middlename": "R.",
         "lastname": "Lee",
         "initials": "LRL",
-        "address": "kismet@asciidoctor.org"
+        "address": "kismet@asciidoctor.org",
+        "location": [
+          {
+            "line": 3,
+            "col": 1
+          },
+          {
+            "line": 3,
+            "col": 43
+          }
+        ]
       },
       {
         "firstname": "Norberto",
         "middlename": "M.",
         "lastname": "Lopes",
         "initials": "NML",
-        "address": "nlopesml@gmail.com"
+        "address": "nlopesml@gmail.com",
+        "location": [
+          {
+            "line": 3,
+            "col": 46
+          },
+          {
+            "line": 3,
+            "col": 83
+          }
+        ]
       }
     ],
     "revision": {

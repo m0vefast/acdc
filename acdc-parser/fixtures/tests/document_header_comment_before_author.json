@@ -23,7 +23,17 @@
       {
         "firstname": "Roberto",
         "lastname": "Avanzi",
-        "initials": "RA"
+        "initials": "RA",
+        "location": [
+          {
+            "line": 4,
+            "col": 1
+          },
+          {
+            "line": 4,
+            "col": 14
+          }
+        ]
       }
     ],
     "location": [

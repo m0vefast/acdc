@@ -671,6 +671,9 @@ peg::parser! {
             = !document_attribute_match() !comment()
               start:position!() author_line:$([^'\n']+) end:position!() {?
                 let substituted_cow = apply_attribute_substitutions(author_line.trim(), HEADER, &state.document_attributes);
+                // The authors sit in the source only when no reference was replaced.
+                let written_at = matches!(substituted_cow, Cow::Borrowed(_))
+                    .then(|| start + author_line.len() - author_line.trim_start().len());
                 // Intern any owned substitution result so the downstream
                 // `authors()` parse can yield `Author<'input>` that outlives
                 // this action block.
@@ -687,7 +690,7 @@ peg::parser! {
                 // line; when it doesn't parse as structured "firstname [middle] [last]
                 // [<email>]" authors (e.g. it contains parentheses, commas, or an
                 // "Author:" prefix), the whole line becomes a single author's full name.
-                let authors = if let Ok(authors) = document_parser::authors(substituted, &mut temp_state) {
+                let located = if let Ok(authors) = document_parser::located_authors(substituted, &mut temp_state) {
                     tracing::debug!("Parsed authors from line");
                     authors
                 } else {
@@ -697,8 +700,15 @@ peg::parser! {
                         WarningKind::NonStandardAuthorLine { line: substituted.to_string() },
                         Some(location),
                     ));
-                    vec![Author::new(state.arena, substituted, None, None)]
+                    vec![(Author::new(state.arena, substituted, None, None), (0, substituted.len()))]
                 };
+                let authors: Vec<Author<'input>> = located
+                    .into_iter()
+                    .map(|(mut author, (s, e))| {
+                        author.location = written_at.map(|base| state.create_block_location(s, e, base));
+                        author
+                    })
+                    .collect();
                 // Following entries may reference author metadata, but cannot
                 // change the substitutions already applied to this author line.
                 register_author_attrs(&authors, Rc::make_mut(&mut state.document_attributes));
@@ -706,8 +716,19 @@ peg::parser! {
             }
 
         pub(in crate::grammar::document) rule authors() -> Vec<Author<'input>>
-            = authors:(author() ++ (";" whitespace()*)) {
+            = authors:located_authors() {
+                authors.into_iter().map(|(author, _)| author).collect()
+            }
+
+        /// Each author with where it is written in the line: its name through its address.
+        pub(in crate::grammar::document) rule located_authors() -> Vec<(Author<'input>, (usize, usize))>
+            = authors:(located_author() ++ (";" whitespace()*)) {
                 authors
+            }
+
+        rule located_author() -> (Author<'input>, (usize, usize))
+            = start:position!() author:author() end:position!() {
+                (author, (start, end))
             }
 
         /// Parse an author in various formats:

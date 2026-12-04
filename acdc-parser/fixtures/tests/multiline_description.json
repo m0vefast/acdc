@@ -24,7 +24,17 @@
         "firstname": "Kismet",
         "lastname": "Lee",
         "initials": "KL",
-        "address": "kismet@asciidoctor.org"
+        "address": "kismet@asciidoctor.org",
+        "location": [
+          {
+            "line": 2,
+            "col": 1
+          },
+          {
+            "line": 2,
+            "col": 35
+          }
+        ]
       }
     ],
     "location": [

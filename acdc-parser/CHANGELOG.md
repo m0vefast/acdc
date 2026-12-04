@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Each author the author line writes carries the source span it is written at,
+  from its name through its address. An author from an attribute entry, or from
+  an author line that replaced an attribute reference, has none: its text is not
+  the bytes written there.
+- Text in a table cell that starts with an escaped separator (`\|`, `\:` in a
+  delimiter-separated table, a doubled quote in CSV) starts at the backslash or
+  first quote, so the escape and the character it draws are one span. Text after
+  a quote's `>` prefix, a list item's continuation indent, or a line comment a
+  cell runs over keeps its place.
 - Counters follow Asciidoctor: `{counter:name}` draws the counter's next value
   and `{counter2:name}` advances it without drawing. A counter starts at its
   seed (`{counter:name:a}`) or 1, goes on from its attribute's value when that

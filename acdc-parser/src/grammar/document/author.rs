@@ -86,6 +86,7 @@ fn ingest_author_attribute<'a>(
             last_name: arena.alloc_str(a.last_name),
             initials: arena.alloc_str(a.initials),
             email: a.email.map(|e| &*arena.alloc_str(e)),
+            location: None,
         })
         .collect();
 

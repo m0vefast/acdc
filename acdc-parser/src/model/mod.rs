@@ -297,6 +297,11 @@ pub struct Author<'a> {
     pub(crate) initials: &'a str,
     #[serde(skip_serializing_if = "Option::is_none", rename = "address")]
     pub(crate) email: Option<&'a str>,
+    /// Where the author line writes this author, its name through its address. Absent
+    /// when the line replaced an attribute reference or the author came from an attribute
+    /// entry, since the text is then not the bytes written there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) location: Option<Location>,
 }
 
 impl<'a> Header<'a> {
@@ -445,6 +450,7 @@ impl<'a> Author<'a> {
             last_name,
             initials,
             email: None,
+            location: None,
         }
     }
 
@@ -493,6 +499,7 @@ impl<'a> Author<'a> {
                 }),
             initials: arena.alloc_str(&initials),
             email: None,
+            location: None,
         }
     }
 

@@ -24,7 +24,17 @@
         "firstname": "Alice",
         "lastname": "Smith",
         "initials": "AS",
-        "address": "updated@example.org"
+        "address": "updated@example.org",
+        "location": [
+          {
+            "line": 7,
+            "col": 1
+          },
+          {
+            "line": 7,
+            "col": 31
+          }
+        ]
       }
     ],
     "location": [

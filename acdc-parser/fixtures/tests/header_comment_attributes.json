@@ -23,7 +23,17 @@
       {
         "firstname": "Correct",
         "lastname": "Author",
-        "initials": "CA"
+        "initials": "CA",
+        "location": [
+          {
+            "line": 14,
+            "col": 1
+          },
+          {
+            "line": 14,
+            "col": 14
+          }
+        ]
       }
     ],
     "revision": {
