@@ -124,6 +124,8 @@ pub struct IncludeDirective {
     /// `resolved_target` lexically normalized — `.` and empty components dropped, `..`
     /// collapsed, `/`-separated — relative to the document's folder unless absolute.
     pub path: String,
+    /// `resolved_target` names a URI, which the include loader is never asked for.
+    pub uri: bool,
 }
 
 /// A conditional decision made while reading the source, before block parsing.
