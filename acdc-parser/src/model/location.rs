@@ -102,8 +102,10 @@ pub(crate) struct SourceRange {
     pub(crate) column_shift: isize,
     /// For text the preprocessor drew in place of a construct (an include not read,
     /// drawn as a link): the construct's line in the origin file and the drawn
-    /// text. Every position in the drawn text stays within that line; what follows
-    /// the drawn text follows the line.
+    /// text. A drawn text that ends with the line as written (an include not read:
+    /// a lead, then the directive) is at the line's bytes where it shows them and at
+    /// the line's start in its lead; any other drawn text stands for the whole line.
+    /// What follows the drawn text follows the line.
     pub(crate) stands_for: Option<StandsFor>,
 }
 
@@ -114,6 +116,8 @@ pub(crate) struct StandsFor {
     last_column: u32,
     drawn_bytes: usize,
     drawn_last_column: u32,
+    /// The drawn text ends with the line as written.
+    shows_line: bool,
 }
 
 impl StandsFor {
@@ -124,7 +128,19 @@ impl StandsFor {
             last_column: columns(line),
             drawn_bytes: drawn.len(),
             drawn_last_column: columns(drawn),
+            shows_line: !line.is_empty() && drawn.ends_with(line),
         }
+    }
+
+    /// The drawn bytes before the line shows, when it does.
+    fn lead_bytes(&self) -> Option<usize> {
+        self.shows_line.then(|| self.drawn_bytes - self.bytes)
+    }
+
+    /// The drawn columns before the line shows, when it does.
+    fn lead_columns(&self) -> Option<u32> {
+        self.shows_line
+            .then(|| self.drawn_last_column - self.last_column)
     }
 }
 
@@ -150,9 +166,15 @@ impl SourceRange {
     pub(crate) fn gaps(ranges: &[SourceRange], len: usize) -> Vec<usize> {
         let origin = |offset: usize| {
             let range = Self::find_containing(ranges, offset);
-            let drawn = range.filter(|range| range.stands_for.is_some()).map(std::ptr::from_ref);
+            let drawn = range
+                .filter(|range| range.stands_for.is_some())
+                .map(std::ptr::from_ref);
             range.map_or((&[][..], offset, drawn), |range| {
-                (range.file_chain.as_slice(), range.source_offset(offset), drawn)
+                (
+                    range.file_chain.as_slice(),
+                    range.source_offset(offset),
+                    drawn,
+                )
             })
         };
         let mut gaps: Vec<usize> = ranges
@@ -179,13 +201,20 @@ impl SourceRange {
     /// For a span lying wholly inside text drawn in place of a construct, the
     /// construct's line: its first and last byte offsets and columns.
     #[must_use]
-    pub(crate) fn drawn_construct(&self, start: usize, end: usize) -> Option<((usize, u32), (usize, u32))> {
-        let line = self.stands_for?;
+    pub(crate) fn drawn_construct(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Option<((usize, u32), (usize, u32))> {
+        let line = self.stands_for.filter(|line| !line.shows_line)?;
         let drawn_end = self.start_offset + line.drawn_bytes;
         (start >= self.start_offset && end < drawn_end).then(|| {
             (
                 (self.source_start_offset, 1),
-                (self.source_start_offset + line.bytes.saturating_sub(1), line.last_column.max(1)),
+                (
+                    self.source_start_offset + line.bytes.saturating_sub(1),
+                    line.last_column.max(1),
+                ),
             )
         })
     }
@@ -197,6 +226,8 @@ impl SourceRange {
         let within = self.stands_for.map_or(within, |line| {
             if within >= line.drawn_bytes {
                 line.bytes + (within - line.drawn_bytes)
+            } else if let Some(lead) = line.lead_bytes() {
+                within.saturating_sub(lead)
             } else if within + 1 == line.drawn_bytes {
                 line.bytes.saturating_sub(1)
             } else {
@@ -212,6 +243,8 @@ impl SourceRange {
         self.stands_for.map_or(column, |line| {
             if column > line.drawn_last_column {
                 line.last_column + (column - line.drawn_last_column)
+            } else if let Some(lead) = line.lead_columns() {
+                column.saturating_sub(lead).max(1)
             } else if column == line.drawn_last_column {
                 line.last_column.max(1)
             } else {
