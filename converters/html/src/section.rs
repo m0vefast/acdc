@@ -25,7 +25,10 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         let data = section;
 
         let is_index_section = data.kind() == SectionKind::Index;
-        let render_catalog = is_index_section && converter.generate_index();
+        // Asciidoctor's HTML converter draws no catalog; Glyph's export follows it.
+        let render_catalog = is_index_section
+            && converter.generate_index()
+            && !self.render_options.glyph_export;
 
         self.render_section_header(traversal, data)?;
 

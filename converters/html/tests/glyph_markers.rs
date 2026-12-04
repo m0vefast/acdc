@@ -522,6 +522,22 @@ fn sections_and_preamble_are_flat_in_glyph_export() -> Result<(), Error> {
     Ok(())
 }
 
+/// Asciidoctor's HTML converter draws an index section's own blocks and no generated
+/// catalog; Glyph's export does the same.
+#[test]
+fn no_generated_index_catalog_in_glyph_export() -> Result<(), Error> {
+    let mut with_catalog = 0;
+    for (path, parsed) in corpus()? {
+        let html = render(parsed.document(), true)?;
+        assert!(!html.contains("class=\"indexterms\"") && !html.contains("class=\"indexletter\""), "{}: {html}", path.display());
+        if render(parsed.document(), false)?.contains("class=\"indexterms\"") {
+            with_catalog += 1;
+        }
+    }
+    assert!(with_catalog >= 10, "{with_catalog} documents draw a catalog in standard output");
+    Ok(())
+}
+
 fn typing_document() -> String {
     let units: [&str; 22] = [
         "= Typed Document\nAuthor Name\n:toc:\n\n",
