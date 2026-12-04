@@ -259,6 +259,14 @@
           "type": "string",
           "const": "section"
         },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "number": {
+          "type": "string",
+          "minLength": 1
+        },
         "blocks": {
           "$ref": "#/$defs/sectionBody"
         }
@@ -1934,6 +1942,10 @@
               "type": "null"
             }
           ]
+        },
+        "number": {
+          "type": "string",
+          "minLength": 1
         },
         "location": {
           "$ref": "#/$defs/location"

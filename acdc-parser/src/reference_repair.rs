@@ -67,7 +67,7 @@ impl<'a> ReferenceVisitor<'a> for RebuiltReferences<'a> {
                 section.title.clone(),
                 section.level,
                 label.cloned(),
-                section.kind,
+                (section.kind, section.chapter),
                 section.heading_location.clone(),
             );
             entry.occurrence = Some(occurrence);

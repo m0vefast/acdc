@@ -123,6 +123,10 @@ pub(super) fn registration(
                 .unwrap_or(Value::Null),
         );
     }
+    // The number a cross-reference quotes: past `sectnumlevels` the heading shows none.
+    if let Some(number) = reference.section_number() {
+        result.insert("number".into(), number.into());
+    }
     metadata::location(&mut result, &reference.location, path)?;
     Ok(Value::Object(result))
 }

@@ -13,6 +13,7 @@ require 'asciidoctor'
 require 'json'
 require 'logger'
 require 'cgi'
+require 'rouge'
 
 $stdout.sync = true
 
@@ -37,7 +38,8 @@ module Inlines
   SPANS = { 'strong' => 'strong', 'em' => 'emphasis', 'code' => 'code', 'mark' => 'mark',
             'sub' => 'subscript', 'sup' => 'superscript' }.freeze
 
-  def self.parse(html)
+  # `unwrap`: span classes whose span is presentation only; its content stands in its place.
+  def self.parse(html, unwrap = [])
     root = { children: [] }
     stack = [root]
     pos = 0
@@ -65,12 +67,17 @@ module Inlines
         owner[:target] ||= CGI.unescapeHTML(attr(attrs, 'src') || '')
       elsif macro || SPANS.key?(tag) || tag == 'a' || tag == 'span'
         node = { tag: tag, attrs: attrs, macro: macro, children: [] }
+        node[:unwrap] = true if tag == 'span' && !macro && unwrap.include?(attr(attrs, 'class'))
         stack.last[:children] << node
         stack << node
       end
     end
     text(stack.last, html[pos..])
-    root[:children].map { |c| to_asg(c) }.compact
+    asg(root[:children])
+  end
+
+  def self.asg(children)
+    children.flat_map { |c| c[:unwrap] ? asg(c[:children]) : [to_asg(c)] }.compact
   end
 
   # Inline macros Asciidoctor draws as markup: the tag and class that mark each.
@@ -108,7 +115,7 @@ module Inlines
     when 'icon' then return { 'name' => 'icon', 'target' => node[:target] || plain(node).delete_prefix('[').delete_suffix(']') }
     when String then return { 'name' => node[:macro] }
     end
-    inlines = node[:children].map { |c| to_asg(c) }.compact
+    inlines = asg(node[:children])
     case node[:tag]
     when 'a'
       href = CGI.unescapeHTML(attr(node[:attrs], 'href') || '')
@@ -148,6 +155,34 @@ module Blocks
     out
   end
 
+  # A highlighter adds presentation only (syntax_highlighter/rouge.rb): a span per token, a
+  # span per highlighted line and, with `linenums`, a table whose code column holds the
+  # listing. Its markup is unwrapped so the listing reads as its text; what the substitutions
+  # after it did to that text stays (Glyph DECISIONS 444).
+  HIGHLIGHT_SPANS = begin
+    names = ['hll']
+    Rouge::Token.each_token { |token| names << token.shortname unless token.shortname.empty? }
+    names.freeze
+  end
+
+  def self.highlighted?(node)
+    node.style == 'source' && (highlighter = node.document.syntax_highlighter) && highlighter.highlight?
+  end
+
+  def self.unhighlight(html)
+    html[%r{\A<table class="linenotable">.*?<td class="code"><pre>(.*)</pre></td></tr></tbody></table>\z}m, 1] || html
+  end
+
+  # The number the html5 converter draws before a section title, without punctuation
+  # (converter/html5.rb:385-399): an appendix's letter from its caption, otherwise the
+  # section's number when numbered and within `sectnumlevels`.
+  def self.shown_number(node)
+    return node.numeral if node.caption
+    return unless node.numbered && node.level <= (node.document.attr 'sectnumlevels', 3).to_i
+
+    node.sectnum('.', false)
+  end
+
   # The ASG has no preamble node: its blocks are the document's own.
   def self.children(node)
     node.blocks.flat_map { |b| b.context == :preamble ? children(b) : [block(b)] }
@@ -164,8 +199,13 @@ module Blocks
     node.title if node.title?
     case node.context
     when :section
-      common(node, { 'name' => 'section', 'level' => node.level, 'title' => Inlines.parse(node.title),
-                     'blocks' => children(node) })
+      out = { 'name' => 'section', 'level' => node.level, 'title' => Inlines.parse(node.title) }
+      # A special section's name is its style; a section inside one inherits `special`
+      # (section.rb:49) but keeps the ordinary name `section` (parser.rb:1615-1626).
+      out['kind'] = node.sectname if node.special && node.sectname != 'section'
+      number = shown_number(node)
+      out['number'] = number if number
+      common(node, out.merge('blocks' => children(node)))
     when :floating_title
       common(node, { 'name' => 'heading', 'level' => node.level })
     when *LEAF.keys
@@ -173,6 +213,8 @@ module Blocks
       # its converted content, where callouts are `<b class="conum">`.
       inlines = if %i[pass stem].include?(node.context)
                   [{ 'name' => 'text', 'value' => node.source }]
+                elsif highlighted?(node)
+                  Inlines.parse(unhighlight(node.content.to_s), HIGHLIGHT_SPANS)
                 else
                   Inlines.parse(node.content.to_s)
                 end
@@ -305,3 +347,6 @@ $stdin.each_line do |line|
   end
   puts reply
 end
+# Loaded by `asciidoctor -r` after `asciidoctor_runtime.rb`: stop before the CLI reads stdin
+# itself. `exit!`: the CLI swallows `exit` inside a required library.
+exit!(0)

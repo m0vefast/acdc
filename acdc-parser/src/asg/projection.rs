@@ -524,15 +524,17 @@ impl<'a, 'doc> Export<'a, 'doc> {
     }
 
     fn section(&mut self, section: &'a Section<'doc>, at: &str) -> Result<Node, Error> {
-        for (present, property) in [
-            (section.kind != SectionKind::Normal, "kind"),
-            (!section.numbering_is_disabled(), "numbering"),
-        ] {
-            if present {
-                return Err(unsupported(
-                    &pointer(at, property),
-                    "section category or numbering requires a defined semantic mapping",
-                ));
+        if self.profile == Profile::Upstream {
+            for (present, property) in [
+                (section.kind != SectionKind::Normal, "kind"),
+                (!section.numbering_is_disabled(), "numbering"),
+            ] {
+                if present {
+                    return Err(unsupported(
+                        &pointer(at, property),
+                        "section category or numbering requires a defined semantic mapping",
+                    ));
+                }
             }
         }
         if !section.title.is_present() {
@@ -554,7 +556,18 @@ impl<'a, 'doc> Export<'a, 'doc> {
                 self.profile,
             )?,
         );
-        result.insert("level".into(), section.level.into());
+        result.insert("level".into(), section.effective_level().into());
+        if self.profile == Profile::Acdc {
+            if section.kind != SectionKind::Normal {
+                let kind = section.kind.as_style().or(section.metadata.style).ok_or_else(|| {
+                    unsupported(&pointer(at, "kind"), "a special section without a style has no name")
+                })?;
+                result.insert("kind".into(), kind.into());
+            }
+            if let Some(number) = section.number() {
+                result.insert("number".into(), number.into());
+            }
+        }
         self.target(
             &section.metadata,
             Some(&section.title),
@@ -661,12 +674,11 @@ impl<'a, 'doc> Export<'a, 'doc> {
                 || reference.caption.as_ref() != target.caption
                 || reference.is_bibliography()
                 || reference.has_automatic_citation()
-                || reference.section_number().is_some()
+                || self.profile == Profile::Upstream && reference.section_number().is_some()
                 || reference.section_category()
                     != target.section.map(|section| {
                         crate::model::section::reference_name(
-                            section.kind,
-                            section.level,
+                            section,
                             value
                                 .attributes
                                 .get("doctype")
@@ -718,7 +730,10 @@ impl<'a, 'doc> Export<'a, 'doc> {
             if entry.title != target.title
                 || entry.level != target.level
                 || entry.kind != target.kind
-                || entry.number().is_some()
+                || match self.profile {
+                    Profile::Upstream => entry.number().is_some(),
+                    Profile::Acdc => entry.number() != target.number(),
+                }
                 || entry.xreflabel.as_ref() != metadata::label(&target.metadata)
             {
                 return Err(unsupported(

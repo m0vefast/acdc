@@ -328,6 +328,12 @@ impl<'doc> SectionRef<'doc> {
         self.node.kind
     }
 
+    /// The level the section stands at, as Asciidoctor gives it (`level` is where it sits).
+    #[must_use]
+    pub fn effective_level(self) -> u8 {
+        self.node.effective_level()
+    }
+
     /// The assigned number without a signifier or presentation punctuation.
     /// This read does not renumber sections after an edit.
     #[must_use]

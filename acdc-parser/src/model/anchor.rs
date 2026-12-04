@@ -238,6 +238,8 @@ pub struct TocEntry<'a> {
     /// The section's structural category (special-section style, or `Normal`).
     /// Converters use it for presentation, such as appendix labels.
     pub(crate) kind: SectionKind,
+    /// A book's abstract: a chapter (`section::classify`).
+    pub(crate) chapter: bool,
     number: Option<SectionNumber>,
     /// Location of the section heading (the cross-reference target).
     pub(crate) location: Location,
@@ -249,7 +251,7 @@ impl<'a> TocEntry<'a> {
         title: Title<'a>,
         level: u8,
         xreflabel: Option<ContentAttribute<'a>>,
-        kind: SectionKind,
+        (kind, chapter): (SectionKind, bool),
         location: Location,
     ) -> Self {
         Self {
@@ -259,9 +261,15 @@ impl<'a> TocEntry<'a> {
             level,
             xreflabel,
             kind,
+            chapter,
             number: None,
             location,
         }
+    }
+
+    /// The level its section stands at, as Asciidoctor gives it (`section::stands_at`).
+    pub(crate) fn effective_level(&self) -> u8 {
+        crate::model::section::stands_at(self.level, self.kind, self.chapter)
     }
 
     pub(super) fn set_number(&mut self, number: Option<SectionNumber>) {
@@ -486,7 +494,7 @@ impl<'a> TocEntry<'a> {
     /// Construct a normal prepared TOC entry without a reference label or assigned number.
     #[must_use]
     pub fn new(id: &'a str, title: Title<'a>, level: u8, location: Location) -> Self {
-        Self::for_section(Some(id), title, level, None, SectionKind::Normal, location)
+        Self::for_section(Some(id), title, level, None, (SectionKind::Normal, false), location)
     }
 
     /// Replace the ID without renaming reference-map keys or editing a heading.
@@ -576,7 +584,7 @@ mod tests {
             Title::default(),
             1,
             None,
-            kind,
+            (kind, false),
             Location::default(),
         )
     }

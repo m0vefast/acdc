@@ -4,7 +4,7 @@ use acdc_converters_core::{
     Doctype, TraversalContext, author_name, document_attribute_text,
     icon::IconMode,
     section::{
-        appendix_number_prefix, effective_section_level, part_number_prefix, section_number_prefix,
+        appendix_number_prefix, part_number_prefix, section_number_prefix,
     },
     visitor::{BlockVisitor, DocumentVisitor, InlineVisitor, is_formatting_span},
 };
@@ -268,11 +268,11 @@ impl<'a> PdfVisitor<'a, '_, '_> {
             self.writer.write_raw_markup("#pagebreak(weak: true)\n\n");
         }
 
-        let level = effective_section_level(section.level(), section.kind());
+        let level = section.effective_level();
         let prefix = section.number().map_or_else(String::new, |number| {
             if section.kind() == SectionKind::Appendix {
                 appendix_number_prefix(number, appendix_caption(traversal))
-            } else if section.level() == 0 && section.kind() == SectionKind::Normal {
+            } else if level == 0 && section.kind() == SectionKind::Normal {
                 part_number_prefix(number, part_signifier(traversal))
             } else {
                 let signifier = (level == 1 && !in_asciidoc_table_cell)

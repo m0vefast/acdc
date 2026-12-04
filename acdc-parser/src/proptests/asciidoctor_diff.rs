@@ -54,7 +54,7 @@ impl Asciidoctor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("could not start the asciidoctor adapter (is asciidoctor installed?): {e}"));
+            .unwrap_or_else(|e| panic!("could not start the `asciidoctor` executable on PATH (asciidoctor 2.0.26 on Ruby 4.0 with rouge): {e}"));
         let stdin = child.stdin.take().expect("adapter stdin");
         let stdout = BufReader::new(child.stdout.take().expect("adapter stdout"));
         Self { child, stdin, stdout }
@@ -65,6 +65,7 @@ impl Asciidoctor {
         writeln!(self.stdin, "{request}").expect("write to the asciidoctor adapter");
         let mut line = String::new();
         self.stdout.read_line(&mut line).expect("read from the asciidoctor adapter");
+        assert!(!line.is_empty(), "the asciidoctor adapter stopped: its stderr above says why");
         let reply: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("adapter reply {line:?}: {e}"));
         let warned = reply["warnings"].as_array().is_some_and(|w| !w.is_empty());
         if reply.get("error").is_some() || warned {
@@ -80,13 +81,13 @@ impl Drop for Asciidoctor {
     }
 }
 
-/// The Ruby that has the `asciidoctor` gem: the one the `asciidoctor` executable
-/// on PATH runs under.
-/// The Ruby that runs the adapter: `ADOC_DIFF_RUBY`, else `ruby` on PATH. It must
-/// `require 'asciidoctor'` with the environment it inherits (`GEM_HOME` / `GEM_PATH`).
+/// The adapter loaded into the `asciidoctor` executable on PATH, after the runtime pin
+/// `tests/asciidoctor_runtime.rb` (Glyph DECISIONS 442): it reads with that executable's Ruby
+/// and gems, or stops and says what it found.
 fn adapter_command(adapter: &Path) -> Command {
-    let mut command = Command::new(std::env::var_os("ADOC_DIFF_RUBY").unwrap_or_else(|| "ruby".into()));
-    command.arg(adapter);
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/asciidoctor_runtime.rb");
+    let mut command = Command::new("asciidoctor");
+    command.arg("-r").arg(runtime).arg("-r").arg(adapter).arg("-");
     command
 }
 
@@ -128,7 +129,8 @@ fn canonical(node: &Value) -> Value {
                 "list" | "break" | "admonition" => &["variant"],
                 "span" => &["variant"],
                 "ref" => &["variant", "target"],
-                "section" | "heading" => &["level", "id"],
+                "section" => &["level", "id", "kind", "number"],
+                "heading" => &["level", "id"],
                 "image" | "audio" | "video" | "icon" => &["target"],
                 "anchor" => &["id"],
                 "text" | "charref" | "raw" => &["value"],
@@ -1285,6 +1287,83 @@ const QUOTE_IN_MACRO_CASES: &[(&str, &str, Option<&str>)] = &[
     ("xref, mark with an id", "p xref:t[Before [#q]##cd## after] tail.\n", QUOTE_HOLDS_BRACKET),
     ("link, quote without a bracket", "p link:https://a.b/x[Before *cd* after] tail.\n", None),
 ];
+
+/// Section kinds and the numbers drawn before titles (Glyph DECISIONS 446): every section style
+/// × numbering off / on / `all`, in an article and in a book, then parts, appendix letters,
+/// number levels and a special section nested in a numbered one.
+fn section_numbering_cases() -> Vec<String> {
+    let styles = [
+        None,
+        Some("preface"),
+        Some("abstract"),
+        Some("dedication"),
+        Some("colophon"),
+        Some("appendix"),
+        Some("glossary"),
+        Some("bibliography"),
+        Some("index"),
+        Some("notes"),
+    ];
+    let mut cases = Vec::new();
+    for doctype in ["article", "book"] {
+        for numbering in ["", ":sectnums:\n", ":sectnums: all\n"] {
+            for style in styles {
+                let head = style.map(|s| format!("[{s}]\n")).unwrap_or_default();
+                // Asciidoctor lets only an appendix, a preface or an abstract hold sections
+                // (parser.rb:355-357, :386).
+                let inner = if matches!(style, None | Some("preface" | "abstract" | "appendix")) {
+                    "=== Styled inner\n\n"
+                } else {
+                    ""
+                };
+                cases.push(format!(
+                    "= Doc\n:doctype: {doctype}\n{numbering}\n== Before\n\n=== Before inner\n\n{head}== Styled\n\n{inner}== After\n"
+                ));
+            }
+        }
+    }
+    cases.extend(SECTION_NUMBERING_SHAPES.iter().map(|src| (*src).to_owned()));
+    cases
+}
+
+const SECTION_NUMBERING_SHAPES: &[&str] = &[
+    "= Doc\n:doctype: book\n:sectnums:\n:partnums:\n\n= Part one\n\n== Chapter\n\n=== Inner\n\n= Part two\n\n== Chapter two\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n= Part one\n\n== Chapter\n\n= Part two\n\n== Chapter two\n",
+    "= Doc\n:doctype: book\n:partnums:\n\n= Part one\n\n== Chapter\n",
+    "= Doc\n:sectnums:\n:sectnumlevels: 1\n\n== One\n\n=== Inner\n",
+    "= Doc\n:sectnums:\n:sectnumlevels: 4\n\n== One\n\n=== Two\n\n==== Three\n\n===== Four\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[appendix]\n== First\n\n=== First inner\n\n[appendix]\n== Second\n\n=== Second inner\n",
+    "= Doc\n:appendix-caption: Annex\n\n[appendix]\n== First\n\n[appendix]\n== Second\n",
+    "= Doc\n:appendix-caption!:\n\n[appendix]\n== First\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[glossary]\n=== Terms\n\n=== After terms\n",
+    "= Doc\n:sectnums: all\n\n== Body\n\n[glossary]\n=== Terms\n",
+    "= Doc\n:sectnums:\n\n== One\n\n:sectnums!:\n\n== Two\n\n:sectnums:\n\n== Three\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[appendix]\n== Lettered\n\n=== Inner\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[abstract]\n= Abstract at part level\n\n== Chapter\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n== Chapter\n\n[abstract]\n=== Nested abstract\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[[sum]]\n[abstract]\n== Summary\n\n== Chapter\n\nSee <<sum>>.\n",
+    // A special section written at part level is a level 1 section (parser.rb:1618).
+    "= Doc\n:doctype: book\n:sectnums:\n\n[preface]\n= Preface\n\n= Part\n\n== Chapter\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n= Part\n\n== Chapter\n\n[appendix]\n= Extra\n\n=== Inner\n",
+    // A chapter or appendix takes its document-wide number when it closes (parser.rb:389).
+    "= Doc\n:doctype: book\n:sectnums:\n\n== One\n\n=== Before\n\n[abstract]\n=== Nested\n\n== Two\n\n=== Inside two\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[appendix]\n== Outer\n\n=== Plain\n\n[appendix]\n=== Inner\n\n=== Later\n\n[appendix]\n== Last\n",
+    // A doctype set after the header is no doctype (Asciidoctor reads it from the header).
+    "= Doc\n:description: d\n\n:doctype: book\n:sectnums:\n\n== Install\n\nSee <<_install>>.\n",
+    "= Doc\n:description: d\n\n:doctype: book\n\n[abstract]\n== Summary\n\n== Body\n",
+    // A manual page's Synopsis section is special, whatever its case (parser.rb:1623-1624).
+    "= cmd(1)\n:doctype: manpage\n\n== NAME\n\ncmd - does things\n\n== SYNOPSIS\n\n*cmd* [_OPTION_]\n\n== DESCRIPTION\n\nText.\n",
+    "= cmd(1)\n:doctype: manpage\n:sectnums:\n\n== NAME\n\ncmd - does things\n\n== Synopsis\n\n*cmd* [_OPTION_]\n\n== Description\n\nText.\n",
+    "= cmd(1)\n:doctype: manpage\n:sectnums: all\n\n== NAME\n\ncmd - does things\n\n== synopsis\n\n*cmd*\n\n== Options\n\nText.\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_section_numbering() {
+    let cases = section_numbering_cases();
+    let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+    differ_table("section kind and number", &cases);
+}
 
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]

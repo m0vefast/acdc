@@ -100,7 +100,7 @@
 #_acdc_toc_entry(<id-5f70726566616365>, 0, [#text("1. ")#text("Preface")])
 #_acdc_toc_entry(<id-5f707265666163655f746f706963>, 1, [#text("1.1. ")#text("Preface Topic")])
 #_acdc_toc_entry(<id-5f6162737472616374>, 0, [#text("2. ")#text("Abstract")])
-#_acdc_toc_entry(<id-5f61627374726163745f746f706963>, 1, [#text("2.1. ")#text("Abstract Topic")])
+#_acdc_toc_entry(<id-5f61627374726163745f746f706963>, 2, [#text("2.1. ")#text("Abstract Topic")])
 #_acdc_toc_entry(<id-5f64656469636174696f6e>, 0, [#text("3. ")#text("Dedication")])
 #_acdc_toc_entry(<id-5f636f6c6f70686f6e>, 0, [#text("4. ")#text("Colophon")])
 #_acdc_toc_entry(<id-5f676c6f7373617279>, 0, [#text("5. ")#text("Glossary")])

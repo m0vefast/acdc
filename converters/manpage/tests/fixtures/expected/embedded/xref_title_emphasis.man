@@ -4,9 +4,9 @@ Default: CHAPTER \fBBOLD\fR; UNNUMBERED CHAPTER; APPENDIX\&.
 .sp
 Basic: CHAPTER \fBBOLD\fR; UNNUMBERED CHAPTER; \fIAppendix\fR\&.
 .sp
-Short: Section 3; UNNUMBERED CHAPTER; Appendix A\&.
+Short: Section 2; UNNUMBERED CHAPTER; Appendix A\&.
 .sp
-Full: Section 3, \(lqChapter \fBbold\fR\(rq; UNNUMBERED CHAPTER; Appendix A, \fIAppendix\fR\&.
+Full: Section 2, \(lqChapter \fBbold\fR\(rq; UNNUMBERED CHAPTER; Appendix A, \fIAppendix\fR\&.
 .sp
 Fallback: CHAPTER \fBBOLD\fR; CHAPTER \fBBOLD\fR\&.
 .sp
@@ -27,7 +27,7 @@ T}
 .sp
 Document short: UNNUMBERED CHAPTER; CHAPTER \fBBOLD\fR\&.
 .sp
-Document full: UNNUMBERED CHAPTER; Section 3, \(lqChapter \fBbold\fR\(rq; \fIAppendix\fR\&.
+Document full: UNNUMBERED CHAPTER; Section 2, \(lqChapter \fBbold\fR\(rq; \fIAppendix\fR\&.
 .sp
 Unset: CHAPTER \fBBOLD\fR; UNNUMBERED CHAPTER; APPENDIX\&.
 .sp
