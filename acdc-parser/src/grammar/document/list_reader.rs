@@ -4,6 +4,8 @@
 //! content (`next_block` over the item's own reader), so a list nested in it
 //! is read again from those lines alone, confined as Asciidoctor confines it.
 
+use std::cell::{Cell, RefCell};
+
 use super::lists::{ListMarker, OrdinaryKey};
 
 /// `ListContinuationMarker`: a `+` line stays one (`ListContinuationString`)
@@ -62,34 +64,57 @@ enum Continuation {
     Frozen,
 }
 
-struct Reader<'a> {
+struct Reader<'a, 's> {
     input: &'a str,
-    lines: Vec<Line>,
+    lines: RefCell<Vec<Line>>,
     next: usize,
+    at: Cell<usize>,
+    ended: Cell<bool>,
+    limit: usize,
+    placeholders: &'s [usize],
+    stop: &'s dyn Fn(&str) -> bool,
 }
 
-impl<'a> Reader<'a> {
+impl<'a, 's> Reader<'a, 's> {
     /// The lines from `start` to `limit`, ending before the first one `stop`
     /// claims for an enclosing reader; an empty line starting at one of
-    /// `placeholders` is still a `ListContinuationPlaceholder`.
-    fn new(input: &'a str, start: usize, limit: usize, placeholders: &[usize], stop: &dyn Fn(&str) -> bool) -> Self {
-        let mut lines = Vec::new();
-        let mut at = start;
-        while at < limit {
-            let end = input[at..limit].find('\n').map_or(limit, |n| at + n);
-            if !lines.is_empty() && stop(&input[at..end]) {
+    /// `placeholders` is still a `ListContinuationPlaceholder`. Lines are cut
+    /// as they are read, never ahead.
+    fn new(input: &'a str, start: usize, limit: usize, placeholders: &'s [usize], stop: &'s dyn Fn(&str) -> bool) -> Self {
+        Self {
+            input,
+            lines: RefCell::new(Vec::new()),
+            next: 0,
+            at: Cell::new(start),
+            ended: Cell::new(false),
+            limit,
+            placeholders,
+            stop,
+        }
+    }
+
+    fn fill_to(&self, index: usize) {
+        let mut lines = self.lines.borrow_mut();
+        while lines.len() <= index && !self.ended.get() {
+            let at = self.at.get();
+            if at >= self.limit {
+                self.ended.set(true);
                 break;
             }
-            let kind = if at == end && placeholders.binary_search(&at).is_ok() { LineKind::Placeholder } else { LineKind::Source };
+            let end = self.input[at..self.limit].find('\n').map_or(self.limit, |n| at + n);
+            if !lines.is_empty() && (self.stop)(&self.input[at..end]) {
+                self.ended.set(true);
+                break;
+            }
+            let kind = if at == end && self.placeholders.binary_search(&at).is_ok() { LineKind::Placeholder } else { LineKind::Source };
             lines.push(Line { start: at, end, kind });
-            at = end + 1;
+            self.at.set(end + 1);
         }
-        Self { input, lines, next: 0 }
     }
 
     /// The end of the last line read and not given back.
     fn consumed_end(&self) -> Option<usize> {
-        self.next.checked_sub(1).map(|last| self.lines[last].end)
+        self.next.checked_sub(1).map(|last| self.lines.borrow()[last].end)
     }
 
     fn text(&self, line: Line) -> &'a str {
@@ -97,7 +122,8 @@ impl<'a> Reader<'a> {
     }
 
     fn peek(&self) -> Option<Line> {
-        self.lines.get(self.next).copied()
+        self.fill_to(self.next);
+        self.lines.borrow().get(self.next).copied()
     }
 
     fn read_line(&mut self) -> Option<Line> {
@@ -108,7 +134,7 @@ impl<'a> Reader<'a> {
 
     fn unshift(&mut self, line: Line) {
         self.next -= 1;
-        self.lines[self.next] = line;
+        self.lines.borrow_mut()[self.next] = line;
     }
 
     /// `Reader#skip_blank_lines`: `None` once no line is left.
@@ -375,7 +401,7 @@ fn comment_line(line: &str) -> bool {
 /// Lines after a `+` that are block metadata for no block: titles, attribute
 /// lines and attribute entries, with comments and empty lines between them. An
 /// entry continued on the next line (` \`) is not metadata a sibling can end.
-fn dangling_metadata(reader: &Reader<'_>, lines: &[Line]) -> bool {
+fn dangling_metadata(reader: &Reader<'_, '_>, lines: &[Line]) -> bool {
     let metadata = |text: &str| block_title(text) || block_attribute_line(text) || (attribute_entry(text) && !text.ends_with(" \\"));
     lines.iter().any(|&line| metadata(reader.text(line)))
         && lines.iter().all(|&line| {
@@ -405,7 +431,7 @@ fn is_sibling(line: &str, kind: Kind, trait_: ListMarker<'_>) -> bool {
 }
 
 fn read_lines_for_list_item(
-    reader: &mut Reader<'_>,
+    reader: &mut Reader<'_, '_>,
     kind: Kind,
     trait_: ListMarker<'_>,
     mut has_text: bool,

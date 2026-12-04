@@ -50,23 +50,18 @@ impl ContentOrigin {
     }
 
     pub(in crate::grammar) fn to_source(&self, local: usize) -> usize {
-        let removed = self
-            .removals
-            .iter()
-            .take_while(|(at, ..)| *at <= local)
-            .last()
-            .map_or(0, |(_, removed, _)| *removed);
+        let n = self.removals.partition_point(|(at, ..)| *at <= local);
+        let removed = n.checked_sub(1).map_or(0, |i| self.removals[i].1);
         self.base + local + removed
     }
 
     /// The content offset of source byte `source`; a removed byte belongs to
     /// the content offset it precedes.
     fn to_local(&self, source: usize) -> usize {
-        let before = self
+        let n = self
             .removals
-            .iter()
-            .take_while(|(at, removed, len)| self.base + at + removed - len <= source)
-            .last();
+            .partition_point(|(at, removed, len)| self.base + at + removed - len <= source);
+        let before = n.checked_sub(1).map(|i| &self.removals[i]);
         match before {
             Some((at, removed, _)) => source.saturating_sub(self.base + removed).max(*at),
             None => source.saturating_sub(self.base),
@@ -137,17 +132,14 @@ impl ContentOrigin {
             })
             .collect();
         let source_end = self.to_source(content.len());
+        let gaps = state.text_gaps();
+        let first = gaps.partition_point(|&gap| gap <= self.base);
+        let inside = &gaps[first..gaps.partition_point(|&gap| gap < source_end).max(first)];
         let mut local_gaps: Vec<usize> = self
             .removals
             .iter()
             .map(|(at, ..)| *at)
-            .chain(
-                state
-                    .text_gaps()
-                    .iter()
-                    .filter(|&&gap| gap > self.base && gap < source_end)
-                    .map(|&gap| self.to_local(gap)),
-            )
+            .chain(inside.iter().map(|&gap| self.to_local(gap)))
             .filter(|&gap| gap > 0 && gap < content.len())
             .collect();
         local_gaps.sort_unstable();
