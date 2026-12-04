@@ -217,7 +217,7 @@ impl Target {
 /// Provenance: Claude investigated this behavior and wrote this function; this seems fine
 /// and I also looked at the asciidoctor source myself and _roughly_ matches. I'm not sure
 /// if I'm just carrying dead weight from asciidoctor though.
-fn include_uri_scheme(target: &str) -> Option<&str> {
+pub(super) fn include_uri_scheme(target: &str) -> Option<&str> {
     let (scheme, _) = target.split_once(':')?;
     let (first, rest) = scheme.as_bytes().split_first()?;
     (!rest.is_empty()

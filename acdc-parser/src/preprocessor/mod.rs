@@ -412,12 +412,14 @@ fn record_include_directive(
     let path = lexical_path::normalize_lexical(Path::new(&resolved_target))
         .to_string_lossy()
         .into_owned();
+    let uri = include::include_uri_scheme(&resolved_target).is_some();
     out.include_directives.push(crate::IncludeDirective {
         line: source_line,
         target_column: "include::".len(),
         target: target.to_string(),
         resolved_target,
         path,
+        uri,
     });
 }
 

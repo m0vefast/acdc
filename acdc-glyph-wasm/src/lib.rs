@@ -644,7 +644,12 @@ fn document_envelope(
             }
             annotate_table_cells(&mut json, &table_cell_locations(result.document()));
             annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
-            to_js(&serde_json::json!({ "ok": true, "value": json, "warnings": warnings }))
+            to_js(&serde_json::json!({
+                "ok": true,
+                "value": json,
+                "warnings": warnings,
+                "includeDirectives": result.include_directives(),
+            }))
         }
         Err(e) => err_envelope(e),
     }
@@ -741,6 +746,38 @@ pub fn parse_block_with_resolver(
         }))
         .build();
     document_envelope(source, Some(&virtual_current_file), options)
+}
+
+/// The include directives a parse of `source` acts on, without parsing it: the preprocessor
+/// alone runs, calling `js_resolver` for each file it reads as `parse_block_with_resolver`
+/// does, so the paths it asks for are every file that parse reads.
+///
+/// Returns `{ ok: true, value: [{ line, target_column, target, resolved_target, path, uri }] }`
+/// or `{ ok: false, error }`.
+#[wasm_bindgen]
+pub fn include_directives(
+    source: &str,
+    safe_mode: Option<String>,
+    virtual_current_file: String,
+    js_resolver: js_sys::Function,
+    attributes: Option<js_sys::Object>,
+) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    let builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
+    let options = match builder
+        .with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback: js_resolver }))
+        .build()
+    {
+        Ok(options) => options,
+        Err(e) => return err_envelope(e),
+    };
+    match acdc_parser::include_directives_of_file_text(source, &virtual_current_file, &options) {
+        Ok(directives) => to_js(&serde_json::json!({ "ok": true, "value": directives })),
+        Err(e) => err_envelope(e),
+    }
 }
 
 /// Parse a full AsciiDoc document and render it to HTML: embedded unless `embedded` is
