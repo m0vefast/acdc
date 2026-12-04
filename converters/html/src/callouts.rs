@@ -8,6 +8,12 @@ pub(crate) fn font_icons(attributes: &TraversalContext<'_>) -> bool {
     attributes.get("icons").and_then(|value| value.text()) == Some("font")
 }
 
+/// Icons of any kind are on: a callout's comment guard is dropped (Asciidoctor
+/// `convert_inline_callout` draws the guard back only when `icons` is unset).
+pub(crate) fn icons(attributes: &TraversalContext<'_>) -> bool {
+    attributes.get("icons").is_some()
+}
+
 pub(crate) fn marker_html(number: usize, font_icons: bool) -> String {
     if font_icons {
         format!("<i class=\"conum\" data-value=\"{number}\"></i><b>({number})</b>")
@@ -16,22 +22,29 @@ pub(crate) fn marker_html(number: usize, font_icons: bool) -> String {
     }
 }
 
-/// Only parsed callouts permit removal of a neighboring comment guard.
-pub(crate) fn strip_guards<'input>(
-    inlines: &[InlineRef<'input>],
+/// The comment guard each text beside a callout loses: bytes cut from its start and from its end,
+/// `(0, 0)` for one that keeps all; `None` when no guard is dropped (icons off). Only parsed
+/// callouts permit removal of a neighboring guard.
+#[must_use]
+pub fn guard_cuts(
+    inlines: &[InlineRef<'_>],
     attributes: Option<AttributesRef<'_>>,
-    font_icons: bool,
-) -> Option<Vec<Option<InlineNode<'input>>>> {
-    if !font_icons {
+    icons: bool,
+) -> Option<Vec<(usize, usize)>> {
+    if !icons {
         return None;
     }
     let prefix = match attributes.and_then(|attributes| attributes.get("line-comment")) {
         Some(AttributeValueRef::Text(value)) => Some(value),
         _ => None,
     };
-    let mut result: Option<Vec<_>> = None;
-    for (index, &node) in inlines.iter().enumerate() {
-        let replacement = text(Some(node)).and_then(|original| {
+    let cuts = inlines
+        .iter()
+        .enumerate()
+        .map(|(index, &node)| {
+            let Some(original) = text(Some(node)) else {
+                return (0, 0);
+            };
             let mut content = original;
             if index
                 .checked_sub(1)
@@ -39,6 +52,7 @@ pub(crate) fn strip_guards<'input>(
             {
                 content = content.strip_prefix("-->").unwrap_or(content);
             }
+            let start = original.len() - content.len();
             if inlines
                 .get(index + 1)
                 .is_some_and(|node| matches!(node.kind(), InlineKind::Callout(_)))
@@ -48,21 +62,31 @@ pub(crate) fn strip_guards<'input>(
                 }
                 content = strip_line_guard(content, prefix);
             }
-            if content.len() == original.len() {
-                None
-            } else {
-                crate::source::replace_text(node, content)
-            }
-        });
-        if let Some(result) = &mut result {
-            result.push(replacement);
-        } else if replacement.is_some() {
-            let mut replacements = vec![None; index];
-            replacements.push(replacement);
-            result = Some(replacements);
-        }
-    }
-    result
+            (start, original.len() - start - content.len())
+        })
+        .collect::<Vec<_>>();
+    cuts.iter().any(|&cut| cut != (0, 0)).then_some(cuts)
+}
+
+/// The inlines with their comment guards cut (`guard_cuts`): a replacement per text that loses one.
+pub(crate) fn strip_guards<'input>(
+    inlines: &[InlineRef<'input>],
+    attributes: Option<AttributesRef<'_>>,
+    icons: bool,
+) -> Option<Vec<Option<InlineNode<'input>>>> {
+    let cuts = guard_cuts(inlines, attributes, icons)?;
+    Some(
+        inlines
+            .iter()
+            .zip(cuts)
+            .map(|(&node, (start, end))| {
+                let original = text(Some(node))?;
+                ((start, end) != (0, 0))
+                    .then(|| crate::source::replace_text(node, &original[start..original.len() - end]))
+                    .flatten()
+            })
+            .collect(),
+    )
 }
 
 fn text(node: Option<InlineRef<'_>>) -> Option<&str> {

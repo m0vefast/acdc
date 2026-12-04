@@ -21,7 +21,7 @@ use std::path::Path;
 use acdc_converters_core::Converter as _;
 use acdc_converters_core::xref::{XrefDisplay, XrefGuard, resolve_reference, with_caption_prefix};
 use acdc_parser::ast::{
-    BlockKind, CaptionRef, ContentFieldRef, ContentRef, DocumentRef, InlineKind, LocationRef, ReferencesRef, StructuralRef,
+    BlockKind, CaptionRef, ContentFieldRef, ContentOwnerRef, ContentRef, DocumentRef, InlineKind, LocationRef, ReferencesRef, StructuralRef,
 };
 use acdc_parser::{
     IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind,
@@ -231,6 +231,61 @@ fn caption_prefixes(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
             Some((span_key(block.location()), prefix))
         })
         .collect()
+}
+
+/// The comment guard acdc's converter drops from each text beside a callout
+/// (`acdc_converters_html::guard_cuts`), by where the text stands: bytes cut from its start and
+/// from its end. Icons are read where each block stands, as the converter reads them.
+fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)> {
+    let mut out = HashMap::new();
+    let mut attributes = acdc_converters_core::TraversalContext::new(document.attributes());
+    let mut icons_on = HashSet::new();
+    for node in StructuralRef::Document(document).descendants() {
+        let StructuralRef::Block(block) = node else { continue };
+        match block.kind() {
+            BlockKind::DocumentAttribute(entry) => attributes.apply(entry),
+            _ if attributes.get("icons").is_some() => {
+                icons_on.insert(span_key(block.location()));
+            }
+            _ => {}
+        }
+    }
+    if icons_on.is_empty() {
+        return out;
+    }
+    for field in document.content_occurrences() {
+        let ContentOwnerRef::Structural(StructuralRef::Block(block)) = field.owner() else {
+            continue;
+        };
+        if !icons_on.contains(&span_key(block.location())) {
+            continue;
+        }
+        let inlines = field.content().inlines().collect::<Vec<_>>();
+        let Some(cuts) = acdc_converters_html::guard_cuts(&inlines, block.attributes(), true) else {
+            continue;
+        };
+        for (inline, cut) in inlines.iter().zip(cuts) {
+            if cut != (0, 0) {
+                out.insert(span_key(inline.location()), cut);
+            }
+        }
+    }
+    out
+}
+
+/// Each text acdc's converter cuts a callout's comment guard from carries `calloutGuard`:
+/// `[bytes cut from its start, bytes cut from its end]`.
+fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanKey, (usize, usize)>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_callout_guards(v, guards)),
+        serde_json::Value::Object(map) => {
+            if let Some(&(start, end)) = json_span_key(map.get("location")).and_then(|key| guards.get(&key)) {
+                map.insert("calloutGuard".to_string(), serde_json::json!([start, end]));
+            }
+            map.values_mut().for_each(|v| annotate_callout_guards(v, guards));
+        }
+        _ => {}
+    }
 }
 
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
@@ -635,6 +690,10 @@ fn document_envelope(
                 &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
             );
             annotate_unset_attributes(&mut json, result.document());
+            let guards = callout_guards(result.document());
+            if !guards.is_empty() {
+                annotate_callout_guards(&mut json, &guards);
+            }
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.
             if result.document().manname_from_section()

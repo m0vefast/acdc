@@ -58,6 +58,7 @@ mod toc;
 mod video;
 
 pub(crate) use csp::CspFeatures;
+pub use callouts::guard_cuts;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
 pub use html_visitor::uses_stem;
@@ -1020,7 +1021,7 @@ fn render_pre_code<'a, W: std::io::Write>(
     source::with_source_inlines(
         content,
         attributes,
-        callouts::font_icons(traversal),
+        callouts::icons(traversal),
         source_indent,
         |inlines| {
             #[cfg(feature = "highlighting")]

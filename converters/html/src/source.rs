@@ -44,12 +44,12 @@ pub(crate) fn replaced_inlines<'inline>(
 pub(crate) fn with_source_inlines<R>(
     content: ContentRef<'_>,
     attributes: Option<AttributesRef<'_>>,
-    font_icons: bool,
+    icons: bool,
     width: Option<u16>,
     render: impl FnOnce(&[InlineRef<'_>]) -> R,
 ) -> R {
     let original = content.inlines().collect::<Vec<_>>();
-    let guards = callouts::strip_guards(&original, attributes, font_icons);
+    let guards = callouts::strip_guards(&original, attributes, icons);
     let guarded = guards.as_ref().map(|nodes| {
         replaced_inlines(&original, nodes)
             .filter(|node| {
