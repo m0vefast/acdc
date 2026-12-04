@@ -583,6 +583,49 @@ struct NumberingState {
     appendix_counter: usize,
     appendix_letter: Option<String>,
     base_level: Option<SectionLevel>,
+    /// Recording, on a first walk, the order document-wide numbers are handed out in.
+    closing: Option<ClosingOrder>,
+    /// That order, read on the second walk.
+    closed: Option<ClosingOrder>,
+}
+
+/// The two document-wide numbers: a chapter's and an appendix's (abstract_block.rb:411-416).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WideCounter {
+    Chapter,
+    Appendix,
+}
+
+/// Asciidoctor gives a section its number when the section closes, after its children
+/// (parser.rb:105, :389, :394: `assign_numeral` after `next_section`), and composes the full
+/// number when drawing (section.rb:119-122 `sectnum`). Only the document-wide counters see the
+/// order: a chapter or appendix inside another closes, and takes its number, first.
+#[derive(Default)]
+struct ClosingOrder {
+    /// For each counter, the number of each such section in document order.
+    numbers: [Vec<usize>; 2],
+    /// For each counter, how many sections were met so far, in document order.
+    slots: [usize; 2],
+    /// For each counter, how many sections closed so far.
+    closed: [usize; 2],
+}
+
+impl ClosingOrder {
+    fn open(&mut self, counter: WideCounter) -> usize {
+        let slot = self.slots[counter as usize];
+        self.slots[counter as usize] += 1;
+        self.numbers[counter as usize].push(0);
+        slot
+    }
+
+    /// `first`: the counter's first number (a chapter's 1, an appendix's letter index 0).
+    fn close(&mut self, counter: WideCounter, slot: usize, first: usize) {
+        let closed = &mut self.closed[counter as usize];
+        if let Some(number) = self.numbers[counter as usize].get_mut(slot) {
+            *number = first + *closed;
+        }
+        *closed += 1;
+    }
 }
 
 /// The `index`th appendix letter, counting as Ruby's `String#succ` does from `A`:
@@ -622,8 +665,18 @@ impl NumberingState {
         SectionNumber::new(to_upper_roman(self.part_counter))
     }
 
+    /// The number the next document-wide `counter` section takes: the one it took when it
+    /// closed, after a first walk recorded that order; else the next in document order.
+    fn wide_number(&mut self, counter: WideCounter, next_in_order: usize) -> usize {
+        let Some(order) = self.closed.as_mut() else { return next_in_order };
+        let slot = &mut order.slots[counter as usize];
+        let number = order.numbers[counter as usize].get(*slot).copied().unwrap_or(next_in_order);
+        *slot += 1;
+        number
+    }
+
     fn next_appendix(&mut self) -> SectionNumber {
-        let index = self.appendix_counter;
+        let index = self.wide_number(WideCounter::Appendix, self.appendix_counter);
         self.appendix_counter = self.appendix_counter.saturating_add(1);
         let letter = appendix_letter(index);
         self.appendix_letter = Some(letter.clone());
@@ -642,8 +695,10 @@ impl NumberingState {
         }
 
         let level_index = usize::from(level - 1);
+        let next = self.counters.get(level_index)?.saturating_add(1);
+        let next = if level == 1 { self.wide_number(WideCounter::Chapter, next) } else { next };
         let counter = self.counters.get_mut(level_index)?;
-        *counter = counter.saturating_add(1);
+        *counter = next;
         for counter in self.counters.iter_mut().skip(level_index + 1) {
             *counter = 0;
         }
@@ -668,6 +723,16 @@ impl NumberingState {
     }
 }
 
+/// The numbering state for a document: holding the order its document-wide numbers close in,
+/// from a first walk that records nothing ([`ClosingOrder`]).
+fn numbering_state(blocks: &mut [Block<'_>], is_book: bool) -> NumberingState {
+    let mut first = NumberingState { closing: Some(ClosingOrder::default()), ..NumberingState::default() };
+    renumber_blocks(blocks, &mut first, is_book, false, false, &mut |_, _, _, _| {});
+    let mut order = first.closing.unwrap_or_default();
+    order.slots = [0, 0];
+    NumberingState { closed: Some(order), ..NumberingState::default() }
+}
+
 /// Reassign numbers after AST mutation, matching existing TOC entries by section ID.
 pub(crate) fn renumber_sections<'a>(
     blocks: &mut [Block<'a>],
@@ -675,7 +740,7 @@ pub(crate) fn renumber_sections<'a>(
     references: &mut HashMap<&'a str, ReferenceTarget<'a>>,
     is_book: bool,
 ) {
-    let mut state = NumberingState::default();
+    let mut state = numbering_state(blocks, is_book);
     // Entries without an id (`sectids` off) take their numbers in document order.
     let mut toc_numbers: HashMap<Option<String>, VecDeque<Option<SectionNumber>>> =
         HashMap::with_capacity(toc_entries.len());
@@ -773,7 +838,7 @@ pub(crate) fn number_parsed_sections<'a>(
     references: &mut HashMap<&'a str, ReferenceTarget<'a>>,
     is_book: bool,
 ) {
-    let mut state = NumberingState::default();
+    let mut state = numbering_state(blocks, is_book);
     let mut toc_index = 0;
     let mut record_number =
         |section: &Section<'a>, numbers: SectionNumbers, name, record_toc: bool| {
@@ -969,6 +1034,35 @@ fn renumber_section<'a, F>(
     let level = state.numbering_level(section.effective_level());
     let participates = section_participates(section, is_book);
     let eligible = participates && !suppressed;
+    let suppress_children = suppressed
+        || (section.kind.is_special() && section.kind != SectionKind::Appendix && !participates);
+    let wide = if !eligible {
+        None
+    } else if section.kind == SectionKind::Appendix {
+        Some(WideCounter::Appendix)
+    } else if level == 1 && !(section.effective_level() == 0 && section.kind == SectionKind::Normal) {
+        Some(WideCounter::Chapter)
+    } else {
+        None
+    };
+    if let Some(counter) = wide
+        && let Some(order) = state.closing.as_mut()
+    {
+        let slot = order.open(counter);
+        let saved = (state.counters, state.appendix_letter.clone());
+        if counter == WideCounter::Appendix {
+            state.next_appendix();
+        } else {
+            state.next_section(level);
+        }
+        renumber_blocks(&mut section.content, state, is_book, suppress_children, false, record_number);
+        (state.counters, state.appendix_letter) = saved;
+        if let Some(order) = state.closing.as_mut() {
+            order.close(counter, slot, if counter == WideCounter::Appendix { 0 } else { 1 });
+        }
+        return;
+    }
+    let saved = (wide.is_some() && state.closed.is_some()).then(|| (state.counters, state.appendix_letter.clone()));
     let both = |number: SectionNumber| SectionNumbers {
         shown: Some(number.clone()),
         reference: Some(number),
@@ -999,8 +1093,6 @@ fn renumber_section<'a, F>(
         record_toc,
     );
 
-    let suppress_children = suppressed
-        || (section.kind.is_special() && section.kind != SectionKind::Appendix && !participates);
     renumber_blocks(
         &mut section.content,
         state,
@@ -1009,6 +1101,11 @@ fn renumber_section<'a, F>(
         record_toc,
         record_number,
     );
+    // A chapter or appendix inside another leaves its parent's numbering as it found it: its
+    // number is its own, its parent's children keep counting (`sectnum` per parent).
+    if let Some(saved) = saved {
+        (state.counters, state.appendix_letter) = saved;
+    }
 }
 
 fn section_participates(section: &Section<'_>, is_book: bool) -> bool {
