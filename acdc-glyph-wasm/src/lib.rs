@@ -708,6 +708,7 @@ fn document_envelope(
                 "value": json,
                 "warnings": warnings,
                 "includeDirectives": result.include_directives(),
+                "doctitle": acdc_converters_html::doctitle(result.document()),
             }))
         }
         Err(e) => err_envelope(e),
