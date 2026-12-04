@@ -217,7 +217,7 @@ impl Target {
 /// Provenance: Claude investigated this behavior and wrote this function; this seems fine
 /// and I also looked at the asciidoctor source myself and _roughly_ matches. I'm not sure
 /// if I'm just carrying dead weight from asciidoctor though.
-fn include_uri_scheme(target: &str) -> Option<&str> {
+pub(super) fn include_uri_scheme(target: &str) -> Option<&str> {
     let (scheme, _) = target.split_once(':')?;
     let (first, rest) = scheme.as_bytes().split_first()?;
     (!rest.is_empty()
@@ -367,6 +367,8 @@ pub(super) struct IncludeResult {
     /// Whether `content` is synthesized fallback text that belongs to the include
     /// directive rather than content read from the target.
     pub(crate) synthetic: bool,
+    /// `content` is Asciidoctor's line for a target that could not be read.
+    pub(crate) unread: bool,
     /// The effective offset pushed by an explicit include attribute.
     pub(super) effective_leveloffset: Option<isize>,
     /// Leveloffset ranges produced while preprocessing the selected target lines.
@@ -421,6 +423,7 @@ impl IncludeResult {
         Self {
             content: String::new(),
             synthetic: false,
+            unread: false,
             effective_leveloffset: None,
             leveloffset_ranges: Vec::new(),
             leveloffset_scopes: Vec::new(),
@@ -443,6 +446,7 @@ impl IncludeResult {
         Self {
             content: format!("link:{target}[{attributes}]"),
             synthetic: true,
+            unread: false,
             effective_leveloffset: None,
             leveloffset_ranges: Vec::new(),
             leveloffset_scopes: Vec::new(),
@@ -459,6 +463,7 @@ impl IncludeResult {
         Self {
             content: directive,
             synthetic: true,
+            unread: true,
             effective_leveloffset: None,
             leveloffset_ranges: Vec::new(),
             leveloffset_scopes: Vec::new(),
@@ -863,6 +868,7 @@ impl<'a> Include<'a> {
         let mut included = Box::new(IncludeResult {
             content: selected_content,
             synthetic: false,
+            unread: false,
             effective_leveloffset: scoped_options.as_deref().map(|options| {
                 options
                     .document_attributes

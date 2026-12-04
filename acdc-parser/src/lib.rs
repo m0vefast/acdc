@@ -214,7 +214,7 @@ pub use model::XrefForm;
 pub use xref_target::{ASCIIDOC_EXTENSIONS, XrefTarget, xref_target_kind};
 pub use options::{CompatibilityMode, Options, OptionsBuilder, SafeMode};
 pub use parsed::{
-    ConditionalEvaluation, IncludeDirective, OwnedSource, ParseInlineResult, ParseResult,
+    ConditionalEvaluation, IncludeDirective, OwnedSource, ParseInlineResult, ParseResult, UnreadInclude,
 };
 pub use source_provider::{
     IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind,
@@ -518,6 +518,25 @@ pub fn parse_file_text<P: AsRef<Path>>(
         Preprocessor::process_with_file(input, file_path.as_ref(), &options, Rc::clone(&warnings_handle))?
     };
     parse_input(result, options, Some(path), warnings_handle)
+}
+
+/// The include directives [`parse_file_text`] acts on, found without parsing the document:
+/// the preprocessor alone runs, asking [`Options::include_loader`] for each target as the
+/// parse would, nested includes included.
+///
+/// # Errors
+/// As [`parse_file_text`] when preprocessing fails.
+#[instrument(skip_all, fields(safe_mode = ?options.safe_mode))]
+pub fn include_directives_of_file_text<P: AsRef<Path>>(
+    input: &str,
+    file_path: P,
+    options: &Options<'_>,
+) -> Result<Vec<IncludeDirective>, Error> {
+    let options = options
+        .clone()
+        .prepare_for_parse(document_attribute::InputKind::File(file_path.as_ref()));
+    let warnings_handle: Rc<RefCell<WarningCollection>> = Rc::default();
+    Ok(Preprocessor::process_with_file(input, file_path.as_ref(), &options, warnings_handle)?.include_directives)
 }
 
 /// Helper to convert a PEG parse error to our `SourceLocation` type,
