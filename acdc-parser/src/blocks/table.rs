@@ -63,6 +63,7 @@ fn trimmed_cell(
         spec_start: spec_start.unwrap_or(start),
         content_start,
         end,
+        escaped: removed.clone(),
         removed,
         spec,
         lead,
@@ -626,6 +627,9 @@ pub(crate) struct ParsedCell {
     /// Content offsets each preceded by one removed source byte (an escape, or a byte of a
     /// line comment the cell's text runs over).
     pub(crate) removed: Vec<usize>,
+    /// The content offsets in `removed` whose byte is an escape of the character there
+    /// (`\|`, a CSV `""`), not a line comment's.
+    pub(crate) escaped: Vec<usize>,
     pub(crate) spec: CellSpecifier,
     /// Bytes of whitespace just before `content_start` that a literal PSV cell keeps.
     pub(crate) lead: usize,

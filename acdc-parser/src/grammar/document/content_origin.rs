@@ -20,6 +20,10 @@ pub(in crate::grammar) struct ContentOrigin {
     /// Per removal: the content offset it precedes, bytes removed up to and
     /// including it, and its own length.
     removals: Vec<(usize, usize, usize)>,
+    /// Content offsets whose character is written with the escape byte removed
+    /// just before it (`\|` in a table cell, `""` in a CSV field): what starts
+    /// there starts at the escape.
+    escaped: Vec<usize>,
 }
 
 impl ContentOrigin {
@@ -33,7 +37,13 @@ impl ContentOrigin {
                 (at, total, len)
             })
             .collect();
-        Self { base, removals }
+        Self { base, removals, escaped: Vec::new() }
+    }
+
+    /// As [`Self::new`], with `escaped` the content offsets (each also among the
+    /// removals) whose removed byte is an escape of the character there.
+    pub(super) fn with_escapes(removals: impl IntoIterator<Item = (usize, usize)>, escaped: Vec<usize>, base: usize) -> Self {
+        Self { escaped, ..Self::new(removals, base) }
     }
 
     /// A quote's lines, each with its prefix length and content.
@@ -73,8 +83,14 @@ impl ContentOrigin {
         }
     }
 
+    /// Where what starts at content offset `local` starts in the source: at the
+    /// escape written before its character, else as [`Self::to_source`].
+    fn start_to_source(&self, local: usize) -> usize {
+        self.to_source(local) - usize::from(self.escaped.binary_search(&local).is_ok())
+    }
+
     fn restore(&self, location: &mut Location, state: &ParserState<'_>) {
-        location.absolute_start = self.to_source(location.absolute_start);
+        location.absolute_start = self.start_to_source(location.absolute_start);
         location.absolute_end = self.to_source(location.absolute_end);
         location.start = state
             .line_map
