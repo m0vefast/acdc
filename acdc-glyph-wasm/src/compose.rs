@@ -362,16 +362,32 @@ fn units_of(
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
                 return Err(format!("{} item markers for {} tree items", node.children.len(), items.len()));
             }
-            let head = &html[node.open.at.start..node.children[0].open.at.start];
+            let head = &html[node.open.at.end..node.children[0].open.at.start];
             let tail = &html[node.children[node.children.len() - 1].close.end..node.close.end];
-            for (item, item_tree) in node.children.iter().zip(items) {
+            let list_start = block.get("location").and_then(|l| l.get(0)).cloned();
+            for (k, (item, item_tree)) in node.children.iter().zip(items).enumerate() {
                 check_pair(item, item_tree)?;
                 let mut list = block.clone();
+                let mut open = html[node.open.at.clone()].to_string();
+                // A unit stands at its item; the first takes the list's title and attribute lines.
+                let item_place = item_tree.get("location").and_then(Value::as_array).filter(|_| node.open.chain.is_none());
+                if let (Some(place), Some(list_start)) = (item_place, &list_start) {
+                    let start = if k == 0 { list_start.clone() } else { place.first().cloned().unwrap_or(Value::Null) };
+                    let end = place.get(1).cloned().unwrap_or(Value::Null);
+                    let number = |v: &Value| v.get("offset").and_then(Value::as_u64);
+                    let (Some(s), Some(e)) = (number(&start), number(&end)) else {
+                        return Err(format!("list item at {:?} without a place", item.open.numbers));
+                    };
+                    open = format!("<!--B {} {s} {e}-->", node.open.kind);
+                    if let Some(object) = list.as_object_mut() {
+                        object.insert("location".into(), Value::Array(vec![start, end]));
+                    }
+                }
                 if let Some(object) = list.as_object_mut() {
                     object.insert("items".into(), Value::Array(vec![item_tree.clone()]));
                 }
                 out.push(RawUnit {
-                    html: format!("{head}{}{tail}", &html[item.open.at.start..item.close.end]),
+                    html: format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]),
                     tree: list,
                     list: Some(*lists),
                 });
@@ -624,6 +640,45 @@ mod tests {
             .filter_map(|u| match u { Unit::Changed { index, .. } => Some(*index), Unit::Kept { .. } => None })
             .collect();
         assert_eq!(changed, [1, 2, 3]);
+        Ok(())
+    }
+
+    /// A list's units stand at their own items: the first from the list's start (its title
+    /// and attribute lines), each to its item's end; its marker says the same place.
+    #[test]
+    fn list_units_stand_at_their_items() -> TestResult {
+        let offset = |v: &Value, k: usize| v.get("location").and_then(|l| l.get(k)).and_then(|p| p.get("offset")).and_then(Value::as_u64);
+        let mut checked = 0;
+        let mut docs = corpus();
+        docs.push(".Terms\n[horizontal]\nCPU:: The brain\nRAM:: Memory\n\n.Steps\n* one\n* two\n".to_string());
+        for (n, text) in docs.iter().enumerate() {
+            let Ok(composed) = run(text, &format!("place-{n}"), None, 1) else { continue };
+            let units = full_units(&composed)?;
+            for list in &composed.lists {
+                let mut previous_end = None;
+                for (k, unit) in units[list.clone()].iter().enumerate() {
+                    let item = unit.tree.get("items").and_then(|i| i.get(0)).ok_or("a list unit without its item")?;
+                    if item.get("location").and_then(|l| l.get(0)).and_then(|p| p.get("file")).is_some() {
+                        continue;
+                    }
+                    let (start, end) = (offset(&unit.tree, 0), offset(&unit.tree, 1));
+                    if k > 0 && start != offset(item, 0) || end != offset(item, 1) {
+                        return Err(format!("doc {n} unit {k}: place {start:?}..{end:?}, item {:?}..{:?}\n{text}", offset(item, 0), offset(item, 1)));
+                    }
+                    let marker = comments(&unit.html).find(|c| c.tag == "B").and_then(|c| c.numbers);
+                    let place = start.zip(end).and_then(|(s, e)| usize::try_from(s).ok().zip(usize::try_from(e).ok()));
+                    if marker != place {
+                        return Err(format!("doc {n} unit {k}: marker {marker:?}, place {place:?}"));
+                    }
+                    if previous_end.is_some_and(|p| start.is_none_or(|s| s < p)) {
+                        return Err(format!("doc {n} unit {k}: overlaps the unit before"));
+                    }
+                    previous_end = end;
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 400, "{checked} list units checked");
         Ok(())
     }
 
