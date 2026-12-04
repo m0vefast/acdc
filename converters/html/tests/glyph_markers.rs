@@ -483,6 +483,25 @@ fn checklists_interactive_and_no_footnote_list_in_glyph_export() -> Result<(), E
     Ok(())
 }
 
+#[test]
+fn sections_and_preamble_are_flat_in_glyph_export() -> Result<(), Error> {
+    let source = "= Book\n:doctype: book\n\nPreamble text.\n\n= Part One\n\n== Chapter\n\nBody.\n\n=== Nested\n\nDeep.\n\n[appendix]\n== Extra\n\nMore.\n";
+    let parsed = parse(source, &ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?)?;
+    let html = render(parsed.document(), true)?;
+    for wrapper in ["class=\"sect1\"", "class=\"sect2\"", "class=\"sectionbody\"", "id=\"preamble\""] {
+        assert!(!html.contains(wrapper), "{wrapper} in {html}");
+    }
+    for heading in ["class=\"sect0\">", "<h2 id=\"_chapter\">", "<h3 id=\"_nested\">", "<h2 id=\"_extra\">"] {
+        assert_eq!(html.matches(heading).count(), 1, "{heading} in {html}");
+    }
+    let standard = render(parsed.document(), false)?;
+    for wrapper in ["class=\"sect1\"", "class=\"sect2\"", "class=\"sectionbody\"", "id=\"preamble\""] {
+        assert!(standard.contains(wrapper), "{wrapper} in {standard}");
+    }
+    assert!(pairing_failures(parsed.document(), &html).is_empty(), "{:?}", pairing_failures(parsed.document(), &html));
+    Ok(())
+}
+
 fn typing_document() -> String {
     let units: [&str; 22] = [
         "= Typed Document\nAuthor Name\n:toc:\n\n",

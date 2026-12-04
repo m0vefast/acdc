@@ -75,7 +75,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 write!(self.writer, "{}", crate::inlines::escape_pcdata(&prefix))?;
             }
         } else {
-            if converter.variant() == HtmlVariant::Semantic {
+            if self.render_options.glyph_export {
+                // Glyph lays sections out flat: the heading line only.
+            } else if converter.variant() == HtmlVariant::Semantic {
                 let class = build_class(
                     &format!("doc-section level-{effective_level}"),
                     section.roles().iter(),
@@ -104,7 +106,10 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         writeln!(self.writer, "</h{heading_level}>")?;
 
         // sect1 (or appendix demoted to sect1) gets a sectionbody wrapper in standard mode
-        if converter.variant() == HtmlVariant::Standard && effective_level == 1 {
+        if converter.variant() == HtmlVariant::Standard
+            && effective_level == 1
+            && !self.render_options.glyph_export
+        {
             writeln!(self.writer, "<div class=\"sectionbody\">")?;
         }
         Ok(())
@@ -118,8 +123,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         let effective_level = effective_section_level(section.level(), section.kind());
         let is_part = section.level() == 0 && section.kind() == SectionKind::Normal;
 
-        // Normal level-0 parts have no wrapper element to close.
-        if is_part {
+        // Normal level-0 parts, and every section in Glyph's export, have no wrapper to close.
+        if is_part || self.render_options.glyph_export {
             return Ok(());
         }
 

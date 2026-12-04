@@ -912,7 +912,9 @@ impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVi
         traversal: &mut TraversalContext<'a>,
         _doc: DocumentRef<'a>,
     ) -> Result<(), Self::Error> {
-        if self.converter.variant() == HtmlVariant::Semantic {
+        if self.render_options.glyph_export {
+            // Glyph lays the preamble out flat.
+        } else if self.converter.variant() == HtmlVariant::Semantic {
             writeln!(self.writer, "</section>")?;
         } else {
             writeln!(self.writer, "</div>")?; // Close sectionbody
@@ -1029,7 +1031,9 @@ impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVi
         _traversal: &mut TraversalContext<'a>,
         _doc: DocumentRef<'a>,
     ) -> Result<(), Self::Error> {
-        if self.converter.variant() == HtmlVariant::Semantic {
+        if self.render_options.glyph_export {
+            // Glyph lays the preamble out flat.
+        } else if self.converter.variant() == HtmlVariant::Semantic {
             writeln!(
                 self.writer,
                 "<section id=\"preamble\" aria-label=\"Preamble\">"
