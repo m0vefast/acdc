@@ -59,6 +59,7 @@ mod video;
 
 pub(crate) use csp::CspFeatures;
 pub use callouts::guard_cuts;
+pub use document::doctitle;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
 pub use html_visitor::uses_stem;
