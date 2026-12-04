@@ -948,7 +948,7 @@ fn parse_table_cell_at<'a>(
     // do not run attribute, macro, quote, or callout substitutions.
     if spec.style == Some(ColumnStyle::Literal) {
         let location = if content.is_empty() {
-            state.create_location(cell_start_offset, cell_start_offset)
+            state.create_empty_location(cell_start_offset)
         } else {
             state.create_block_location(0, content.len(), cell_start_offset)
         };
