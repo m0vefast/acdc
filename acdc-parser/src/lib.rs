@@ -214,7 +214,7 @@ pub use model::XrefForm;
 pub use xref_target::{ASCIIDOC_EXTENSIONS, XrefTarget, xref_target_kind};
 pub use options::{CompatibilityMode, Options, OptionsBuilder, SafeMode};
 pub use parsed::{
-    ConditionalEvaluation, IncludeDirective, OwnedSource, ParseInlineResult, ParseResult,
+    ConditionalEvaluation, IncludeDirective, OwnedSource, ParseInlineResult, ParseResult, UnreadInclude,
 };
 pub use source_provider::{
     IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind,

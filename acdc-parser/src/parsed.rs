@@ -126,6 +126,18 @@ pub struct IncludeDirective {
     pub path: String,
     /// `resolved_target` names a URI, which the include loader is never asked for.
     pub uri: bool,
+    /// The line drawn in the directive's place when its target could not be read.
+    pub unread: Option<UnreadInclude>,
+}
+
+/// Asciidoctor's line for an include it could not read (`Unresolved directive in … - include::…[]`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct UnreadInclude {
+    /// The line as drawn.
+    pub drawn: String,
+    /// The byte in `drawn` where the directive line as written starts; `None` when the line
+    /// holds the directive otherwise than written (a substituted target).
+    pub written_from: Option<usize>,
 }
 
 /// A conditional decision made while reading the source, before block parsing.

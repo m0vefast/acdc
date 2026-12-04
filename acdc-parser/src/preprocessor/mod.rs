@@ -420,6 +420,7 @@ fn record_include_directive(
         resolved_target,
         path,
         uri,
+        unread: None,
     });
 }
 
@@ -1651,6 +1652,13 @@ impl Preprocessor {
                     ..self.include_context.clone()
                 },
             )? {
+                if include_result.unread
+                    && let Some(record) = out.include_directives.last_mut()
+                {
+                    let drawn = include_result.content.clone();
+                    let written_from = drawn.ends_with(line).then(|| drawn.len() - line.len());
+                    record.unread = Some(crate::UnreadInclude { drawn, written_from });
+                }
                 if let Some(context) = include_result.comment_context.take() {
                     // The child has already resolved attribute-driven styles
                     // in source order. Replaying with caller values can differ.
@@ -2229,6 +2237,7 @@ mod tests {
             let included = IncludeResult {
                 content: content.to_owned(),
                 synthetic: false,
+                unread: false,
                 effective_leveloffset: Some(1),
                 leveloffset_ranges: Vec::new(),
                 leveloffset_scopes: Vec::new(),
