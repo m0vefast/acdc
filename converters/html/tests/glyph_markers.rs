@@ -95,6 +95,18 @@ fn tree_blocks(document: DocumentRef<'_>) -> Vec<Mark> {
                     out.push(mark(cell.location(), "TableCell", depth));
                     walk(child, depth + 1, out);
                 }
+                StructuralRef::ListItem(item) => {
+                    out.push(mark(item.location(), "Item", depth));
+                    walk(child, depth + 1, out);
+                }
+                StructuralRef::DescriptionListItem(item) => {
+                    out.push(mark(item.location(), "Item", depth));
+                    walk(child, depth + 1, out);
+                }
+                StructuralRef::CalloutListItem(item) => {
+                    out.push(mark(item.location(), "Item", depth));
+                    walk(child, depth + 1, out);
+                }
                 _ => walk(child, depth, out),
             }
         }
@@ -190,7 +202,7 @@ fn tally(tree: &[(Mark, String)], html: &[Mark], into: &mut BTreeMap<String, usi
 
 fn scan(html: &str) -> Scan {
     let mut out = Scan {
-        escaped: ["&lt;!--B ", "&lt;!--T ", "&lt;!--I ", "&lt;!--H"]
+        escaped: ["&lt;!--B ", "&lt;!--L ", "&lt;!--T ", "&lt;!--I ", "&lt;!--H"]
             .iter()
             .map(|m| html.matches(m).count())
             .sum(),
@@ -209,27 +221,31 @@ fn scan(html: &str) -> Scan {
             let body = &html[i + 4..i + end];
             let mut parts = body.split(' ');
             let tag = parts.next().unwrap_or("");
-            let depth = stack.iter().filter(|&&c| c == 'B').count();
+            let depth = stack.iter().filter(|&&c| c == 'B' || c == 'L').count();
             let number = |v: Option<&str>| v.and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
             match tag {
-                "B" | "I" | "T" | "H" => {
+                "B" | "L" | "I" | "T" | "H" => {
                     if in_tag {
                         out.inside_tag += 1;
                     }
-                    let kind = if tag == "T" || tag == "H" { String::new() } else { parts.next().unwrap_or("").to_string() };
+                    let kind = match tag {
+                        "T" | "H" => String::new(),
+                        "L" => "Item".to_string(),
+                        _ => parts.next().unwrap_or("").to_string(),
+                    };
                     let start = number(parts.next());
                     let end = number(parts.next());
                     let chain = parts.next().and_then(|c| c.strip_prefix('@')).unwrap_or("").to_string();
                     let found = Mark { kind, start, end, chain, depth };
                     match tag {
-                        "B" => out.blocks.push(found),
+                        "B" | "L" => out.blocks.push(found),
                         "T" => out.runs.push(Mark { depth: 0, ..found }),
                         "I" => out.inlines.push(Mark { depth: 0, ..found }),
                         _ => out.headers += 1,
                     }
                     stack.push(tag.chars().next().unwrap_or('?'));
                 }
-                "/B" | "/I" | "/T" | "/H" => {
+                "/B" | "/L" | "/I" | "/T" | "/H" => {
                     if stack.pop() != tag.chars().nth(1) {
                         out.nesting_errors += 1;
                     }
@@ -463,7 +479,11 @@ fn include_chain_marks_only_included_content() -> Result<(), Error> {
 fn standard_output_has_no_markers() -> Result<(), Error> {
     for (path, parsed) in corpus()?.into_iter().take(200) {
         let html = render(parsed.document(), false)?;
-        assert!(!html.contains("<!--B ") && !html.contains("<!--T ") && !html.contains("<!--I ") && !html.contains("<!--H-->"), "{}", path.display());
+        assert!(
+            ["<!--B ", "<!--L ", "<!--T ", "<!--I ", "<!--H-->"].iter().all(|m| !html.contains(m)),
+            "{}",
+            path.display()
+        );
     }
     Ok(())
 }

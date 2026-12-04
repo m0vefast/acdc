@@ -113,6 +113,16 @@ pub(crate) fn close_block(writer: &mut (impl Write + ?Sized)) -> std::io::Result
     write!(writer, "<!--/B-->")
 }
 
+pub(crate) fn open_item(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) -> std::io::Result<()> {
+    write!(writer, "<!--L {} {}", location.absolute_start(), location.absolute_end())?;
+    write_chain(writer, location)?;
+    write!(writer, "-->")
+}
+
+pub(crate) fn close_item(writer: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
+    write!(writer, "<!--/L-->")
+}
+
 pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>) -> std::io::Result<()> {
     write!(writer, "<!--T {} {}", first.absolute_start(), last.absolute_end())?;
     write_chain(writer, first)?;
