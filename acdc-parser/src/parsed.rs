@@ -221,6 +221,7 @@ impl ParseResult {
                         | WarningKind::UnterminatedTable { .. }
                         | WarningKind::TableUnknownFormat { .. }
                         | WarningKind::TableIncompleteRow
+                        | WarningKind::TableUnclosedQuote
                         | WarningKind::TableMissingLeadingSeparator
                         | WarningKind::TableCellBreakUnmapped
                         | WarningKind::TableCellOverflow { .. }
