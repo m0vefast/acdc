@@ -199,14 +199,27 @@ impl SourceRange {
     }
 
     /// For a span lying wholly inside text drawn in place of a construct, the
-    /// construct's line: its first and last byte offsets and columns.
+    /// construct's line: its first and last byte offsets and columns. A span wholly
+    /// inside the lead of a drawn text that shows its line holds none of the line's
+    /// bytes: nothing, at the line's start (its end before it, at column 0).
     #[must_use]
     pub(crate) fn drawn_construct(
         &self,
         start: usize,
         end: usize,
     ) -> Option<((usize, u32), (usize, u32))> {
-        let line = self.stands_for.filter(|line| !line.shows_line)?;
+        let line = self.stands_for?;
+        if let Some(lead) = line.lead_bytes() {
+            return (start >= self.start_offset
+                && end < self.start_offset + lead
+                && self.source_start_offset > 0)
+                .then(|| {
+                    (
+                        (self.source_start_offset, 1),
+                        (self.source_start_offset - 1, 0),
+                    )
+                });
+        }
         let drawn_end = self.start_offset + line.drawn_bytes;
         (start >= self.start_offset && end < drawn_end).then(|| {
             (

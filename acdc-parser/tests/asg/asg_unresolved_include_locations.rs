@@ -5,19 +5,23 @@
 //! line can stand × every piece it is cut into.
 #![cfg(feature = "asg")]
 
-use acdc_parser::{Options, SafeMode, SourcePositions, parse};
+use acdc_parser::{Options, SafeMode, SourcePositions, parse, parse_file_text};
 use serde_json::Value;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// Every text node of the document as the editor reads it (the serialized document, each
-/// `{ line, col }` an offset of the source, as acdc-glyph-wasm's `annotate_offsets`): its
-/// value, first and last byte offset.
-fn texts(source: &str) -> Result<Vec<(String, usize, usize)>, Error> {
+/// Every text node of the document as the editor reads it (the serialized document, its
+/// `[start, end]` location a span of the source, as acdc-glyph-wasm's `annotate_offsets`):
+/// its value and the UTF-16 range it covers, end exclusive. `file`: the document's path,
+/// which names it in the drawn line; `None` reads it as `<stdin>`.
+fn texts(source: &str, file: Option<&str>) -> Result<Vec<(String, usize, usize)>, Error> {
     let options = Options::builder()
         .with_safe_mode(SafeMode::Unsafe)
         .build()?;
-    let parsed = parse(source, &options)?;
+    let parsed = match file {
+        Some(path) => parse_file_text(source, path, &options)?,
+        None => parse(source, &options)?,
+    };
     let value = serde_json::to_value(parsed.document())?;
     let positions = SourcePositions::new(source);
     let mut out = Vec::new();
@@ -28,15 +32,18 @@ fn texts(source: &str) -> Result<Vec<(String, usize, usize)>, Error> {
                 if m.get("name").and_then(Value::as_str) == Some("text") {
                     let at = |i: usize| {
                         let p = m.get("location")?.get(i)?;
-                        positions.utf16(
+                        Some((
                             usize::try_from(p.get("line")?.as_u64()?).ok()?,
                             usize::try_from(p.get("col")?.as_u64()?).ok()?,
-                        )
+                        ))
                     };
-                    if let (Some(text), Some(s), Some(e)) =
-                        (m.get("value").and_then(Value::as_str), at(0), at(1))
-                    {
-                        out.push((text.to_string(), s, e));
+                    if let (Some(text), Some(span)) = (
+                        m.get("value").and_then(Value::as_str),
+                        at(0)
+                            .zip(at(1))
+                            .and_then(|(s, e)| positions.utf16_span(s, e)),
+                    ) {
+                        out.push((text.to_string(), span.start, span.end));
                     }
                 }
                 walk_stack.extend(m.values());
@@ -165,7 +172,10 @@ fn every_piece_of_an_unread_include_line_stands_at_the_bytes_it_shows() -> Resul
                 .find('\n')
                 .map_or(case.source.len(), |i| i + at),
         ) - 1;
-        let got = texts(case.source)?;
+        let got: Vec<_> = texts(case.source, None)?
+            .into_iter()
+            .map(|(t, s, e)| (t, s, e.saturating_sub(1)))
+            .collect();
         for &(value, at) in case.pieces {
             let want = at.map_or((directive, line_end), |a| span(case.source, 0, a));
             let want = if value.starts_with(PREFIX) {
@@ -180,6 +190,82 @@ fn every_piece_of_an_unread_include_line_stands_at_the_bytes_it_shows() -> Resul
                     case.name, want.0, want.1
                 )),
                 None => wrong.push(format!("{}: no text {value:?} among {got:?}", case.name)),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// The drawn line's lead names the document: a name holding a CSV or DSV separator is cut
+/// inside the lead, a name in another script makes the lead's columns differ from its bytes.
+const FILES: &[Option<&str>] = &[
+    None,
+    Some("notes, draft.adoc"),
+    Some("a:b.adoc"),
+    Some("中文笔记.adoc"),
+];
+
+/// Every document name × every place: each text inside the directive line is a piece of the
+/// lead, then the directive's own characters it shows. The lead pieces, in order, are the
+/// lead's text from its start to its end (a separator drops itself and the blanks around
+/// it); a piece holding lead stands at the directive's start, one wholly in the lead covers
+/// nothing there.
+#[test]
+fn every_document_name_leaves_the_lead_at_the_directive_start() -> Result<(), Error> {
+    let mut wrong = Vec::new();
+    for file in FILES {
+        let lead = format!("Unresolved directive in {} - ", file.unwrap_or("<stdin>"));
+        for case in CASES {
+            let name = format!("{} in {}", case.name, file.unwrap_or("<stdin>"));
+            let at = case.source.find("include::").ok_or("no directive")?;
+            let directive = utf16(case.source, at);
+            let line_end = utf16(
+                case.source,
+                case.source[at..]
+                    .find('\n')
+                    .map_or(case.source.len(), |i| i + at),
+            );
+            let units: Vec<u16> = case.source.encode_utf16().collect();
+            let mut inside: Vec<_> = texts(case.source, *file)?
+                .into_iter()
+                .filter(|(value, s, e)| !value.is_empty() && *s >= directive && *e <= line_end)
+                .collect();
+            inside.sort_by_key(|&(_, s, e)| (s, e));
+            let mut leads = Vec::new();
+            for (value, s, e) in &inside {
+                let own = String::from_utf16_lossy(&units[*s..*e]);
+                let Some(piece) = value.strip_suffix(own.as_str()) else {
+                    wrong.push(format!("{name}: {value:?} at {s}..{e} reads {own:?}"));
+                    continue;
+                };
+                if !piece.is_empty() {
+                    if *s != directive {
+                        wrong.push(format!(
+                            "{name}: lead {piece:?} at {s}, not the directive's start {directive}"
+                        ));
+                    }
+                    leads.push(piece.to_string());
+                }
+            }
+            let mut from = 0;
+            for (i, piece) in leads.iter().enumerate() {
+                match lead[from..].find(piece.as_str()) {
+                    Some(found) if i > 0 || found == 0 => from += found + piece.len(),
+                    _ => wrong.push(format!(
+                        "{name}: lead piece {piece:?} is not the lead's text after {from}"
+                    )),
+                }
+            }
+            if from != lead.len() {
+                wrong.push(format!(
+                    "{name}: lead pieces {leads:?} do not end the lead {lead:?}"
+                ));
             }
         }
     }

@@ -3530,7 +3530,8 @@
           "bytes",
           "last_column",
           "drawn_bytes",
-          "drawn_last_column"
+          "drawn_last_column",
+          "shows_line"
         ],
         "variants": {}
       },
@@ -3548,6 +3549,9 @@
           "policy": "source-state"
         },
         "drawn_last_column": {
+          "policy": "source-state"
+        },
+        "shows_line": {
           "policy": "source-state"
         }
       },
