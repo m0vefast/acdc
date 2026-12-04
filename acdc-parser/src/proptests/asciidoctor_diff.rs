@@ -1345,6 +1345,9 @@ const SECTION_NUMBERING_SHAPES: &[&str] = &[
     // A special section written at part level is a level 1 section (parser.rb:1618).
     "= Doc\n:doctype: book\n:sectnums:\n\n[preface]\n= Preface\n\n= Part\n\n== Chapter\n",
     "= Doc\n:doctype: book\n:sectnums:\n\n= Part\n\n== Chapter\n\n[appendix]\n= Extra\n\n=== Inner\n",
+    // A chapter or appendix takes its document-wide number when it closes (parser.rb:389).
+    "= Doc\n:doctype: book\n:sectnums:\n\n== One\n\n=== Before\n\n[abstract]\n=== Nested\n\n== Two\n\n=== Inside two\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[appendix]\n== Outer\n\n=== Plain\n\n[appendix]\n=== Inner\n\n=== Later\n\n[appendix]\n== Last\n",
     // A doctype set after the header is no doctype (Asciidoctor reads it from the header).
     "= Doc\n:description: d\n\n:doctype: book\n:sectnums:\n\n== Install\n\nSee <<_install>>.\n",
     "= Doc\n:description: d\n\n:doctype: book\n\n[abstract]\n== Summary\n\n== Body\n",
