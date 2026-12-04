@@ -148,6 +148,16 @@ module Blocks
     out
   end
 
+  # The number the html5 converter draws before a section title, without punctuation
+  # (converter/html5.rb:385-399): an appendix's letter from its caption, otherwise the
+  # section's number when numbered and within `sectnumlevels`.
+  def self.shown_number(node)
+    return node.numeral if node.caption
+    return unless node.numbered && node.level <= (node.document.attr 'sectnumlevels', 3).to_i
+
+    node.sectnum('.', false)
+  end
+
   # The ASG has no preamble node: its blocks are the document's own.
   def self.children(node)
     node.blocks.flat_map { |b| b.context == :preamble ? children(b) : [block(b)] }
@@ -164,8 +174,13 @@ module Blocks
     node.title if node.title?
     case node.context
     when :section
-      common(node, { 'name' => 'section', 'level' => node.level, 'title' => Inlines.parse(node.title),
-                     'blocks' => children(node) })
+      out = { 'name' => 'section', 'level' => node.level, 'title' => Inlines.parse(node.title) }
+      # A special section's name is its style; a section inside one inherits `special`
+      # (section.rb:49) but keeps the ordinary name `section` (parser.rb:1615-1626).
+      out['kind'] = node.sectname if node.special && node.sectname != 'section'
+      number = shown_number(node)
+      out['number'] = number if number
+      common(node, out.merge('blocks' => children(node)))
     when :floating_title
       common(node, { 'name' => 'heading', 'level' => node.level })
     when *LEAF.keys

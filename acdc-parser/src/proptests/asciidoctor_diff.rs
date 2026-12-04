@@ -129,7 +129,8 @@ fn canonical(node: &Value) -> Value {
                 "list" | "break" | "admonition" => &["variant"],
                 "span" => &["variant"],
                 "ref" => &["variant", "target"],
-                "section" | "heading" => &["level", "id"],
+                "section" => &["level", "id", "kind", "number"],
+                "heading" => &["level", "id"],
                 "image" | "audio" | "video" | "icon" => &["target"],
                 "anchor" => &["id"],
                 "text" | "charref" | "raw" => &["value"],
@@ -1286,6 +1287,70 @@ const QUOTE_IN_MACRO_CASES: &[(&str, &str, Option<&str>)] = &[
     ("xref, mark with an id", "p xref:t[Before [#q]##cd## after] tail.\n", QUOTE_HOLDS_BRACKET),
     ("link, quote without a bracket", "p link:https://a.b/x[Before *cd* after] tail.\n", None),
 ];
+
+/// Section kinds and the numbers drawn before titles (Glyph DECISIONS 446): every section style
+/// × numbering off / on / `all`, in an article and in a book, then parts, appendix letters,
+/// number levels and a special section nested in a numbered one.
+fn section_numbering_cases() -> Vec<String> {
+    let styles = [
+        None,
+        Some("preface"),
+        Some("abstract"),
+        Some("dedication"),
+        Some("colophon"),
+        Some("appendix"),
+        Some("glossary"),
+        Some("bibliography"),
+        Some("index"),
+        Some("notes"),
+    ];
+    let mut cases = Vec::new();
+    for doctype in ["article", "book"] {
+        for numbering in ["", ":sectnums:\n", ":sectnums: all\n"] {
+            for style in styles {
+                let head = style.map(|s| format!("[{s}]\n")).unwrap_or_default();
+                // Asciidoctor lets only an appendix, a preface or an abstract hold sections
+                // (parser.rb:355-357, :386).
+                let inner = if matches!(style, None | Some("preface" | "abstract" | "appendix")) {
+                    "=== Styled inner\n\n"
+                } else {
+                    ""
+                };
+                cases.push(format!(
+                    "= Doc\n:doctype: {doctype}\n{numbering}\n== Before\n\n=== Before inner\n\n{head}== Styled\n\n{inner}== After\n"
+                ));
+            }
+        }
+    }
+    cases.extend(SECTION_NUMBERING_SHAPES.iter().map(|src| (*src).to_owned()));
+    cases
+}
+
+const SECTION_NUMBERING_SHAPES: &[&str] = &[
+    "= Doc\n:doctype: book\n:sectnums:\n:partnums:\n\n= Part one\n\n== Chapter\n\n=== Inner\n\n= Part two\n\n== Chapter two\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n= Part one\n\n== Chapter\n\n= Part two\n\n== Chapter two\n",
+    "= Doc\n:doctype: book\n:partnums:\n\n= Part one\n\n== Chapter\n",
+    "= Doc\n:sectnums:\n:sectnumlevels: 1\n\n== One\n\n=== Inner\n",
+    "= Doc\n:sectnums:\n:sectnumlevels: 4\n\n== One\n\n=== Two\n\n==== Three\n\n===== Four\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[appendix]\n== First\n\n=== First inner\n\n[appendix]\n== Second\n\n=== Second inner\n",
+    "= Doc\n:appendix-caption: Annex\n\n[appendix]\n== First\n\n[appendix]\n== Second\n",
+    "= Doc\n:appendix-caption!:\n\n[appendix]\n== First\n",
+    "= Doc\n:sectnums:\n\n== Body\n\n[glossary]\n=== Terms\n\n=== After terms\n",
+    "= Doc\n:sectnums: all\n\n== Body\n\n[glossary]\n=== Terms\n",
+    "= Doc\n:sectnums:\n\n== One\n\n:sectnums!:\n\n== Two\n\n:sectnums:\n\n== Three\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[appendix]\n== Lettered\n\n=== Inner\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[abstract]\n= Abstract at part level\n\n== Chapter\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n== Chapter\n\n[abstract]\n=== Nested abstract\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n[[sum]]\n[abstract]\n== Summary\n\n== Chapter\n\nSee <<sum>>.\n",
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_section_numbering() {
+    let cases = section_numbering_cases();
+    let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+    differ_table("section kind and number", &cases);
+}
 
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
