@@ -114,34 +114,31 @@ pub enum SectionKind {
     Glossary,
     Bibliography,
     Index,
+    /// A manual page's section titled Synopsis (parser.rb:1623-1624).
+    Synopsis,
     /// A style Asciidoctor does not name: a special section of that name (parser.rb
     /// `initialize_section`), numbered only under `:sectnums: all`.
     Other,
 }
 
 impl SectionKind {
-    /// Classify a section from its block style (e.g. `[preface]`). No style, or a
-    /// `sectN` level style, is `Normal`; any other unnamed style is `Other`.
-    #[must_use]
-    pub fn from_style(style: Option<&str>) -> Self {
+    fn from_style(style: &str) -> Self {
         match style {
-            Some("preface") => SectionKind::Preface,
-            Some("abstract") => SectionKind::Abstract,
-            Some("dedication") => SectionKind::Dedication,
-            Some("colophon") => SectionKind::Colophon,
-            Some("appendix") => SectionKind::Appendix,
-            Some("glossary") => SectionKind::Glossary,
-            Some("bibliography") => SectionKind::Bibliography,
-            Some("index") => SectionKind::Index,
-            None | Some("") => SectionKind::Normal,
-            Some(style) if is_section_level_style(style) => SectionKind::Normal,
-            Some(_) => SectionKind::Other,
+            "preface" => SectionKind::Preface,
+            "abstract" => SectionKind::Abstract,
+            "dedication" => SectionKind::Dedication,
+            "colophon" => SectionKind::Colophon,
+            "appendix" => SectionKind::Appendix,
+            "glossary" => SectionKind::Glossary,
+            "bibliography" => SectionKind::Bibliography,
+            "index" => SectionKind::Index,
+            "synopsis" => SectionKind::Synopsis,
+            _ => SectionKind::Other,
         }
     }
 
-    /// The block style string this kind corresponds to (e.g. `"preface"`), or
-    /// `None` for `Normal` and `Other`. Inverse of [`from_style`](Self::from_style)
-    /// for the named kinds.
+    /// The name this kind gives its section (e.g. `"preface"`), or `None` for `Normal`
+    /// and `Other` (whose name is its style).
     #[must_use]
     pub fn as_style(self) -> Option<&'static str> {
         match self {
@@ -154,6 +151,7 @@ impl SectionKind {
             SectionKind::Glossary => Some("glossary"),
             SectionKind::Bibliography => Some("bibliography"),
             SectionKind::Index => Some("index"),
+            SectionKind::Synopsis => Some("synopsis"),
         }
     }
 
@@ -163,6 +161,42 @@ impl SectionKind {
     pub fn is_special(self) -> bool {
         !matches!(self, SectionKind::Normal)
     }
+}
+
+/// What Asciidoctor makes of a section (parser.rb:1611-1627 `initialize_section`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SectionClass {
+    pub(crate) kind: SectionKind,
+    /// A book's `[abstract]`: an ordinary chapter, at level 1 wherever it is written.
+    pub(crate) chapter: bool,
+    /// The document type the class was decided in, when it decides one (`book`, `manpage`).
+    pub(crate) doctype: Option<&'static str>,
+}
+
+/// Classify a section: in a book an `[abstract]` is a chapter; any other style but `sectN`
+/// makes a special section named by it; a manual page's section titled Synopsis, in any
+/// case, is special. `doctype` is the header's: a doctype set in the body is none.
+pub(crate) fn classify(style: Option<&str>, title: &str, doctype: Option<&str>) -> SectionClass {
+    let doctype = match doctype {
+        Some("book") => Some("book"),
+        Some("manpage") => Some("manpage"),
+        _ => None,
+    };
+    let kind = |kind| SectionClass { kind, chapter: false, doctype };
+    match style {
+        Some("abstract") if doctype == Some("book") => SectionClass { kind: SectionKind::Normal, chapter: true, doctype },
+        Some(style) if !style.is_empty() && !is_section_level_style(style) => kind(SectionKind::from_style(style)),
+        Some(_) | None if doctype == Some("manpage") && title.trim().eq_ignore_ascii_case("synopsis") => {
+            kind(SectionKind::Synopsis)
+        }
+        Some(_) | None => kind(SectionKind::Normal),
+    }
+}
+
+/// The level a section written at `level` stands at (parser.rb:1612-1618): a book's
+/// abstract at 1; a special section written at part level at 1.
+pub(crate) fn stands_at(level: SectionLevel, kind: SectionKind, chapter: bool) -> SectionLevel {
+    if chapter || (level == 0 && kind.is_special()) { 1 } else { level }
 }
 
 /// Asciidoctor's `SectionLevelStyleRx` (`^sect\d$`).
@@ -302,6 +336,10 @@ pub struct Section<'a> {
     pub(crate) content: Vec<Block<'a>>,
     /// The section's structural category (special-section style, or `Normal`).
     pub(crate) kind: SectionKind,
+    /// A book's abstract: a chapter ([`classify`]).
+    pub(crate) chapter: bool,
+    /// The type of the document it was parsed in, as its header set it (`book`, `manpage`).
+    pub(crate) doctype: Option<&'static str>,
     numbering: SectionNumbering,
     pub(crate) id: HeadingId<'a>,
     // Retain the origin of the assigned ID across semantic edits.
@@ -321,7 +359,7 @@ impl<'a> Section<'a> {
         title: Title<'a>,
         level: SectionLevel,
         content: Vec<Block<'a>>,
-        kind: SectionKind,
+        class: SectionClass,
         numbering: SectionNumbering,
         location: Location,
     ) -> Self {
@@ -332,7 +370,9 @@ impl<'a> Section<'a> {
             title,
             level,
             content,
-            kind,
+            kind: class.kind,
+            chapter: class.chapter,
+            doctype: class.doctype,
             numbering,
             id: HeadingId::Unassigned,
             id_generated: false,
@@ -359,6 +399,8 @@ impl<'a> Section<'a> {
             level,
             content,
             kind: SectionKind::Normal,
+            chapter: false,
+            doctype: None,
             numbering: SectionNumbering::disabled(),
             id: HeadingId::Unassigned,
             id_generated: false,
@@ -381,7 +423,8 @@ impl<'a> Section<'a> {
         Ok(self)
     }
 
-    /// Replace metadata and classify the section from its prepared style.
+    /// Replace metadata and classify the section from its prepared style, in the document
+    /// type it was parsed in ([`classify`]).
     ///
     /// Title and role edits keep the assigned ID. Changing the selected authored
     /// ID clears its local assignment without repairing document catalogs.
@@ -397,7 +440,18 @@ impl<'a> Section<'a> {
             self.id = HeadingId::Unassigned;
             self.id_generated = false;
         }
-        self.kind = SectionKind::from_style(metadata.style);
+        let title: String = self
+            .title
+            .as_inlines()
+            .iter()
+            .filter_map(|inline| match inline {
+                crate::InlineNode::PlainText(text) => Some(text.content.to_string()),
+                _ => None,
+            })
+            .collect();
+        let class = classify(metadata.style, &title, self.doctype);
+        self.kind = class.kind;
+        self.chapter = class.chapter;
         self.metadata = metadata;
         Ok(())
     }
@@ -452,6 +506,13 @@ impl<'a> Section<'a> {
     /// Replace the nesting level without moving children or renumbering sections.
     pub fn set_level(&mut self, level: SectionLevel) {
         self.level = level;
+    }
+
+    /// The level the section stands at, as Asciidoctor gives it ([`stands_at`]); `level` is
+    /// where it is written.
+    #[must_use]
+    pub fn effective_level(&self) -> SectionLevel {
+        stands_at(self.level, self.kind, self.chapter)
     }
 
     /// Replace the section span without relocating titles, children or catalogs.
@@ -546,8 +607,7 @@ impl NumberingState {
         }
     }
 
-    fn numbering_level(&mut self, source_level: SectionLevel, kind: SectionKind) -> SectionLevel {
-        let level = effective_numbering_level(source_level, kind);
+    fn numbering_level(&mut self, level: SectionLevel) -> SectionLevel {
         let Some(base) = &mut self.base_level else {
             return level;
         };
@@ -674,8 +734,8 @@ struct SectionNumbers {
 /// The name Asciidoctor gives a section in a cross-reference: the special
 /// section's style, or `part`, `chapter` or `section` by level. It selects the
 /// `<name>-refsig` attribute and whether a `full` reference emphasizes the title.
-pub(crate) fn reference_name(kind: SectionKind, level: u8, is_book: bool) -> &'static str {
-    kind.as_style().unwrap_or(match level {
+pub(crate) fn reference_name(section: &Section<'_>, is_book: bool) -> &'static str {
+    section.kind.as_style().unwrap_or(match section.effective_level() {
         0 => "part",
         1 if is_book => "chapter",
         _ => "section",
@@ -763,7 +823,7 @@ fn toc_entry_matches(section: &Section<'_>, entry: &TocEntry<'_>) -> bool {
 fn renumber_blocks<'a, F>(
     blocks: &mut [Block<'a>],
     state: &mut NumberingState,
-    mut is_book: bool,
+    is_book: bool,
     suppressed: bool,
     record_toc: bool,
     record_number: &mut F,
@@ -848,16 +908,8 @@ fn renumber_blocks<'a, F>(
                 record_toc,
                 record_number,
             ),
-            Block::DocumentAttribute(attribute) => {
-                if attribute.is_accepted() && attribute.name == "doctype" {
-                    is_book = attribute
-                        .assignment()
-                        .value()
-                        .and_then(|value| value.as_str())
-                        == Some("book");
-                }
-            }
             Block::Paragraph(_)
+            | Block::DocumentAttribute(_)
             | Block::DiscreteHeading(_)
             | Block::PageBreak(_)
             | Block::ThematicBreak(_)
@@ -914,7 +966,7 @@ fn renumber_section<'a, F>(
 ) where
     F: FnMut(&Section<'a>, SectionNumbers, &'static str, bool),
 {
-    let level = state.numbering_level(section.level, section.kind);
+    let level = state.numbering_level(section.effective_level());
     let participates = section_participates(section, is_book);
     let eligible = participates && !suppressed;
     let both = |number: SectionNumber| SectionNumbers {
@@ -925,7 +977,7 @@ fn renumber_section<'a, F>(
         SectionNumbers::default()
     } else if section.kind == SectionKind::Appendix {
         both(state.next_appendix())
-    } else if section.level == 0 && section.kind == SectionKind::Normal {
+    } else if section.effective_level() == 0 && section.kind == SectionKind::Normal {
         both(state.next_part())
     } else {
         let number = state.next_section(level);
@@ -943,7 +995,7 @@ fn renumber_section<'a, F>(
     record_number(
         section,
         numbers,
-        reference_name(section.kind, section.level, is_book),
+        reference_name(section, is_book),
         record_toc,
     );
 
@@ -963,7 +1015,7 @@ fn section_participates(section: &Section<'_>, is_book: bool) -> bool {
     if section.kind == SectionKind::Appendix {
         return true;
     }
-    if section.level == 0 && section.kind == SectionKind::Normal {
+    if section.effective_level() == 0 && section.kind == SectionKind::Normal {
         return is_book && section.numbering.partnums;
     }
     if !section.numbering.enabled {
@@ -971,7 +1023,6 @@ fn section_participates(section: &Section<'_>, is_book: bool) -> bool {
     }
     match section.kind {
         SectionKind::Normal | SectionKind::Appendix => true,
-        SectionKind::Abstract if is_book => true,
         SectionKind::Preface
         | SectionKind::Abstract
         | SectionKind::Dedication
@@ -979,6 +1030,7 @@ fn section_participates(section: &Section<'_>, is_book: bool) -> bool {
         | SectionKind::Glossary
         | SectionKind::Bibliography
         | SectionKind::Index
+        | SectionKind::Synopsis
         | SectionKind::Other => section.numbering.number_all,
     }
 }
@@ -1002,11 +1054,24 @@ fn renumber_table<'a, F>(
         for column in &mut row.columns {
             if column.style == Some(ColumnStyle::AsciiDoc) {
                 let mut nested_state = NumberingState::nested_document();
+                // An AsciiDoc cell is a document of its own: an article, even inside a
+                // book, unless the entries it opens with, its header, say otherwise.
+                let cell_is_book = column
+                    .content
+                    .iter()
+                    .map_while(|block| match block {
+                        Block::DocumentAttribute(attribute) => Some(attribute),
+                        _ => None,
+                    })
+                    .filter(|attribute| attribute.is_accepted() && attribute.name == "doctype")
+                    .last()
+                    .is_some_and(|attribute| {
+                        attribute.assignment().value().and_then(|value| value.as_str()) == Some("book")
+                    });
                 renumber_blocks(
                     &mut column.content,
                     &mut nested_state,
-                    // AsciiDoc cells start as articles, even inside a book.
-                    false,
+                    cell_is_book,
                     false,
                     false,
                     record_number,
@@ -1022,16 +1087,6 @@ fn renumber_table<'a, F>(
                 );
             }
         }
-    }
-}
-
-/// asciidoctor `initialize_section`: a section with a special style written at level 0
-/// stands at level 1 (`sect_level = 1 if sect_level == 0`).
-pub(crate) fn effective_numbering_level(level: SectionLevel, kind: SectionKind) -> SectionLevel {
-    if level == 0 && kind.is_special() {
-        1
-    } else {
-        level
     }
 }
 

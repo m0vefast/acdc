@@ -3,7 +3,7 @@ use std::io::Write;
 use acdc_converters_core::{
     TraversalContext,
     section::{
-        appendix_number_prefix, book_chapter_signifier, effective_section_level,
+        appendix_number_prefix, book_chapter_signifier,
         part_number_prefix, section_number_prefix,
     },
 };
@@ -58,10 +58,10 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             .resolve_id()
             .map(|id| format!(" id=\"{}\"", crate::inlines::escape_attribute(&id)))
             .unwrap_or_default();
-        let effective_level = effective_section_level(section.level(), section.kind());
+        let effective_level = section.effective_level();
 
         let is_appendix = section.kind() == SectionKind::Appendix;
-        let is_part = section.level() == 0 && section.kind() == SectionKind::Normal;
+        let is_part = section.effective_level() == 0 && section.kind() == SectionKind::Normal;
         let heading_level = effective_level + 1; // Level 1 = h2
 
         if is_part {
@@ -96,7 +96,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 let prefix = if is_appendix {
                     appendix_number_prefix(number, string_attribute(traversal, "appendix-caption"))
                 } else {
-                    let signifier = (section.level() == 1 && section.kind() == SectionKind::Normal)
+                    let signifier = (section.effective_level() == 1 && section.kind() == SectionKind::Normal)
                         .then(|| book_chapter_signifier(traversal, None))
                         .flatten();
                     section_number_prefix(number, signifier)
@@ -123,8 +123,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
     /// Call this after walking the section's nested blocks.
     fn render_section_footer(&mut self, section: SectionRef<'_>) -> Result<(), Error> {
         let converter = self.converter.clone();
-        let effective_level = effective_section_level(section.level(), section.kind());
-        let is_part = section.level() == 0 && section.kind() == SectionKind::Normal;
+        let effective_level = section.effective_level();
+        let is_part = section.effective_level() == 0 && section.kind() == SectionKind::Normal;
 
         // Normal level-0 parts, and every section in Glyph's export, have no wrapper to close.
         if is_part || self.render_options.glyph_export {

@@ -13,7 +13,6 @@ use acdc_converters_core::{
     icon::{IconMode, image_source as icon_image_source},
     link::{autolink_fallback, link_fallback, mailto_fallback, mailto_target},
     list::OrderedListNumbering,
-    section::effective_section_level,
     substitutions::{Replacements, TextBoundaries, apply_passthrough_replacements_iter},
     table::{CellKind, GridRow, column_count, grid_rows},
     toc::{Config as TocConfig, NumberingConfig, entry_level, has_parts, number_prefixes},
@@ -552,12 +551,12 @@ impl<'a, 'd, 'm> PdfVisitor<'a, 'd, 'm> {
             return false;
         }
 
-        if section.level() == 0 && section.kind() == SectionKind::Normal {
+        if section.effective_level() == 0 && section.kind() == SectionKind::Normal {
             self.book_page_break_state = BookPageBreakState::AfterPart;
             return self.heading.part.break_before == PageBreakBefore::Always;
         }
 
-        if effective_section_level(section.level(), section.kind()) == 1 {
+        if section.effective_level() == 1 {
             let first_chapter_of_part = self.book_page_break_state == BookPageBreakState::AfterPart;
             self.book_page_break_state = BookPageBreakState::Enabled;
             return if first_chapter_of_part {

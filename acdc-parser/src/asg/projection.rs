@@ -556,7 +556,7 @@ impl<'a, 'doc> Export<'a, 'doc> {
                 self.profile,
             )?,
         );
-        result.insert("level".into(), section.level.into());
+        result.insert("level".into(), section.effective_level().into());
         if self.profile == Profile::Acdc {
             if section.kind != SectionKind::Normal {
                 let kind = section.kind.as_style().or(section.metadata.style).ok_or_else(|| {
@@ -678,8 +678,7 @@ impl<'a, 'doc> Export<'a, 'doc> {
                 || reference.section_category()
                     != target.section.map(|section| {
                         crate::model::section::reference_name(
-                            section.kind,
-                            section.level,
+                            section,
                             value
                                 .attributes
                                 .get("doctype")

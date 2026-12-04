@@ -78,7 +78,7 @@ pub fn has_real_parts(entries: &[TocEntry<'_>]) -> bool {
 /// Returns whether a level-zero book part occurs, stopping at the first match.
 #[must_use]
 pub fn has_parts<'doc>(mut entries: impl Iterator<Item = TocEntryRef<'doc>>) -> bool {
-    entries.any(|entry| entry.level() == 0 && entry.kind() == SectionKind::Normal)
+    entries.any(|entry| entry.effective_level() == 0 && entry.kind() == SectionKind::Normal)
 }
 
 /// Returns the TOC level after applying book special-section placement rules.
@@ -90,10 +90,10 @@ pub fn effective_level(entry: &TocEntry<'_>, has_real_parts: bool) -> u8 {
 /// Returns the TOC level after applying book special-section placement rules.
 #[must_use]
 pub fn entry_level(entry: TocEntryRef<'_>, has_real_parts: bool) -> u8 {
-    if entry.level() == 0 && entry.kind().is_special() && !has_real_parts {
-        1
-    } else {
+    if has_real_parts {
         entry.level()
+    } else {
+        entry.effective_level()
     }
 }
 
@@ -117,7 +117,7 @@ pub fn number_prefixes<'doc>(
             let number = entry.number()?;
             Some(if entry.kind() == SectionKind::Appendix {
                 appendix_number_prefix(number, config.appendix_caption)
-            } else if entry.level() == 0 && entry.kind() == SectionKind::Normal {
+            } else if entry.effective_level() == 0 && entry.kind() == SectionKind::Normal {
                 part_number_prefix(number, config.part_signifier)
             } else if entry.level() == 1 && entry.kind() == SectionKind::Normal {
                 section_number_prefix(number, config.chapter_signifier)
