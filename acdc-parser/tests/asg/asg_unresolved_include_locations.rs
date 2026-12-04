@@ -50,13 +50,18 @@ fn texts(source: &str) -> Result<Vec<(String, usize, usize)>, Error> {
 
 const PREFIX: &str = "Unresolved directive in <stdin> - ";
 
-/// The byte span (first, last) of `needle` in `source` at or after `from`.
+/// The UTF-16 offset of byte `at` in `source`, the unit `texts` reads positions in.
+fn utf16(source: &str, at: usize) -> usize {
+    source[..at].encode_utf16().count()
+}
+
+/// The span (first, last), in UTF-16 units, of `needle` in `source` at or after `from`.
 fn span(source: &str, from: usize, needle: &str) -> (usize, usize) {
     let at = source[from..]
         .find(needle)
         .map(|i| i + from)
         .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"));
-    (at, at + needle.len() - 1)
+    (utf16(source, at), utf16(source, at + needle.len()) - 1)
 }
 
 struct Case {
@@ -82,6 +87,15 @@ const CASES: &[Case] = &[
         pieces: &[
             ("Unresolved directive in <stdin> - include", Some("include")),
             ("cut.inc[tag=a", Some("cut.inc[tag=a")),
+            ("b]", Some("b]")),
+        ],
+    },
+    Case {
+        name: "DSV cell, non-ASCII target, cut inside the attribute list",
+        source: "[cols=\"1\"]\n:===\ninclude::über.inc[tag=a:b]\n:===\n",
+        pieces: &[
+            ("Unresolved directive in <stdin> - include", Some("include")),
+            ("über.inc[tag=a", Some("über.inc[tag=a")),
             ("b]", Some("b]")),
         ],
     },
@@ -143,11 +157,14 @@ const CASES: &[Case] = &[
 fn every_piece_of_an_unread_include_line_stands_at_the_bytes_it_shows() -> Result<(), Error> {
     let mut wrong = Vec::new();
     for case in CASES {
-        let directive = case.source.find("include::").ok_or("no directive")?;
-        let line_end = case.source[directive..]
-            .find('\n')
-            .map_or(case.source.len(), |i| i + directive)
-            - 1;
+        let at = case.source.find("include::").ok_or("no directive")?;
+        let directive = utf16(case.source, at);
+        let line_end = utf16(
+            case.source,
+            case.source[at..]
+                .find('\n')
+                .map_or(case.source.len(), |i| i + at),
+        ) - 1;
         let got = texts(case.source)?;
         for &(value, at) in case.pieces {
             let want = at.map_or((directive, line_end), |a| span(case.source, 0, a));
