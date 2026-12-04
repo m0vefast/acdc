@@ -243,6 +243,9 @@ fn metadata_natural_label<'a>(
 }
 
 pub(super) struct ParsedSectionHeader<'a> {
+    /// What the section is (`section::classify`) and the level it stands at.
+    pub(super) class: section::SectionClass,
+    pub(super) stands_at: SectionLevel,
     pub(super) heading_location: Location,
     pub(super) title: Title<'a>,
     pub(super) numbering: section::SectionNumbering,
@@ -265,13 +268,13 @@ pub(super) fn register_section_header<'a>(
         .filter(|label| !label.trim().is_empty())
         .unwrap_or(natural_title);
 
-    let kind = SectionKind::from_style(block_metadata.metadata.style);
+    let class = section::classify(block_metadata.metadata.style, natural_title, state.header_doctype());
     state.toc_entries.push(TocEntry::for_section(
         None,
         title.clone(),
         level,
         None,
-        kind,
+        (class.kind, class.chapter),
         location.clone(),
     ));
     warn_for_nested_special_section(state, direct_parent_section_kind, location.clone());
@@ -280,6 +283,8 @@ pub(super) fn register_section_header<'a>(
     let id_settings =
         section::SectionIdSettings::from_attributes(state.arena, &state.document_attributes);
     ParsedSectionHeader {
+        class,
+        stands_at: section::stands_at(level, class.kind, class.chapter),
         heading_location: location,
         title,
         numbering,

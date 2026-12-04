@@ -17,7 +17,7 @@ use acdc_converters_core::{
     list::OrderedListNumbering,
     media::{resolve_target, with_time_range_from_attributes},
     section::{
-        appendix_number_prefix, book_chapter_signifier, effective_section_level,
+        appendix_number_prefix, book_chapter_signifier,
         part_number_prefix, section_number_prefix,
     },
     substitutions::{Replacements, TextBoundaries, apply_passthrough_replacements_iter},
@@ -358,13 +358,13 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
                     .get("appendix-caption")
                     .and_then(|value| value.text());
                 appendix_number_prefix(number, caption)
-            } else if section.level() == 0 && section.kind() == SectionKind::Normal {
+            } else if section.effective_level() == 0 && section.kind() == SectionKind::Normal {
                 let signifier = traversal
                     .get("part-signifier")
                     .and_then(|value| value.text());
                 part_number_prefix(number, signifier)
             } else {
-                let signifier = (section.level() == 1 && section.kind() == SectionKind::Normal)
+                let signifier = (section.effective_level() == 1 && section.kind() == SectionKind::Normal)
                     .then(|| book_chapter_signifier(traversal, None))
                     .flatten();
                 section_number_prefix(number, signifier)
@@ -1190,7 +1190,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         let first_real_part = if position.parts_at_current_level {
             entries
                 .iter()
-                .position(|entry| entry.level() == 0 && entry.kind() == SectionKind::Normal)
+                .position(|entry| entry.effective_level() == 0 && entry.kind() == SectionKind::Normal)
         } else {
             None
         };
@@ -1229,7 +1229,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             let child_end = current_entries
                 .get(entry_position + 1)
                 .map_or(entries.len(), |next| next.0);
-            let child_level = if entry.level() == 0 && entry.kind().is_special() {
+            let child_level = if entry.level() == 0 && entry.effective_level() == 1 {
                 2
             } else {
                 entry_level(**entry, config.has_real_parts) + 1
@@ -1548,7 +1548,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                 self.write_block_anchor(&id)?;
             }
 
-            let effective_level = effective_section_level(section.level(), section.kind());
+            let effective_level = section.effective_level();
             let level = effective_level + 1; // AsciiDoc levels are 0-indexed, Markdown uses 1-6
             let level = level.min(6); // Markdown only supports 6 heading levels
 

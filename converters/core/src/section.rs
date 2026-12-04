@@ -98,19 +98,6 @@ pub fn contains_index_section<'doc>(mut blocks: impl Iterator<Item = BlockRef<'d
     })
 }
 
-/// Return the rendered level for a section.
-///
-/// Converters present a source level-zero special section at the chapter tier without changing
-/// its document-root placement.
-#[must_use]
-pub fn effective_section_level(level: u8, kind: SectionKind) -> u8 {
-    if level == 0 && kind.is_special() {
-        1
-    } else {
-        level
-    }
-}
-
 /// Returns the chapter signifier for a numbered level-one book section.
 ///
 /// An explicit empty or unset `chapter-signifier` suppresses the backend's

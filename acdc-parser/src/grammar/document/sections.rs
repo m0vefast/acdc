@@ -5,6 +5,7 @@ use crate::{
     grammar::{
         ParserState,
         counters::{CounterContext, CounterScope},
+        document::references::ParsedSectionHeader,
         helpers::BlockParsingMetadata,
         inline_processing::process_inlines,
     },
@@ -166,14 +167,21 @@ pub(super) fn apply_leveloffset(
 }
 
 /// Expected `parent_section_level` (one-based, i.e. own level + 1) for a
-/// section's nested content.
-///
-/// A level-0 special section stands at level 1, so its
-/// first subsection must be level 2 (`===`). A level-1 (`==`) heading closes the
-/// special section instead of nesting under it. Every other section expects
-/// children one level deeper than itself.
-pub(super) fn expected_child_level(level: SectionLevel, kind: SectionKind) -> SectionLevel {
-    crate::model::section::effective_numbering_level(level, kind) + 1
+/// section's nested content: one deeper than the level the section stands at
+/// (`section::classify`). A level-0 special section stands at level 1, so its
+/// first subsection must be level 2 (`===`); a level-1 (`==`) heading closes it.
+fn expected_child_level(stands_at: SectionLevel) -> SectionLevel {
+    stands_at + 1
+}
+
+/// The level a parsed heading's content nests under; none when the heading failed.
+pub(super) fn header_child_level<E>(header: &Result<ParsedSectionHeader<'_>, E>) -> Option<SectionLevel> {
+    header.as_ref().ok().map(|header| expected_child_level(header.stands_at))
+}
+
+/// A parsed heading's kind, for the sections nested in it; none when the heading failed.
+pub(super) fn header_kind<E>(header: &Result<ParsedSectionHeader<'_>, E>) -> Option<SectionKind> {
+    header.as_ref().ok().map(|header| header.class.kind)
 }
 
 pub(super) fn warn_for_nested_special_section(

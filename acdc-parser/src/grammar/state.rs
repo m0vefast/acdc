@@ -95,6 +95,8 @@ pub(crate) struct ParserState<'a> {
     pub(super) header_reftext_source: Option<usize>,
     pub(super) body_reftext_source: Option<usize>,
     pub(super) untitled_header_entries: Option<UntitledHeaderEntries<'a>>,
+    /// A titled document's header attributes, as the header left them.
+    pub(super) header_attributes: Option<Rc<DocumentAttributes<'a>>>,
     /// Every `doctitle` entry applied, in source order (DECISIONS 368).
     pub(super) doctitle_entries: Vec<DoctitleEntry>,
     /// The `doctitle` the title line set (parser.rb:157-160).
@@ -729,6 +731,17 @@ impl<'a> ParserState<'a> {
         }
     }
 
+    /// The document's type as its header sets it: an entry in the body sets the attribute
+    /// but not the type (Asciidoctor caches `Document#doctype` from the header).
+    pub(super) fn header_doctype(&self) -> Option<&str> {
+        self.header_attributes
+            .as_ref()
+            .or_else(|| self.untitled_header_entries.as_ref().and_then(|entries| entries.attributes.as_ref()))
+            .unwrap_or(&self.document_attributes)
+            .get("doctype")
+            .and_then(|value| value.as_str())
+    }
+
     /// The header attributes of a document whose header reads entries among
     /// the first block's metadata. If the body never applied the last entry,
     /// this falls back to the current attributes.
@@ -1002,6 +1015,7 @@ impl<'a> ParserState<'a> {
             header_reftext_source: None,
             body_reftext_source: None,
             untitled_header_entries: None,
+            header_attributes: None,
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(options.document_attributes.clone()),
@@ -1069,6 +1083,7 @@ impl<'a> ParserState<'a> {
             header_reftext_source: None,
             body_reftext_source: None,
             untitled_header_entries: None,
+            header_attributes: None,
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(DocumentAttributes::empty()),
@@ -1131,6 +1146,7 @@ impl<'a> ParserState<'a> {
             header_reftext_source: parent.header_reftext_source,
             body_reftext_source: parent.body_reftext_source,
             untitled_header_entries: None,
+            header_attributes: None,
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::clone(&parent.document_attributes),

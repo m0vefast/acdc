@@ -31,7 +31,7 @@
 literal\-document\-text \- preserve document attribute text
 .SH "DESCRIPTION"
 .sp
-See "Target figure π" 1, \(aq\(aq 1, and \(aqPart π\(aq 3\&.
+See "Target figure π" 1, \(aq\(aq 1, and \(aqPart π\(aq 2\&.
 .sp
 \fB"Target figure π" 1. A bird\fR
 .br
@@ -61,4 +61,4 @@ Body.
 .sp
 Body.
 .sp
-Later see ONE, ONE, \(aqPart π\(aq 3, and ONE\&.
+Later see ONE, ONE, \(aqPart π\(aq 2, and ONE\&.

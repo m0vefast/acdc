@@ -1342,6 +1342,16 @@ const SECTION_NUMBERING_SHAPES: &[&str] = &[
     "= Doc\n:doctype: book\n:sectnums:\n\n[abstract]\n= Abstract at part level\n\n== Chapter\n",
     "= Doc\n:doctype: book\n:sectnums:\n\n== Chapter\n\n[abstract]\n=== Nested abstract\n",
     "= Doc\n:doctype: book\n:sectnums:\n\n[[sum]]\n[abstract]\n== Summary\n\n== Chapter\n\nSee <<sum>>.\n",
+    // A special section written at part level is a level 1 section (parser.rb:1618).
+    "= Doc\n:doctype: book\n:sectnums:\n\n[preface]\n= Preface\n\n= Part\n\n== Chapter\n",
+    "= Doc\n:doctype: book\n:sectnums:\n\n= Part\n\n== Chapter\n\n[appendix]\n= Extra\n\n=== Inner\n",
+    // A doctype set after the header is no doctype (Asciidoctor reads it from the header).
+    "= Doc\n:description: d\n\n:doctype: book\n:sectnums:\n\n== Install\n\nSee <<_install>>.\n",
+    "= Doc\n:description: d\n\n:doctype: book\n\n[abstract]\n== Summary\n\n== Body\n",
+    // A manual page's Synopsis section is special, whatever its case (parser.rb:1623-1624).
+    "= cmd(1)\n:doctype: manpage\n\n== NAME\n\ncmd - does things\n\n== SYNOPSIS\n\n*cmd* [_OPTION_]\n\n== DESCRIPTION\n\nText.\n",
+    "= cmd(1)\n:doctype: manpage\n:sectnums:\n\n== NAME\n\ncmd - does things\n\n== Synopsis\n\n*cmd* [_OPTION_]\n\n== Description\n\nText.\n",
+    "= cmd(1)\n:doctype: manpage\n:sectnums: all\n\n== NAME\n\ncmd - does things\n\n== synopsis\n\n*cmd*\n\n== Options\n\nText.\n",
 ];
 
 #[test]

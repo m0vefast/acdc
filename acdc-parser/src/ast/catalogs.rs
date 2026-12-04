@@ -218,6 +218,13 @@ impl<'doc> TocEntryRef<'doc> {
         self.node.kind
     }
 
+    /// The level its section stands at, as Asciidoctor gives it (`level` is where it is
+    /// written).
+    #[must_use]
+    pub fn effective_level(self) -> u8 {
+        self.node.effective_level()
+    }
+
     /// The assigned heading number without a signifier or trailing punctuation.
     #[must_use]
     pub fn number(self) -> Option<&'doc str> {

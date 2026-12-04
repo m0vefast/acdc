@@ -5,7 +5,7 @@ use std::io::Write;
 use acdc_converters_core::{
     TraversalContext,
     section::{
-        appendix_number_prefix, book_chapter_signifier, effective_section_level,
+        appendix_number_prefix, book_chapter_signifier,
         part_number_prefix, section_number_prefix,
     },
 };
@@ -31,16 +31,16 @@ impl<'a, W: Write> TerminalVisitor<'a, '_, W> {
         }
 
         let converter = self.converter;
-        let effective_level = effective_section_level(section.level(), section.kind());
+        let effective_level = section.effective_level();
         let is_appendix = section.kind() == SectionKind::Appendix;
-        let is_part = section.level() == 0 && section.kind() == SectionKind::Normal;
+        let is_part = section.effective_level() == 0 && section.kind() == SectionKind::Normal;
 
         let prefix = section.number().map_or_else(String::new, |number| {
             if is_appendix {
                 appendix_number_prefix(number, string_attribute(traversal, "appendix-caption"))
             } else if is_part {
                 part_number_prefix(number, string_attribute(traversal, "part-signifier"))
-            } else if section.level() == 1 && section.kind() == SectionKind::Normal {
+            } else if section.effective_level() == 1 && section.kind() == SectionKind::Normal {
                 let signifier = book_chapter_signifier(traversal, Some("Chapter"));
                 section_number_prefix(number, signifier)
             } else {
