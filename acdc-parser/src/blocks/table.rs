@@ -151,177 +151,156 @@ fn split_multi_char(line: &str, separator: &str) -> Vec<CellPart> {
     parts
 }
 
-/// Parse a CSV-style table body using the `csv` crate for full RFC 4180
-/// compliance. Used for both CSV (`,`) and TSV (`\t`) — `delimiter` selects
-/// which.
-///
-/// This handles multi-line quoted values, escaped quotes, and all CSV edge cases.
-/// Returns rows with cells containing their content and accurate byte positions.
+/// Read a CSV-style table body (CSV `,`, TSV `\t`) as asciidoctor does (`Parser.parse_table`,
+/// its `csv` branch): a line is cut at each delimiter unless the cell so far holds an unclosed
+/// quote (`has_unclosed_quote`); a line with no delimiter left closes its cell unless a quote is
+/// still open; blank lines between closed cells are skipped. Lines are read right-stripped, as
+/// asciidoctor's reader prepares them. One record per line its last cell closes on.
 fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8) -> Vec<Vec<CellPart>> {
-    let text_bytes = text.as_bytes();
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .flexible(true) // allow variable column counts
-        .delimiter(delimiter)
-        .from_reader(text_bytes);
-
+    let bytes = text.as_bytes();
+    let blank = |i: usize| bytes.get(i).is_some_and(|&b| crate::is_ruby_space(char::from(b)));
     let mut rows = Vec::new();
-
-    for result in reader.records() {
-        let Ok(record) = result else {
+    let mut record = Vec::new();
+    // The cell being read: its bytes, each byte's offset in `text`, and where it starts.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut at: Vec<usize> = Vec::new();
+    let mut from = 0;
+    // asciidoctor `cell_open?`: set only by an unclosed quote at a line's end.
+    let mut cell_open = false;
+    let mut line_from = 0;
+    while line_from < bytes.len() {
+        let line_end = bytes.iter().skip(line_from).position(|&b| b == b'\n').map_or(bytes.len(), |n| line_from + n);
+        let mut end = line_end;
+        while end > line_from && blank(end - 1) {
+            end -= 1;
+        }
+        if end == line_from && !cell_open {
+            line_from = line_end + 1;
             continue;
-        };
-
-        // Get the byte position where this record starts in the input
-        let record_start = record
-            .position()
-            .map_or(0, |p| usize::try_from(p.byte()).unwrap_or(0));
-
-        let mut cells = Vec::new();
-        // A record after blank lines the reader skipped reports the first of them as its
-        // position: its fields start past those line breaks.
-        let mut scan_pos = record_start;
-        while matches!(text_bytes.get(scan_pos), Some(b'\n' | b'\r')) {
-            scan_pos += 1;
         }
-
-        for field in &record {
-            // Find actual field position by scanning the original text
-            let (field_content_start, next_pos) =
-                find_csv_field_position(text_bytes, scan_pos, field, delimiter);
-
-            cells.push(CellPart {
-                content: field.to_string(),
-                start: base_offset + field_content_start,
-                removed: if field_content_start > scan_pos {
-                    doubled_quotes(text_bytes, field_content_start)
-                } else {
-                    Vec::new()
-                },
-            });
-
-            scan_pos = next_pos;
+        if buf.is_empty() {
+            from = line_from;
         }
-
-        rows.push(cells);
+        let mut pos = line_from;
+        loop {
+            let found = bytes.iter().take(end).skip(pos).position(|&b| b == delimiter).map(|n| pos + n);
+            for (i, &b) in bytes.iter().enumerate().take(found.unwrap_or(end)).skip(pos) {
+                buf.push(b);
+                at.push(i);
+            }
+            let Some(found) = found else {
+                // A line ending in a delimiter reaches here with nothing left: its last cell is
+                // empty (asciidoctor issue #1106).
+                buf.push(b'\n');
+                at.push(line_end);
+                cell_open = has_unclosed_quote(&buf);
+                if !cell_open {
+                    record.push(csv_cell(&buf, &at, from, base_offset));
+                    buf.clear();
+                    at.clear();
+                    rows.push(std::mem::take(&mut record));
+                }
+                break;
+            };
+            pos = found + 1;
+            if has_unclosed_quote(&buf) {
+                buf.push(delimiter);
+                at.push(found);
+                if pos == end {
+                    break;
+                }
+                continue;
+            }
+            record.push(csv_cell(&buf, &at, from, base_offset));
+            buf.clear();
+            at.clear();
+            cell_open = false;
+            from = pos;
+        }
+        line_from = line_end + 1;
     }
-
+    if !buf.is_empty() {
+        record.push(csv_cell(&buf, &at, from, base_offset));
+    }
+    if !record.is_empty() {
+        rows.push(record);
+    }
     rows
 }
 
-/// Find the actual byte position of a CSV field's content in the original text.
-///
-/// Returns `(content_start, next_scan_position)` where:
-/// - `content_start` is where the field's actual content begins (after opening quote if quoted)
-/// - `next_scan_position` is where to start scanning for the next field
-fn find_csv_field_position(
-    text: &[u8],
-    start: usize,
-    expected_content: &str,
-    delimiter: u8,
-) -> (usize, usize) {
-    let Some(&first_byte) = text.get(start) else {
-        return (start, start);
-    };
-
-    if first_byte == b'"' {
-        // Quoted field: content starts after the opening quote
-        let content_start = start + 1;
-        // Find the closing quote (handle escaped quotes "")
-        let end_pos = find_closing_quote(text, start + 1);
-        // Next field starts after closing quote and delimiter (or newline)
-        let next_pos = skip_to_next_field(text, end_pos, delimiter);
-        (content_start, next_pos)
-    } else {
-        // Unquoted field: content starts at current position
-        let content_start = start;
-        // Find end of field (delimiter or newline)
-        let end_pos = find_unquoted_field_end(text, start, expected_content.len(), delimiter);
-        // Next field starts after the separator
-        let next_pos = skip_to_next_field(text, end_pos, delimiter);
-        (content_start, next_pos)
+/// Ruby `strip` over `buf[lo..hi]`: the bounds with the blanks at both ends left out.
+fn ruby_strip(buf: &[u8], mut lo: usize, mut hi: usize) -> (usize, usize) {
+    let blank = |i: usize| buf.get(i).is_some_and(|&b| crate::is_ruby_space(char::from(b)));
+    while lo < hi && blank(lo) {
+        lo += 1;
     }
+    while hi > lo && blank(hi - 1) {
+        hi -= 1;
+    }
+    (lo, hi)
 }
 
-/// Content offsets of a quoted field where `""` collapsed to `"`.
-fn doubled_quotes(text: &[u8], content_start: usize) -> Vec<usize> {
-    let mut removed = Vec::new();
-    let (mut pos, mut local) = (content_start, 0);
-    while let Some(&byte) = text.get(pos) {
-        if byte == b'"' {
-            if text.get(pos + 1) != Some(&b'"') {
-                break;
-            }
-            removed.push(local);
-            pos += 1;
-        }
-        pos += 1;
-        local += 1;
+/// asciidoctor `buffer_has_unclosed_quotes?`, judged on the stripped text of the cell so far.
+fn has_unclosed_quote(buf: &[u8]) -> bool {
+    let (lo, hi) = ruby_strip(buf, 0, buf.len());
+    let record = buf.get(lo..hi).unwrap_or_default();
+    if record == b"\"" {
+        return true;
     }
-    removed
-}
-
-/// Find the closing quote of a quoted CSV field, handling escaped quotes (`""`).
-fn find_closing_quote(text: &[u8], start: usize) -> usize {
-    let mut pos = start;
-    while let Some(&byte) = text.get(pos) {
-        if byte == b'"' {
-            // Check if this is an escaped quote ("")
-            if text.get(pos + 1) == Some(&b'"') {
-                // Escaped quote - skip both and continue
-                pos += 2;
+    if !record.starts_with(b"\"") {
+        return false;
+    }
+    let trailing = record.ends_with(b"\"");
+    if (trailing && record.ends_with(b"\"\"")) || record.starts_with(b"\"\"") {
+        let mut rest = Vec::with_capacity(record.len());
+        let mut i = 0;
+        while let Some(&b) = record.get(i) {
+            if b == b'"' && record.get(i + 1) == Some(&b'"') {
+                i += 2;
             } else {
-                // Closing quote found
-                return pos;
+                rest.push(b);
+                i += 1;
             }
-        } else {
-            pos += 1;
         }
+        rest.starts_with(b"\"") && !rest.ends_with(b"\"")
+    } else {
+        !trailing
     }
-    // No closing quote found - return end of text
-    text.len()
 }
 
-/// Find the end of an unquoted CSV field.
-fn find_unquoted_field_end(text: &[u8], start: usize, content_len: usize, delimiter: u8) -> usize {
-    // The field ends at the delimiter, CR, LF, or content_len bytes (whichever comes first)
-    let mut pos = start;
-    let mut remaining = content_len;
-    while let Some(&byte) = text.get(pos) {
-        if byte == delimiter || byte == b'\n' || byte == b'\r' {
-            return pos;
-        }
-        if remaining == 0 {
-            return pos;
-        }
-        remaining = remaining.saturating_sub(1);
-        pos += 1;
+/// One CSV cell as asciidoctor closes it (`Table::ParserContext#close_cell`): stripped; a text
+/// opening and closing with a quote unquoted and stripped again, a lone quote read as an empty
+/// cell; runs of quotes squeezed to one. `at` holds each byte's offset in the body, `from` where
+/// the cell's text starts: an empty cell stands there, or right after its opening quote.
+fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize) -> CellPart {
+    let (mut lo, mut hi) = ruby_strip(buf, 0, buf.len());
+    let mut empty_at = from;
+    let text = buf.get(lo..hi).unwrap_or_default();
+    if text == b"\"" {
+        hi = lo;
+    } else if text.starts_with(b"\"") && text.ends_with(b"\"") {
+        empty_at = at.get(lo).map_or(from, |&p| p + 1);
+        (lo, hi) = ruby_strip(buf, lo + 1, hi - 1);
     }
-    text.len()
-}
-
-/// Skip past the current field separator to find the start of the next field.
-fn skip_to_next_field(text: &[u8], pos: usize, delimiter: u8) -> usize {
-    let mut pos = pos;
-    // Skip closing quote if present
-    if text.get(pos) == Some(&b'"') {
-        pos += 1;
-    }
-    // Skip the delimiter or newline characters
-    while let Some(&byte) = text.get(pos) {
-        if byte == delimiter {
-            return pos + 1;
+    let mut content = Vec::new();
+    let mut kept = Vec::new();
+    for (&b, &p) in buf.iter().zip(at).take(hi).skip(lo) {
+        if b == b'"' && content.last() == Some(&b'"') {
+            continue;
         }
-        if byte == b'\r' || byte == b'\n' {
-            // Skip CRLF or just LF
-            if byte == b'\r' && text.get(pos + 1) == Some(&b'\n') {
-                return pos + 2;
-            }
-            return pos + 1;
-        }
-        pos += 1;
+        content.push(b);
+        kept.push(p);
     }
-    pos
+    let Some(&first) = kept.first() else {
+        return CellPart::plain(String::new(), base_offset + empty_at);
+    };
+    let mut removed = Vec::new();
+    for (j, pair) in kept.windows(2).enumerate() {
+        if let [a, b] = *pair {
+            removed.extend(std::iter::repeat_n(j + 1, b.saturating_sub(a + 1)));
+        }
+    }
+    CellPart { content: String::from_utf8_lossy(&content).into_owned(), start: base_offset + first, removed }
 }
 
 /// How a table body is read (asciidoctor `Table::ParserContext`). The separator
@@ -330,7 +309,8 @@ fn skip_to_next_field(text: &[u8], pos: usize, delimiter: u8) -> usize {
 pub(crate) enum TableFormat {
     /// A stream of cells with specifiers, filled into rows by column count.
     Psv,
-    /// RFC 4180 quoting, one record per row (also TSV).
+    /// asciidoctor's CSV quoting (`parse_csv_table`), cells filled into rows by column count
+    /// (also TSV).
     Csv,
     /// One row per line, no quoting, no specifiers.
     Dsv,
@@ -1202,11 +1182,8 @@ impl Table<'_> {
         rows
     }
 
-    /// Parse CSV-style (CSV/TSV) table rows using the `csv` crate for RFC 4180
-    /// compliance. `delimiter` is the field separator byte.
-    ///
-    /// This handles multi-line quoted values correctly by processing the entire
-    /// table body at once rather than line-by-line.
+    /// CSV-style (CSV/TSV) table rows as asciidoctor reads them (`parse_csv_table`).
+    /// `delimiter` is the field separator byte.
     fn parse_csv_rows_with_positions(
         text: &str,
         has_header: &mut bool,
@@ -1455,7 +1432,7 @@ mod tests {
         assert_eq!(rows[0][0].spec.rowspan, 2);
     }
 
-    /// TSV fields use the same RFC 4180 quoting as CSV: a `"…"`-quoted value can
+    /// TSV fields use the same quoting as CSV: a `"…"`-quoted value can
     /// span lines and the quotes are stripped (matching asciidoctor), rather
     /// than being split at the newline.
     #[test]
