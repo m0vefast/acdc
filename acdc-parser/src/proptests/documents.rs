@@ -94,6 +94,10 @@ fn list_shape() -> impl Strategy<Value = String> {
     })
 }
 
+fn edge_lines() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["", "", "\n", "\n\n", "  \n", "\n  \n"])
+}
+
 fn leaf_block() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => paragraph(),
@@ -103,8 +107,10 @@ fn leaf_block() -> impl Strategy<Value = String> {
         1 => prop::collection::vec((word(), inline_line()), 1..3).prop_map(|items| {
             items.into_iter().map(|(t, d)| format!("{t}:: {d}")).collect::<Vec<_>>().join("\n")
         }),
-        1 => text().prop_map(|t| format!("----\n{t}\n----")),
-        1 => text().prop_map(|t| format!("....\n{t}\n....")),
+        // Blank and whitespace-only lines at a verbatim block's edges, which asciidoctor drops
+        // from its content (`Block#content`).
+        1 => (text(), edge_lines(), edge_lines()).prop_map(|(t, lead, trail)| format!("----\n{lead}{t}\n{trail}----")),
+        1 => (text(), edge_lines(), edge_lines()).prop_map(|(t, lead, trail)| format!("....\n{lead}{t}\n{trail}....")),
         1 => (prop::sample::select(vec!["NOTE", "TIP", "WARNING"]), inline_line())
             .prop_map(|(k, t)| format!("{k}: {t}")),
         1 => prop::collection::vec((inline_line(), inline_line()), 1..3).prop_map(|rows| {

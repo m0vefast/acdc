@@ -192,10 +192,10 @@
             {
               "name": "text",
               "type": "string",
-              "value": "\nMinus two is not a heading.",
+              "value": "Minus two is not a heading.",
               "location": [
                 {
-                  "line": 15,
+                  "line": 16,
                   "col": 1
                 },
                 {
@@ -256,10 +256,10 @@
             {
               "name": "text",
               "type": "string",
-              "value": "\nPlus two is not a heading.",
+              "value": "Plus two is not a heading.",
               "location": [
                 {
-                  "line": 21,
+                  "line": 22,
                   "col": 1
                 },
                 {

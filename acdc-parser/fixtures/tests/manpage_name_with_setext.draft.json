@@ -80,10 +80,10 @@
         {
           "name": "text",
           "type": "string",
-          "value": "\ntool - performs useful work\n\nDESCRIPTION\n-----------\n\nUses {manname}.",
+          "value": "tool - performs useful work\n\nDESCRIPTION\n-----------\n\nUses {manname}.",
           "location": [
             {
-              "line": 7,
+              "line": 8,
               "col": 1
             },
             {

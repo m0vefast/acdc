@@ -200,10 +200,10 @@
         {
           "name": "text",
           "type": "string",
-          "value": "\n[#target]\n.Title footnote:named[Named title note.] ((Named term))\nParagraph.\n\n.Anonymous footnote:[Anonymous title note.]\nParagraph.\n\n.Malformed footnote:[Malformed underline note.]\nNot a heading\n~~\n\nBody footnote:[Body note.] and reused footnote:named[].\n\n[discrete]\n=== Discrete heading footnote:[Discrete note.]\n\nAfter footnote:[After note.].",
+          "value": "[#target]\n.Title footnote:named[Named title note.] ((Named term))\nParagraph.\n\n.Anonymous footnote:[Anonymous title note.]\nParagraph.\n\n.Malformed footnote:[Malformed underline note.]\nNot a heading\n~~\n\nBody footnote:[Body note.] and reused footnote:named[].\n\n[discrete]\n=== Discrete heading footnote:[Discrete note.]\n\nAfter footnote:[After note.].",
           "location": [
             {
-              "line": 6,
+              "line": 7,
               "col": 1
             },
             {

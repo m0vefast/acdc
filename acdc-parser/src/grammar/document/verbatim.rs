@@ -28,10 +28,11 @@ pub(super) fn verbatim_inner<'input>(
     p: &DelimitedParams<'input>,
 ) -> Result<DelimitedBlockType<'input>, Error> {
     metadata.move_positional_attributes_to_attributes();
-    let content_location = state.create_block_location(p.content_start, p.content_end, p.offset);
+    let (from, to) = drawn_range(p.content);
+    let content_location = state.create_block_location(p.content_start + from, p.content_start + to, p.offset);
     let (inlines, callouts) = resolve_verbatim_callouts(
         state,
-        p.content,
+        &p.content[from..to],
         content_location,
         block_metadata
             .substitutions
@@ -45,6 +46,37 @@ pub(super) fn verbatim_inner<'input>(
     } else {
         DelimitedBlockType::DelimitedListing(inlines)
     })
+}
+
+/// The byte range of `content` a verbatim block draws: with two lines or more, the lines
+/// at its start and end that are blank once their trailing whitespace goes are dropped
+/// (asciidoctor `Block#content`, `block.rb`: `result.shift while first.rstrip.empty?`,
+/// `result.pop while last.rstrip.empty?`).
+fn drawn_range(content: &str) -> (usize, usize) {
+    let blank = |line: &str| line.trim_end_matches([' ', '\t', '\r', '\n', '\u{b}', '\u{c}', '\0']).is_empty();
+    if !content.contains('\n') {
+        return (0, content.len());
+    }
+    let mut start = 0;
+    while let Some(i) = content[start..].find('\n') {
+        if !blank(&content[start..start + i]) {
+            break;
+        }
+        start += i + 1;
+    }
+    let mut end = content.len();
+    while end > start {
+        let head = &content[start..end];
+        let last = head.rfind('\n').map_or(0, |i| i + 1);
+        if !blank(&head[last..]) {
+            break;
+        }
+        end = start + last.saturating_sub(1);
+        if last == 0 {
+            end = start;
+        }
+    }
+    (start, end)
 }
 
 pub(super) fn verbatim_substitutions(metadata: &BlockParsingMetadata<'_>) -> SubstitutionPlan {

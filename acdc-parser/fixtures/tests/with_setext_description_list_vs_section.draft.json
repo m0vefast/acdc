@@ -195,10 +195,10 @@
         {
           "name": "text",
           "type": "string",
-          "value": "\nParagraph under the setext section.",
+          "value": "Paragraph under the setext section.",
           "location": [
             {
-              "line": 10,
+              "line": 11,
               "col": 1
             },
             {
