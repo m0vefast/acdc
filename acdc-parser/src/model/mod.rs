@@ -102,6 +102,9 @@ pub struct Document<'a> {
     /// A manual page's name and purpose came from its first section (Asciidoctor
     /// `parse_manpage_header`), whether or not that section has an id. Not serialized.
     pub(crate) manname_from_section: bool,
+    /// Where each attribute or counter reference the parse substituted stands, in
+    /// document order. Not serialized.
+    pub(crate) attribute_references: Vec<Location>,
 }
 
 impl<'a> Document<'a> {

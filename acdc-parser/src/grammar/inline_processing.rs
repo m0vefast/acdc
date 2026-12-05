@@ -70,6 +70,8 @@ pub(super) fn process_mapped_inlines<'a>(
     attributes: &Rc<crate::DocumentAttributes<'a>>,
     rules: InlineRules,
 ) -> Result<Vec<InlineNode<'a>>, Error> {
+    // The references an earlier stage (an attribute list) already substituted in `text`.
+    state.record_references(source_map)?;
     let mut child = ParserState::for_inline_parsing(
         text,
         state,
@@ -336,6 +338,7 @@ fn preprocess_inline_content<'a>(
     );
 
     let processed = inline_preprocessing::run(content, &state.document_attributes, &inline_state)?;
+    state.record_references(&processed.source_map)?;
     // Drain warnings collected during inline preprocessing and add them to the main
     // parser state for post-parse emission. Dedup is handled by both layers:
     // InlinePreprocessorParserState deduplicates within a single preprocessing run,
@@ -601,6 +604,10 @@ fn parse_inline_syntax<'a>(
 ) -> Result<Vec<InlineNode<'a>>, Error> {
     let inline_ctx = inline_context(state, block_metadata, autolinks);
     let mut inline_peg_state = ParserState::for_inline_parsing(text, state, inline_ctx);
+    inline_peg_state.origin = super::state::InputOrigin::Mapped(
+        Rc::new(SourceMap::default().with_origin(processed.source_map.clone(), location.absolute_start)),
+        Rc::new(state.origin.clone()),
+    );
     if !autolinks {
         // Link-label delimiters supply the boundaries, not the outer formatting mark.
         inline_peg_state.outer_constrained_delimiter = None;
@@ -721,7 +728,7 @@ fn late_attribute_sources<'a>(
         expanded += replacement.absolute_start - original;
         let attribute_passthrough = matches!(
             replacement.kind,
-            ProcessedKind::Passthrough | ProcessedKind::Escape
+            ProcessedKind::Passthrough | ProcessedKind::ReferencePassthrough | ProcessedKind::Escape
         ) && processed.passthroughs.iter().any(|pass| {
             pass.kind == crate::PassthroughKind::AttributeRef
                 && pass.location.absolute_start == replacement.absolute_start

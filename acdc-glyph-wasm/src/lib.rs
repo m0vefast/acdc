@@ -273,6 +273,29 @@ fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)>
     out
 }
 
+/// Where each attribute or counter reference acdc substituted stands
+/// (`DocumentRef::attribute_references`): acdc cuts drawn text at every reference it
+/// substitutes, so an inline standing exactly there is what that reference drew.
+fn attribute_reference_nodes(document: DocumentRef<'_>) -> HashSet<SpanKey> {
+    document.attribute_references().map(span_key).collect()
+}
+
+/// Each inline that stands for an attribute reference carries `attributeReference: true`.
+fn annotate_attribute_references(value: &mut serde_json::Value, nodes: &HashSet<SpanKey>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_attribute_references(v, nodes)),
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) != Some("block")
+                && json_span_key(map.get("location")).is_some_and(|key| nodes.contains(&key))
+            {
+                map.insert("attributeReference".to_string(), serde_json::Value::Bool(true));
+            }
+            map.values_mut().for_each(|v| annotate_attribute_references(v, nodes));
+        }
+        _ => {}
+    }
+}
+
 /// The class and `<ol type>` acdc's converter writes for each ordered list
 /// (`acdc_converters_html::ordered_list_class_and_type`), by where the list stands.
 fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
@@ -814,6 +837,7 @@ fn document_envelope(
                 annotate_callout_guards(&mut json, &guards);
             }
             annotate_media(&mut json, &media_targets(result.document()));
+            annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.
             if result.document().manname_from_section()

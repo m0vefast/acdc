@@ -80,6 +80,9 @@ pub(crate) fn remap_document_to_source(
     }
     let remapper = Remapper::new(ranges, input, line_map);
     walk_document_locations_mut(doc, &mut |loc| remapper.remap_one(loc));
+    for location in &mut doc.attribute_references {
+        remapper.remap_one(location);
+    }
 }
 
 /// Rewrite every location in a standalone inline slice (the inline-only parse

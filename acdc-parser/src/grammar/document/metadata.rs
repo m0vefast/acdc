@@ -195,7 +195,7 @@ pub(super) fn resolve_title<'a>(
             if state.options.compatibility_mode == CompatibilityMode::Draft
                 && source.quote != AttributeQuote::Single =>
         {
-            literal_attribute_inlines(state, &source)
+            literal_attribute_inlines(state, &source)?
         }
         TitleSource::Attribute(source) => process_attribute_inlines(state, &source)?,
     };
@@ -205,21 +205,60 @@ pub(super) fn resolve_title<'a>(
 fn literal_attribute_inlines<'a>(
     state: &ParserState<'a>,
     source: &ResolvedContentAttribute<'a>,
-) -> Vec<InlineNode<'a>> {
+) -> Result<Vec<InlineNode<'a>>, Error> {
     if source.text.is_empty() {
-        Vec::new()
-    } else {
-        vec![InlineNode::RawText(crate::Raw {
-            metadata: None,
-            content: source.text,
-            location: state.create_block_location(
-                source.source_range.start,
-                source.source_range.end,
-                0,
-            ),
-            subs: vec![Substitution::SpecialChars],
-        })]
+        return Ok(Vec::new());
     }
+    state.record_references(&source.source_map)?;
+    let raw = |content: &'a str, range: std::ops::Range<usize>| {
+        InlineNode::RawText(crate::Raw {
+            metadata: None,
+            content,
+            location: state.create_block_location(range.start, range.end, 0),
+            subs: vec![Substitution::SpecialChars],
+        })
+    };
+    Ok(match reference_pieces(source)? {
+        Some(pieces) => pieces.into_iter().map(|(text, range)| raw(&source.text[text], range)).collect(),
+        None => vec![raw(source.text, source.source_range.clone())],
+    })
+}
+
+/// A literal attribute value cut where a reference its list expanded begins and ends, as the
+/// inline text is (`location_mapping::reference_pieces`): each piece is the source's own bytes
+/// or the whole text one reference drew, with the source it stands for (`(value bytes, source
+/// bytes)`). `None` when the value holds no reference.
+fn reference_pieces(source: &ResolvedContentAttribute<'_>) -> Result<Option<Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>, Error> {
+    let map = &source.source_map;
+    let mut references: Vec<std::ops::Range<usize>> = Vec::new();
+    map.for_each_reference(&mut |start, end| references.push(start..end))?;
+    references.retain(|reference| {
+        reference.start < reference.end
+            && source.source_range.start <= reference.start
+            && reference.end <= source.source_range.end
+    });
+    if references.is_empty() {
+        return Ok(None);
+    }
+    let text = source.text;
+    let reference_at = |at: usize| references.iter().position(|reference| reference.contains(&at));
+    let char_end = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let owner = reference_at(map.map_position(from)?);
+        let mut to = char_end(from);
+        while to < text.len() && reference_at(map.map_position(to)?) == owner {
+            to = char_end(to);
+        }
+        let range = match owner {
+            Some(index) => references[index].clone(),
+            None => map.map_position(from)?..map.map_end_position(to - 1)? + 1,
+        };
+        pieces.push((from..to, range));
+        from = to;
+    }
+    Ok(Some(pieces))
 }
 
 fn unique(values: &mut crate::TokenAssignment<'_>) {
@@ -1079,7 +1118,7 @@ fn resolve_quoted_content<'a>(
         if matches!(mode, BlockAttributeMode::Block) && source.quote == AttributeQuote::Single {
             process_attribute_inlines(state, source)?
         } else {
-            literal_attribute_inlines(state, source)
+            literal_attribute_inlines(state, source)?
         };
     Ok(ContentAttribute::new(inlines))
 }
@@ -1118,7 +1157,7 @@ fn resolve_image_alt<'a>(
     if state.options.compatibility_mode == CompatibilityMode::Draft {
         return Ok(ContentAttribute::new(literal_attribute_inlines(
             state, &value,
-        )));
+        )?));
     }
     let formatted =
         matches!(source.mode, BlockAttributeMode::Block) && value.quote == AttributeQuote::Single;
