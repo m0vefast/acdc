@@ -14,6 +14,8 @@ pub struct ComposeInput<'a> {
     pub source: &'a str,
     /// The vault path of the document, for includes; `None` parses without one.
     pub file: Option<&'a str>,
+    /// The document a page compares frames of; empty for a composition no page compares
+    /// against, which keeps no frame.
     pub doc_key: &'a str,
     /// The tick of the frame the page shows; `None` asks for every unit.
     pub base_tick: Option<u32>,
@@ -85,7 +87,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             _ => lists.push(index..index + 1),
         }
     }
-    let base = input.base_tick.and_then(|tick| base_keys(input.doc_key, tick));
+    let keyed = !input.doc_key.is_empty();
+    let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_keys(input.doc_key, tick));
     let from = base.as_deref().map(|old| align(old, &keys));
     let units = raw
         .into_iter()
@@ -95,7 +98,9 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             None => Unit::Changed { index, tree: unit.tree, html: unit.html },
         })
         .collect();
-    remember(input.doc_key, input.tick, keys);
+    if keyed {
+        remember(input.doc_key, input.tick, keys);
+    }
     Ok(Composed {
         full: from.is_none(),
         units,
@@ -629,6 +634,20 @@ mod tests {
         }
         assert!(run(text, "unknown-a", Some(1), 7)?.full, "base older than the four kept frames");
         assert!(!run(text, "unknown-a", Some(6), 8)?.full);
+        Ok(())
+    }
+
+    /// A composition no page compares against (an empty document key: a whole parse, the
+    /// write check's reading) keeps no frame, so it never pushes out the frames a page does.
+    #[test]
+    fn an_unkeyed_composition_keeps_no_frame() -> TestResult {
+        let text = "= T\n\nOne.\n\nTwo.\n";
+        run(text, "keyed-page", None, 1)?;
+        for tick in 0..=(KEPT_FRAMES as u32) {
+            assert!(run(text, "", None, tick)?.full);
+            assert!(run(text, "", Some(tick), tick + 1)?.full, "an unkeyed frame is no base");
+        }
+        assert!(!run(text, "keyed-page", Some(1), 2)?.full, "the page's frame is still kept");
         Ok(())
     }
 
