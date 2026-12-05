@@ -1433,6 +1433,62 @@ fn asciidoctor_diff_counters() {
     differ_named_table("counter", COUNTER_CASES);
 }
 
+/// Each inline construct holding a counter (`@`), with plain counters before and after it:
+/// the values follow the order Asciidoctor substitutes the paragraph in.
+const INLINE_COUNTER_WRAPPERS: &[(&str, &str)] = &[
+    ("constrained monospace", "`@`"),
+    ("unconstrained monospace", "a``@``b"),
+    ("monospace holding a passthrough", "`+{counter:n}+ @`"),
+    ("two monospace spans", "`@` and `@`"),
+    ("constrained bold", "*@*"),
+    ("unconstrained bold", "a**@**b"),
+    ("italic", "_@_"),
+    ("highlight", "#@#"),
+    ("role", "[.r]#@#"),
+    ("superscript", "^@^"),
+    ("subscript", "~@~"),
+    ("curved quotes", "\"`@`\""),
+    ("bold in monospace", "`*@*`"),
+    ("monospace in bold", "*`@`*"),
+    ("monospace in italic in bold", "*_`@`_*"),
+    ("passthrough with attributes", "pass:a[@]"),
+    ("passthrough with quotes and attributes", "pass:q,a[`@`]"),
+    ("footnote", "footnote:[@]"),
+    ("footnote holding monospace", "footnote:[`@`]"),
+    ("link text", "https://example.com[@]"),
+    ("link text holding monospace", "https://example.com[`@`]"),
+    ("link target", "https://example.com/@[t]"),
+    ("cross reference text", "<<s,@>>"),
+    ("cross reference text holding monospace", "<<s,`@`>>"),
+    ("keyboard", "kbd:[Ctrl+@]"),
+    ("button", "btn:[@]"),
+    ("menu", "menu:A[@]"),
+    ("inline image alt", "image:i.png[@]"),
+    ("index term", "((@))"),
+    ("inline anchor text", "[[a]]@"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_inline_counters() {
+    let cases: Vec<(String, String)> = INLINE_COUNTER_WRAPPERS
+        .iter()
+        .flat_map(|(name, wrapper)| {
+            let inner = wrapper.replace('@', "{counter:n}");
+            [
+                (format!("{name}, alone"), format!("p {inner} x\n")),
+                (format!("{name}, a counter before"), format!("p {{counter:n}} {inner} x\n")),
+                (format!("{name}, a counter after"), format!("p {inner} x {{counter:n}}\n")),
+                (format!("{name}, counters around"), format!("p {{counter:n}} {inner} x {{counter:n}}\n")),
+                (format!("{name}, a counter on the line before"), format!("p {{counter:n}}\n{inner} x {{counter:n}}\n")),
+            ]
+        })
+        .map(|(name, body)| (name, format!("[[s]]\n== S\n\n{body}")))
+        .collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    differ_named_table("inline counter", &table);
+}
+
 /// Each named case judged against Asciidoctor; a case that differs for a recorded reason is
 /// reported as known, any other difference fails. The table is written to `ADOC_DIFF_REPORT`.
 fn differ_named_table(what: &str, cases: &[(&str, &str, Option<&str>)]) {
