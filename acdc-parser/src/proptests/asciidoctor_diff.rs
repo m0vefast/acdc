@@ -1486,6 +1486,10 @@ fn asciidoctor_diff_inline_counters() {
         .map(|(name, body)| (name, format!("[[s]]\n== S\n\n{body}")))
         .collect();
     let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    let (references, broken) = references_drawn_whole(&table);
+    println!("whole-reference check: {references} references in {} cases, {} broken", table.len(), broken.len());
+    assert!(references > 0, "no reference was checked");
+    assert!(broken.is_empty(), "a reference's drawing is not its own whole span:\n{}", broken.join("\n"));
     differ_named_table("inline counter", &table);
 }
 
@@ -1538,7 +1542,67 @@ fn asciidoctor_diff_passthrough_references() {
         })
         .collect();
     let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s, k)| (n.as_str(), s.as_str(), *k)).collect();
+    let (references, broken) = references_drawn_whole(&table);
+    println!("whole-reference check: {references} references in {} cases, {} broken", table.len(), broken.len());
+    assert!(references > 0, "no reference was checked");
+    assert!(broken.is_empty(), "a reference's drawing is not its own whole span:\n{}", broken.join("\n"));
     differ_named_table("passthrough reference", &table);
+}
+
+/// Each reference acdc substituted is drawn as nodes standing on its whole span: a node meeting
+/// the span holds it whole or is it exactly. Returns the references checked and the breaks found.
+fn references_drawn_whole(cases: &[(&str, &str, Option<&str>)]) -> (usize, Vec<String>) {
+    type Span = ((u64, u64), (u64, u64));
+    fn spans(node: &serde_json::Value, out: &mut Vec<(Span, serde_json::Value)>) {
+        match node {
+            serde_json::Value::Array(items) => items.iter().for_each(|item| spans(item, out)),
+            serde_json::Value::Object(map) => {
+                let at = |i: usize, key: &str| map.get("location").and_then(|l| l.get(i)).and_then(|p| p.get(key)).and_then(serde_json::Value::as_u64);
+                let inline = matches!(map.get("type").and_then(serde_json::Value::as_str), Some("string" | "inline"));
+                if let (true, Some(l1), Some(c1), Some(l2), Some(c2)) = (inline, at(0, "line"), at(0, "col"), at(1, "line"), at(1, "col")) {
+                    out.push((((l1, c1), (l2, c2)), node.clone()));
+                }
+                map.values().for_each(|value| spans(value, out));
+            }
+            _ => {}
+        }
+    }
+    let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().expect("options without caller attributes have nothing to reject");
+    let mut references = 0;
+    let mut broken = Vec::new();
+    for (name, src, _) in cases {
+        let parsed = match parse(src, &options) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                broken.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let asg = match export_document_with_profile(parsed.document(), Profile::Acdc) {
+            Ok(asg) => asg,
+            Err(e) => {
+                broken.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let mut nodes = Vec::new();
+        spans(&asg, &mut nodes);
+        for reference in &parsed.document_storage().attribute_references {
+            references += 1;
+            let r: Span = (
+                (u64::from(reference.start.line), u64::from(reference.start.column)),
+                (u64::from(reference.end.line), u64::from(reference.end.column)),
+            );
+            for (n, node) in &nodes {
+                let meets = n.0 <= r.1 && n.1 >= r.0;
+                let holds = n.0 <= r.0 && n.1 >= r.1;
+                if meets && !holds {
+                    broken.push(format!("{name}: reference {r:?}, node {n:?} {node}"));
+                }
+            }
+        }
+    }
+    (references, broken)
 }
 
 /// Each named case judged against Asciidoctor; a case that differs for a recorded reason is
