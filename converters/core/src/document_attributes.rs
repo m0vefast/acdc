@@ -249,6 +249,15 @@ impl<'doc> TraversalContext<'doc> {
     pub fn is_explicit(&self, name: &str) -> bool {
         self.attribute_assignment(name).is_some()
     }
+
+    /// Every explicit assignment active at this position, an unset included, in unspecified
+    /// order: the header's, each one a body assignment replaces given as that one.
+    pub fn assignments(&self) -> impl Iterator<Item = (&'doc str, &'doc DocumentAttributeAssignment<'doc>)> + '_ {
+        self.header
+            .assignments()
+            .filter(|(name, _)| !self.overlay.contains_key(name))
+            .chain(self.overlay.iter().map(|(name, assignment)| (*name, *assignment)))
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +296,38 @@ mod tests {
         });
         assert_eq!(result, Err("visitor failed"));
         assert!(context.footnote_definition(2).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn assignments_are_the_ones_in_effect_where_each_block_stands() -> Result<(), Error> {
+        let parsed = parse(
+            ":kept: h\n:gone: h\n\nOne.\n\n:gone!:\n:added: b\n\n[cols=a]\n|===\na|\n:in-cell: c\n\nCell.\n|===\n\nTwo.\n",
+            &Options::default(),
+        )?;
+        let mut seen = Vec::new();
+        let _: Result<(), Infallible> = crate::walk::walk_with_attributes(parsed.document(), |context, node| {
+            if let crate::walk::Visit::Block(block) = node
+                && matches!(block.kind(), BlockKind::Paragraph(_))
+            {
+                let mut names = context
+                    .assignments()
+                    .map(|(name, assignment)| match assignment.value() {
+                        None => format!("{name}!"),
+                        Some(value) => format!("{name}={}", value.as_str().unwrap_or("<set>")),
+                    })
+                    .collect::<Vec<_>>();
+                names.sort();
+                seen.push(names.join(" "));
+            }
+            Ok(())
+        });
+        // A cell's own scope holds asciidoctor's inner document settings (`Table::Cell`).
+        assert_eq!(seen, [
+            "gone=h kept=h",
+            "added=b doctype-article=<set> doctype=article gone! in-cell=c kept=h notitle=<set>",
+            "added=b gone! kept=h",
+        ]);
         Ok(())
     }
 

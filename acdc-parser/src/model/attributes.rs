@@ -522,6 +522,16 @@ impl Serialize for SerializedDocumentAttributeValue<'_> {
     }
 }
 
+/// A value as the document's attributes serialize it.
+impl Serialize for DocumentAttributeValue<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.serialized_value().serialize(serializer)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DocumentAttributeStatus<'a> {
     Set(&'a DocumentAttributeValue<'a>),

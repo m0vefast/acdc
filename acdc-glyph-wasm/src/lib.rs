@@ -597,6 +597,44 @@ fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, TableExtr
         .collect()
 }
 
+/// The document attributes explicitly assigned where each table stands, an unset as `false`,
+/// by where the table stands.
+fn table_attributes(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    let mut out = HashMap::new();
+    let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_with_attributes(document, |attributes, node| {
+        if let acdc_converters_core::walk::Visit::Block(block) = node
+            && matches!(block.kind(), BlockKind::Table(_))
+        {
+            let map = attributes
+                .assignments()
+                .map(|(name, assignment)| {
+                    let value = assignment.value().map_or(serde_json::Value::Bool(false), |v| serde_json::to_value(v).unwrap_or(serde_json::Value::Bool(false)));
+                    (name.to_string(), value)
+                })
+                .collect::<serde_json::Map<_, _>>();
+            out.insert(span_key(block.location()), serde_json::Value::Object(map));
+        }
+        Ok(())
+    });
+    out
+}
+
+/// Writes each block's value of `field` (by where the block stands).
+fn annotate_block_values(value: &mut serde_json::Value, field: &str, values: &HashMap<SpanKey, serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_block_values(v, field, values)),
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
+                && let Some(found) = json_span_key(map.get("location")).and_then(|key| values.get(&key))
+            {
+                map.insert(field.to_string(), found.clone());
+            }
+            map.values_mut().for_each(|v| annotate_block_values(v, field, values));
+        }
+        _ => {}
+    }
+}
+
 /// Writes each table cell's `location` (its trimmed content; an empty cell's range is empty, its
 /// end the character before its start), `specLocation` (its specifier and delimiter) and `text`
 /// (its content as read: trimmed, escaped separators unescaped), `takenSpec` while its table
@@ -963,6 +1001,7 @@ pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> 
         object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
     }
     annotate_table_cells(&mut json, &table_cell_locations(result.document()));
+    annotate_block_values(&mut json, "docAttrs", &table_attributes(result.document()));
     let positions = acdc_parser::SourcePositions::new(source);
     annotate_unread_includes(&mut json, source, result.include_directives(), &positions)?;
     annotate_offsets(&mut json, &positions);
