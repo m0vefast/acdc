@@ -373,6 +373,11 @@ fn units_of(
         if node.open.kind == "Section" {
             let heading_end = node.children.first().map_or(node.close.start, |child| child.open.at.start);
             let children = taken_array(&mut block, "blocks");
+            // A title written above the heading is its first block's (asciidoctor `next_section`):
+            // the heading's unit keeps where it is written.
+            if let (Some(title), Some(object)) = (children.first().and_then(|child| child.get("title")).cloned(), block.as_object_mut()) {
+                object.insert("firstTitle".to_string(), title);
+            }
             out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: block, list: None });
             units_of(&node.children, children, html, out, lists)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
