@@ -283,7 +283,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "Direct π *label*",
+          "value": "Direct π ",
           "substitutions": [
             "special_chars"
           ],
@@ -291,6 +291,30 @@
             {
               "line": 1,
               "col": 7,
+              "file": [
+                "includes/compatibility_image_direct.adoc"
+              ]
+            },
+            {
+              "line": 1,
+              "col": 15,
+              "file": [
+                "includes/compatibility_image_direct.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "*label*",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 1,
+              "col": 23,
               "file": [
                 "includes/compatibility_image_direct.adoc"
               ]

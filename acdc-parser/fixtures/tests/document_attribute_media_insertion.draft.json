@@ -323,7 +323,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "*{name}* & <tag>",
+          "value": "*",
           "substitutions": [
             "special_chars"
           ],
@@ -331,6 +331,42 @@
             {
               "line": 26,
               "col": 28
+            },
+            {
+              "line": 26,
+              "col": 28
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "{name}",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 26,
+              "col": 29
+            },
+            {
+              "line": 26,
+              "col": 35
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "* & <tag>",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 26,
+              "col": 36
             },
             {
               "line": 26,

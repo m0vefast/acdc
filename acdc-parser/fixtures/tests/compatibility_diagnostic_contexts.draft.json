@@ -243,7 +243,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "Before 1 after.",
+          "value": "Before ",
           "substitutions": [
             "special_chars"
           ],
@@ -251,6 +251,42 @@
             {
               "line": 7,
               "col": 9
+            },
+            {
+              "line": 7,
+              "col": 15
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "1",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 7,
+              "col": 16
+            },
+            {
+              "line": 7,
+              "col": 30
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": " after.",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 7,
+              "col": 31
             },
             {
               "line": 7,

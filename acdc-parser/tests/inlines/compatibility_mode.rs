@@ -27,19 +27,25 @@ fn assert_named_title(
     title: ContentRef<'_>,
     mode: CompatibilityMode,
     word: &str,
+    draft: &[&str],
 ) -> Result<(), Error> {
-    match (mode, kinds(title).as_slice()) {
+    let title_kinds = kinds(title);
+    match (mode, title_kinds.as_slice()) {
         (CompatibilityMode::Asciidoctor, [InlineKind::Bold(bold)]) => {
             assert!(
                 matches!(kinds(bold.content()).as_slice(), [InlineKind::Plain(text)] if text.text() == word)
             );
         }
-        (CompatibilityMode::Draft, [InlineKind::Raw(text)]) => {
-            assert_eq!(text.text(), format!("*{word}*"));
-            assert_eq!(
-                text.substitutions().collect::<Vec<_>>(),
-                [Substitution::SpecialChars]
-            );
+        // Literal text, split where a reference stood (DECISIONS 474).
+        (CompatibilityMode::Draft, pieces) => {
+            let texts = pieces
+                .iter()
+                .map(|kind| match kind {
+                    InlineKind::Raw(text) if text.substitutions().collect::<Vec<_>>() == [Substitution::SpecialChars] => Some(text.text()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            assert_eq!(texts.as_deref(), Some(draft), "{mode:?} title: {title:?}");
         }
         _ => return Err(format!("unexpected {mode:?} title: {title:?}").into()),
     }
@@ -63,7 +69,7 @@ fn entry_points_keep_modes_local_to_each_parse() -> Result<(), Error> {
             let [BlockKind::Paragraph(block)] = &*blocks(parsed.document()) else {
                 return Err("missing paragraph".into());
             };
-            assert_named_title(block.title().ok_or("missing title")?, mode, "Title")?;
+            assert_named_title(block.title().ok_or("missing title")?, mode, "Title", &["*Title*"])?;
             let header = parsed.document().header().ok_or("missing header")?;
             assert_eq!(
                 header
@@ -109,7 +115,7 @@ fn includes_and_cells_inherit_mode_without_leaking_local_attributes() -> Result<
                 )
                 .into());
             };
-            assert_named_title(listing.title().ok_or("missing title")?, mode, "Outer")?;
+            assert_named_title(listing.title().ok_or("missing title")?, mode, "Outer", &["*", "Outer", "*"])?;
             let title_location = parsed.resolve_location(
                 listing
                     .title()
@@ -136,7 +142,7 @@ fn includes_and_cells_inherit_mode_without_leaking_local_attributes() -> Result<
                 else {
                     return Err("missing cell paragraph".into());
                 };
-                assert_named_title(paragraph.title().ok_or("missing title")?, mode, word)?;
+                assert_named_title(paragraph.title().ok_or("missing title")?, mode, word, &["*", word, "*"])?;
             }
             assert_eq!(cells.len(), 2);
             let sibling = cells.last().ok_or("missing sibling")?;
@@ -148,12 +154,17 @@ fn includes_and_cells_inherit_mode_without_leaking_local_attributes() -> Result<
                 matches!(kinds(paragraph.content()).as_slice(), [InlineKind::Plain(text)] if text.text() == "Cell two: {cell-word}.")
             );
             assert!(!parsed.document().attributes().contains("cell-word"));
-            assert_named_title(image.title().ok_or("missing title")?, mode, "Outer")?;
+            assert_named_title(image.title().ok_or("missing title")?, mode, "Outer", &["*", "Outer", "*"])?;
             let alt = kinds(image.alt().ok_or("missing alt")?);
             if mode == CompatibilityMode::Draft {
-                assert!(
-                    matches!(alt.as_slice(), [InlineKind::Raw(text)] if text.text() == "*Outer*")
-                );
+                let texts = alt
+                    .iter()
+                    .map(|kind| match kind {
+                        InlineKind::Raw(text) => Some(text.text()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>();
+                assert_eq!(texts, Some(vec!["*", "Outer", "*"]));
             } else {
                 assert!(matches!(alt.as_slice(), [InlineKind::Bold(_)]));
             }
@@ -296,9 +307,15 @@ fn draft_literal_titles_expand_attributes_without_registering_macros() -> Result
     let [BlockKind::Paragraph(block)] = &*blocks(parsed.document()) else {
         return Err("missing paragraph".into());
     };
-    assert!(
-        matches!(kinds(block.title().ok_or("missing title")?).as_slice(), [InlineKind::Raw(text)] if text.text() == "expanded footnote:[Literal]" && text.substitutions().collect::<Vec<_>>() == [Substitution::SpecialChars])
-    );
+    // Literal text, split where the reference stood (DECISIONS 474).
+    let pieces = kinds(block.title().ok_or("missing title")?)
+        .iter()
+        .map(|kind| match kind {
+            InlineKind::Raw(text) if text.substitutions().collect::<Vec<_>>() == [Substitution::SpecialChars] => Some(text.text()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    assert_eq!(pieces, Some(vec!["expanded", " footnote:[Literal]"]));
     assert_eq!(parsed.document().footnotes().count(), 0);
     let rebuilt = options.into_static().into_builder().build()?;
     assert_eq!(rebuilt.compatibility_mode, CompatibilityMode::Draft);

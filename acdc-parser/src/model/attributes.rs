@@ -1240,9 +1240,13 @@ impl<'a> DocumentAttributes<'a> {
         self.base.as_ref()?.get(name)?.stored_text()
     }
 
-    /// Return whether the attribute has an effective value.
+    /// Return whether the attribute has an effective value. An intrinsic attribute counts only
+    /// once the document sets it (Asciidoctor `attr?`).
     #[must_use]
     pub fn contains_key(&self, name: &str) -> bool {
+        if crate::constants::INTRINSIC_ATTRIBUTE_NAMES.contains(&name) {
+            return matches!(self.assignment(name), Some(DocumentAttributeAssignment::Set(_)));
+        }
         self.get(name).is_some()
     }
 

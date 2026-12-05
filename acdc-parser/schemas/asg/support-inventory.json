@@ -4652,7 +4652,8 @@
           "toc_entries",
           "references",
           "location",
-          "manname_from_section"
+          "manname_from_section",
+          "attribute_references"
         ],
         "variants": {}
       },
@@ -4690,6 +4691,9 @@
           "upstream": "#/$defs/location"
         },
         "manname_from_section": {
+          "policy": "derived-catalog"
+        },
+        "attribute_references": {
           "policy": "derived-catalog"
         }
       },
