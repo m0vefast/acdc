@@ -399,6 +399,13 @@ fn merge_attribute_metadata<'input>(
         target.named.extend(positions.named);
         target.values.extend(positions.values);
         target.lists.extend(positions.lists);
+        if positions.macro_list.is_some() {
+            target.macro_list = positions.macro_list;
+        }
+        if positions.style_list.is_some() {
+            target.style_list = positions.style_list;
+        }
+        target.option_lists.extend(positions.option_lists);
     }
     metadata.anchors.extend(attribute_metadata.anchors);
     if attribute_metadata.reftext_source.is_some() {
@@ -675,6 +682,11 @@ pub(super) fn route_media_attributes<'a>(
         }) && positional_wins(metadata, attribute.position, name, mode, true)
         {
             metadata.attributes.set(name.into(), attribute.value.into());
+            let values = &mut metadata.attribute_positions.get_or_insert_with(Default::default).values;
+            match attribute.location {
+                Some(location) => values.insert(name, location),
+                None => values.remove(name),
+            };
         }
     }
     if video
@@ -898,17 +910,15 @@ pub(super) fn parse_block_attribute_list<'input>(
         )
     };
     let mut parsed = ParsedAttributeList::default();
-    if matches!(mode, BlockAttributeMode::Block) {
-        parsed
-            .metadata
-            .attribute_positions
-            .get_or_insert_with(Default::default)
-            .lists
-            .push(if source.is_empty() {
-                state.create_empty_location(content_start + offset)
-            } else {
-                state.create_block_location(content_start, content_start + source.len(), offset)
-            });
+    let content = if source.is_empty() {
+        state.create_empty_location(content_start + offset)
+    } else {
+        state.create_block_location(content_start, content_start + source.len(), offset)
+    };
+    let positions = parsed.metadata.attribute_positions.get_or_insert_with(Default::default);
+    match mode {
+        BlockAttributeMode::Block => positions.lists.push(content),
+        BlockAttributeMode::Macro => positions.macro_list = Some(content),
     }
     let scanned = scan_block_attribute_list(&expanded.text, state.options.compatibility_mode, mode);
     for (slot, attribute) in
@@ -1006,6 +1016,19 @@ pub(super) fn parse_block_attribute_list<'input>(
             }
         }
         record_attribute_position(&mut parsed.metadata, name, position);
+    }
+    // The style and the options this list wrote stand on it, brackets included.
+    if matches!(mode, BlockAttributeMode::Block) {
+        let list = state.create_block_location(content_start - 1, content_start + source.len() + 1, offset);
+        let style = parsed.metadata.style.is_some();
+        let options = parsed.metadata.options.as_slice().to_vec();
+        let positions = parsed.metadata.attribute_positions.get_or_insert_with(Default::default);
+        if style {
+            positions.style_list = Some(list.clone());
+        }
+        for option in options {
+            positions.option_lists.insert(option, list.clone());
+        }
     }
 
     parsed.finish(state, mode)

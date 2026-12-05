@@ -31,6 +31,14 @@ fn media_metadata<'input>(
             continue;
         }
         let value = attribute.value.as_str();
+        let location = macro_span(state, start + attribute.value_start, start + attribute.value_end);
+        if let Some(name) = attribute.canonical_name() {
+            metadata
+                .attribute_positions
+                .get_or_insert_with(Default::default)
+                .values
+                .insert(state.intern_str(name), location.clone());
+        }
         match attribute.canonical_name() {
             Some("id") => {
                 metadata.id = Some(Anchor {
@@ -71,11 +79,21 @@ fn media_metadata<'input>(
                 if let Some(positional) = metadata.positional_attributes.get_mut(slot - 1) {
                     positional.value = state.intern_str(value);
                     positional.quoted_empty = value.is_empty() && attribute.quote != AttributeQuote::Unquoted;
+                    positional.location = Some(location);
                 }
             }
         }
     }
     metadata
+}
+
+/// A source span inside an inline macro's brackets; `end` is exclusive.
+fn macro_span(state: &ParserState<'_>, start: usize, end: usize) -> crate::Location {
+    if end > start {
+        state.create_block_location(start, end, state.inline_ctx.offset)
+    } else {
+        state.create_empty_location(start + state.inline_ctx.offset)
+    }
 }
 
 /// Parse a selected content value without losing its authored escape positions.
@@ -179,9 +197,19 @@ pub(super) fn process_media_content<'a>(
                 metadata
                     .attributes
                     .insert_if_absent(name.into(), value.value.into());
+                if let Some(location) = value.location {
+                    metadata
+                        .attribute_positions
+                        .get_or_insert_with(Default::default)
+                        .values
+                        .entry(name)
+                        .or_insert(location);
+                }
             }
         }
     }
+    metadata.attribute_positions.get_or_insert_with(Default::default).macro_list =
+        Some(macro_span(state, start, start + content.raw.len()));
     metadata.move_positional_attributes_to_attributes();
     Ok(MediaContent {
         metadata,

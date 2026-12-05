@@ -52,7 +52,7 @@ pub use lists::{
 pub use location::*;
 pub use media::{Audio, Image, InlineImage, Source, SourceUrl, Video};
 pub(crate) use metadata::{
-    AttributePosition, BlockPrefixEvents, MacroAttributes, PositionalAttribute,
+    AttributePosition, AttributePositions, BlockPrefixEvents, MacroAttributes, PositionalAttribute,
 };
 pub use metadata::{BlockMetadata, ElementId, InlineMetadata, ReservedAttribute, Role};
 pub use section::*;

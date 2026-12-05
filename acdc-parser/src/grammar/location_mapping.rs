@@ -689,6 +689,11 @@ fn map_inline_macro<'a>(
             if let Some(id) = &mut image.metadata.id {
                 id.location = ctx.map_location(&id.location)?;
             }
+            if let Some(positions) = &mut image.attribute_positions {
+                for location in positions.values.values_mut().chain(positions.macro_list.iter_mut()) {
+                    *location = ctx.map_location(location)?;
+                }
+            }
         }
         InlineMacro::MenuPath(menu) => menu.location = ctx.map_location(&menu.location)?,
         InlineMacro::KeyboardShortcut(keyboard) => {

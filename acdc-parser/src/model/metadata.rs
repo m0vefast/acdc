@@ -36,6 +36,12 @@ pub(crate) struct AttributePositions<'a> {
     pub(crate) first_value: Option<Location>,
     /// Source span of each block attribute list's content, brackets excluded.
     pub(crate) lists: Vec<Location>,
+    /// Source span of a macro's own attribute list content, brackets excluded.
+    pub(crate) macro_list: Option<Location>,
+    /// The attribute list, brackets included, that wrote the block's style.
+    pub(crate) style_list: Option<Location>,
+    /// The attribute list, brackets included, that wrote each option.
+    pub(crate) option_lists: BTreeMap<&'a str, Location>,
 }
 
 #[derive(Clone, Debug, Default)]

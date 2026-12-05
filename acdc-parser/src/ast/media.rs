@@ -2,7 +2,7 @@ use std::{fmt, path::Path};
 
 use crate::{Image, InlineImage, Source};
 
-use super::{AttributesRef, ContentRef, ElementIdRef, TokensRef};
+use super::{AttributesRef, ContentRef, ElementIdRef, LocationRef, TokensRef};
 
 node_ref!(ImageRef<'doc>, Image<'doc>, "A block image.");
 node_ref!(InlineImageRef<'doc>, InlineImage<'doc>, "An inline image.");
@@ -55,6 +55,19 @@ impl<'doc> ImageRef<'doc> {
     pub fn id(self) -> Option<ElementIdRef<'doc>> {
         self.attributes().id()
     }
+
+    /// The source span of the text read as an attribute's value, quotes excluded:
+    /// the named entry, or the positional one (`width`, `height`) when that is the value taken.
+    #[must_use]
+    pub fn attribute_value_location(self, name: &str) -> Option<LocationRef<'doc>> {
+        self.node.metadata.attribute_positions.as_deref()?.values.get(name).map(LocationRef::from)
+    }
+
+    /// The source span of the macro's own attribute list, brackets excluded.
+    #[must_use]
+    pub fn attribute_list_location(self) -> Option<LocationRef<'doc>> {
+        self.node.metadata.attribute_positions.as_deref()?.macro_list.as_ref().map(LocationRef::from)
+    }
 }
 
 impl<'doc> From<&'doc Image<'doc>> for ImageRef<'doc> {
@@ -104,6 +117,19 @@ impl<'doc> InlineImageRef<'doc> {
     #[must_use]
     pub fn id(self) -> Option<ElementIdRef<'doc>> {
         self.attributes().id()
+    }
+
+    /// The source span of the text read as an attribute's value, quotes excluded:
+    /// the named entry, or the positional one (`width`, `height`) when that is the value taken.
+    #[must_use]
+    pub fn attribute_value_location(self, name: &str) -> Option<LocationRef<'doc>> {
+        self.node.attribute_positions.as_deref()?.values.get(name).map(LocationRef::from)
+    }
+
+    /// The source span of the macro's attribute list, brackets excluded.
+    #[must_use]
+    pub fn attribute_list_location(self) -> Option<LocationRef<'doc>> {
+        self.node.attribute_positions.as_deref()?.macro_list.as_ref().map(LocationRef::from)
     }
 }
 

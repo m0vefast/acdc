@@ -427,6 +427,7 @@ where
                 }
             }
             Block::Admonition(a) => {
+                self.optional_location(&mut a.label)?;
                 self.metadata(&mut a.metadata)?;
                 self.inlines(a.title.inlines_mut())?;
                 self.blocks(&mut a.blocks)?;
@@ -626,6 +627,11 @@ where
                 if let Some(id) = &mut image.metadata.id {
                     (self.visit_location)(&mut id.location)?;
                 }
+                if let Some(positions) = &mut image.attribute_positions {
+                    for location in positions.values.values_mut().chain(positions.macro_list.iter_mut()) {
+                        (self.visit_location)(location)?;
+                    }
+                }
             }
             InlineMacro::KeyboardShortcut(_)
             | InlineMacro::Button(_)
@@ -698,7 +704,15 @@ where
             }
         }
         if let Some(positions) = &mut metadata.attribute_positions {
-            for location in positions.values.values_mut().chain(positions.lists.iter_mut()).chain(positions.first_value.iter_mut()) {
+            for location in positions
+                .values
+                .values_mut()
+                .chain(positions.lists.iter_mut())
+                .chain(positions.first_value.iter_mut())
+                .chain(positions.macro_list.iter_mut())
+                .chain(positions.style_list.iter_mut())
+                .chain(positions.option_lists.values_mut())
+            {
                 (self.visit_location)(location)?;
             }
         }

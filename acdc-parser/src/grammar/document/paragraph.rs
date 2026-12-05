@@ -185,7 +185,7 @@ pub(super) fn build_paragraph<'a>(
             ));
         };
         tracing::debug!("found admonition block with variant");
-        Ok(Block::Admonition(Admonition::from_paragraph(
+        let mut admonition = Admonition::from_paragraph(
             parsed_variant,
             Paragraph {
                 source_text: Some(source_text),
@@ -195,7 +195,12 @@ pub(super) fn build_paragraph<'a>(
                 location: state.create_block_location(content_start, end, offset),
             },
             state.create_block_location(start, end, offset),
-        )))
+        );
+        // `NOTE: ` written: the label is its name and colon.
+        if admonition_end > admonition_start {
+            admonition.label = Some(state.create_block_location(admonition_start, admonition_end - 1, offset));
+        }
+        Ok(Block::Admonition(admonition))
     } else {
         let mut metadata = block_metadata.metadata.clone();
         metadata.move_positional_attributes_to_attributes();

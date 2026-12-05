@@ -431,6 +431,38 @@ fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_jso
 }
 
 /// Each image, audio and video carries acdc's `media`: `{ uri, alt? , posterUri? }`.
+/// Where the marker a block's drawn label stands for is written, by where the block stands:
+/// an admonition's `NOTE:` or the list that wrote its style, a collapsible block's list.
+fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    StructuralRef::Document(document)
+        .descendants()
+        .filter_map(|node| {
+            let StructuralRef::Block(block) = node else { return None };
+            let marker = match block.kind() {
+                BlockKind::Admonition(admonition) => admonition.marker(),
+                _ => block.attributes()?.option_location("collapsible"),
+            }?;
+            Some((span_key(block.location()), json_location(marker)))
+        })
+        .collect()
+}
+
+fn annotate_markers(value: &mut serde_json::Value, markers: &HashMap<SpanKey, serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_markers(v, markers)),
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
+                && map.get("name").and_then(serde_json::Value::as_str) != Some("document")
+                && let Some(found) = json_span_key(map.get("location")).and_then(|key| markers.get(&key))
+            {
+                map.insert("marker".to_string(), found.clone());
+            }
+            map.values_mut().for_each(|v| annotate_markers(v, markers));
+        }
+        _ => {}
+    }
+}
+
 fn annotate_media(value: &mut serde_json::Value, media: &HashMap<SpanKey, serde_json::Value>) {
     match value {
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_media(v, media)),
@@ -987,6 +1019,7 @@ fn document_envelope(
             }
             let media = media_targets(result.document()).map_err(|e| JsValue::from_str(&format!("media: {e}")))?;
             annotate_media(&mut json, &media);
+            annotate_markers(&mut json, &block_markers(result.document()));
             annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.
