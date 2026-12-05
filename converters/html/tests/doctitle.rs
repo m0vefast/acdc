@@ -2,7 +2,7 @@
 //! expected titles are what Asciidoctor 2.0.26 writes in `<title>` for each source.
 
 use acdc_converters_core::Options;
-use acdc_converters_html::{Converter, HtmlVariant, RenderOptions, doctitle};
+use acdc_converters_html::{Converter, HtmlVariant, RenderOptions, doctitle, head_meta};
 use acdc_parser::{Options as ParserOptions, parse};
 
 type Error = Box<dyn std::error::Error>;
@@ -33,5 +33,31 @@ fn the_page_title_is_asciidoctors_doctitle(
     assert!(output.contains(&format!("<title>{title}</title>")), "{output}");
     let untitled = matches!(title, "Untitled" | "Nameless");
     assert_eq!(doctitle(parsed.document()).is_none(), untitled);
+    Ok(())
+}
+
+/// The description the head writes is the header's `description`, as Asciidoctor 2.0.26 writes
+/// `<meta name="description">`; `None` writes none.
+#[rstest::rstest]
+#[case("= T\n:description: About the guide.\n\nFirst para.\n", Some("About the guide."))]
+#[case("= T\n\nFirst para.\n", None)]
+#[case("= T\n:description:\n\nFirst para.\n", Some(""))]
+#[case("= T\n:product: Glyph\n:description: About {product} & more.\n\nFirst para.\n", Some("About Glyph & more."))]
+#[case("= T\n:description: Header one.\n\nFirst para.\n\n:description: Body one.\n\nSecond.\n", Some("Header one."))]
+#[case("= T\n\nFirst para.\n\n:description: Body only.\n\nSecond.\n", None)]
+#[case(":description: No header.\n\nFirst para.\n", Some("No header."))]
+#[case("= T\n:description: Has *bold* and <tag>\n\nFirst.\n", Some("Has *bold* and <tag>"))]
+#[case("= T\n:description!:\n\nFirst.\n", None)]
+#[case("= T\r\n:description: About the guide.\r\n\r\nFirst para.\r\n", Some("About the guide."))]
+fn the_description_is_the_headers_value(#[case] source: &str, #[case] description: Option<&str>) -> Result<(), Error> {
+    let parsed = parse(source, &ParserOptions::default())?;
+    assert_eq!(head_meta(parsed.document().attributes(), "description").as_deref(), description);
+    let converter = Converter::new_with_variant(Options::default(), ParserOptions::builder(), HtmlVariant::Standard)?;
+    let output = converter.convert_to_string(parsed.document(), &RenderOptions { embedded: false, ..RenderOptions::default() })?;
+    let written = description.map(|d| format!("<meta name=\"description\" content=\"{}\">", d.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")));
+    assert_eq!(output.contains("<meta name=\"description\""), written.is_some(), "{output}");
+    if let Some(written) = written {
+        assert!(output.contains(&written), "{output}");
+    }
     Ok(())
 }

@@ -12,13 +12,8 @@ impl<W: Write> HtmlVisitor<'_, '_, W> {
     pub(crate) fn render_document_metadata(&mut self) -> Result<(), Error> {
         let attributes = DocumentAttributesRef::from(self.converter.document_attributes());
         for name in ["description", "keywords"] {
-            let mut value = String::new();
-            let value = attributes
-                .get(name)
-                .is_some_and(|attribute| attribute.write_text(&mut value).is_ok())
-                .then(|| escape_attribute(&value));
-            if let Some(value) = value {
-                writeln!(self.writer, "<meta name=\"{name}\" content=\"{value}\">")?;
+            if let Some(value) = head_meta(attributes, name) {
+                writeln!(self.writer, "<meta name=\"{name}\" content=\"{}\">", escape_attribute(&value))?;
             }
         }
         Ok(())
@@ -44,6 +39,17 @@ impl<W: Write> HtmlVisitor<'_, '_, W> {
         writeln!(w, "<title>{}</title>", escape_pcdata(&title))?;
         Ok(())
     }
+}
+
+/// A head metadata attribute's value (`description`, `keywords`) as the page head writes it: the
+/// header's value, an empty one included; `None` when it is not set.
+#[must_use]
+pub fn head_meta(attributes: DocumentAttributesRef<'_>, name: &str) -> Option<String> {
+    let mut value = String::new();
+    attributes
+        .get(name)
+        .is_some_and(|attribute| attribute.write_text(&mut value).is_ok())
+        .then_some(value)
 }
 
 /// Asciidoctor's `doctitle` (document.rb `doctitle`, `first_section`): the `title` attribute,
