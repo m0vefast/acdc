@@ -13,7 +13,8 @@
           "blocks",
           "title",
           "location",
-          "form"
+          "form",
+          "label"
         ],
         "variants": {}
       },
@@ -44,6 +45,10 @@
         },
         "form": {
           "policy": "only-an-authored-delimited-form-has-an"
+        },
+        "label": {
+          "policy": "no-direct-field-mapping-is-established-for",
+          "upstream": "#/$defs/parentBlock"
         }
       },
       "strict_export_group": "blocks"
@@ -3644,6 +3649,7 @@
           "source",
           "metadata",
           "macro_attributes",
+          "attribute_positions",
           "location"
         ],
         "variants": {}
@@ -3652,6 +3658,9 @@
         "policy": "unsupported"
       },
       "properties": {
+        "attribute_positions": {
+          "policy": "source-state"
+        },
         "alt": {
           "policy": "alternative-text-and-tooltips-own-parsed-inline"
         },
@@ -3812,7 +3821,10 @@
           "named",
           "values",
           "first_value",
-          "lists"
+          "lists",
+          "macro_list",
+          "style_list",
+          "option_lists"
         ],
         "variants": {}
       },
@@ -3820,6 +3832,15 @@
         "policy": "source-state"
       },
       "properties": {
+        "macro_list": {
+          "policy": "source-state"
+        },
+        "style_list": {
+          "policy": "source-state"
+        },
+        "option_lists": {
+          "policy": "source-state"
+        },
         "first": {
           "policy": "source-state"
         },
