@@ -1130,47 +1130,49 @@ fn reference_pieces<'a>(
         }
     }
     let in_placeholder = |index: usize| placeholders.iter().any(|span| span.contains(&index));
-    let cuts = piece_cuts(
+    let mut from = 0;
+    piece_cuts(
         text,
         reached,
         in_placeholder,
         |index| map.map_token_position(base + start + processed_at(index)),
         |low, high| crosses(low, high),
+        |cut| {
+            push(from, cut)?;
+            from = cut;
+            Ok(())
+        },
     )?;
-    if cuts.is_empty() && !moved {
+    if from == 0 && !moved {
         return Ok(None);
-    }
-    let mut from = 0;
-    for cut in cuts {
-        push(from, cut)?;
-        from = cut;
     }
     push(from, text.len())?;
     Ok(Some(nodes))
 }
 
-/// Where a text is cut after its first piece: source positions only grow along the text, and a
-/// character starts a piece when the source breaks (`crosses`) between the place last reached
-/// and its own (`place`). A character `joined` to the one before it starts none.
+/// Where a text is cut after its first piece, in order (`cut`): source positions only grow
+/// along the text, and a character starts a piece when the source breaks (`crosses`) between
+/// the place last reached and its own (`place`). A character `joined` to the one before it
+/// starts none.
 pub(super) fn piece_cuts(
     text: &str,
     mut reached: usize,
     joined: impl Fn(usize) -> bool,
     mut place: impl FnMut(usize) -> Result<usize, Error>,
     mut crosses: impl FnMut(usize, usize) -> Result<bool, Error>,
-) -> Result<Vec<usize>, Error> {
-    let mut cuts = Vec::new();
+    mut cut: impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
     for index in (1..text.len()).filter(|&index| text.is_char_boundary(index) && !joined(index)) {
         let at = place(index)?;
         if at <= reached {
             continue;
         }
         if crosses(reached, at)? {
-            cuts.push(index);
+            cut(index)?;
         }
         reached = at;
     }
-    Ok(cuts)
+    Ok(())
 }
 
 /// Where each byte of a node's text stands in the processed text it was read

@@ -31,9 +31,12 @@ fn stem_preprocessing_allocation_budgets() -> Result<(), Box<dyn std::error::Err
             "protected",
             ":value: expanded\n\nBefore stem:[{value} *x* +y+ --] after {value}.",
             // 49 → 50: the document's counter registry, one per parse like the footnote tracker.
-            50,
+            // 50 → 52: where each substituted reference stands, its buffer ranges and the
+            // document's locations (DECISIONS 474, 481); 12_100 → 12_250 bytes for the same two
+            // tables (DECISIONS 482).
+            52,
             4,
-            12_100,
+            12_250,
         ),
     ] {
         let _ = black_box(parse(source, &options)?);

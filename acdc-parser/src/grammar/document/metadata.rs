@@ -236,26 +236,29 @@ fn reference_pieces(source: &ResolvedContentAttribute<'_>) -> Result<Option<Vec<
         map.for_each_piece_boundary(&mut |cut| found |= cut > low && cut <= high)?;
         Ok(found)
     };
-    let cuts = super::super::location_mapping::piece_cuts(
+    let piece = |from: usize, to: usize| -> Result<_, Error> {
+        let last = text[from..to].chars().next_back().map_or(1, char::len_utf8);
+        Ok((from..to, map.map_token_position(from)?..map.map_end_position(to - last)? + 1))
+    };
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    super::super::location_mapping::piece_cuts(
         text,
         map.map_token_position(0)?,
         |_| false,
         |index| map.map_token_position(index),
         crosses,
+        |cut| {
+            pieces.push(piece(from, cut)?);
+            from = cut;
+            Ok(())
+        },
     )?;
-    if cuts.is_empty() {
+    if from == 0 {
         return Ok(None);
     }
-    let starts = std::iter::once(0).chain(cuts.iter().copied());
-    let ends = cuts.iter().copied().chain(std::iter::once(text.len()));
-    starts
-        .zip(ends)
-        .map(|(from, to)| {
-            let last = text[from..to].chars().next_back().map_or(1, char::len_utf8);
-            Ok((from..to, map.map_token_position(from)?..map.map_end_position(to - last)? + 1))
-        })
-        .collect::<Result<Vec<_>, Error>>()
-        .map(Some)
+    pieces.push(piece(from, text.len())?);
+    Ok(Some(pieces))
 }
 
 fn unique(values: &mut crate::TokenAssignment<'_>) {
