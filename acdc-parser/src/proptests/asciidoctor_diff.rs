@@ -54,7 +54,7 @@ impl Asciidoctor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("could not start the asciidoctor adapter (is asciidoctor installed?): {e}"));
+            .unwrap_or_else(|e| panic!("could not start the `asciidoctor` executable on PATH (asciidoctor 2.0.26 on Ruby 4.0 with rouge): {e}"));
         let stdin = child.stdin.take().expect("adapter stdin");
         let stdout = BufReader::new(child.stdout.take().expect("adapter stdout"));
         Self { child, stdin, stdout }
@@ -65,6 +65,7 @@ impl Asciidoctor {
         writeln!(self.stdin, "{request}").expect("write to the asciidoctor adapter");
         let mut line = String::new();
         self.stdout.read_line(&mut line).expect("read from the asciidoctor adapter");
+        assert!(!line.is_empty(), "the asciidoctor adapter stopped: its stderr above says why");
         let reply: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("adapter reply {line:?}: {e}"));
         let warned = reply["warnings"].as_array().is_some_and(|w| !w.is_empty());
         if reply.get("error").is_some() || warned {
@@ -80,13 +81,13 @@ impl Drop for Asciidoctor {
     }
 }
 
-/// The Ruby that has the `asciidoctor` gem: the one the `asciidoctor` executable
-/// on PATH runs under.
-/// The Ruby that runs the adapter: `ADOC_DIFF_RUBY`, else `ruby` on PATH. It must
-/// `require 'asciidoctor'` with the environment it inherits (`GEM_HOME` / `GEM_PATH`).
+/// The adapter loaded into the `asciidoctor` executable on PATH, after the runtime pin
+/// `tests/asciidoctor_runtime.rb` (Glyph DECISIONS 442): it reads with that executable's Ruby
+/// and gems, or stops and says what it found.
 fn adapter_command(adapter: &Path) -> Command {
-    let mut command = Command::new(std::env::var_os("ADOC_DIFF_RUBY").unwrap_or_else(|| "ruby".into()));
-    command.arg(adapter);
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/asciidoctor_runtime.rb");
+    let mut command = Command::new("asciidoctor");
+    command.arg("-r").arg(runtime).arg("-r").arg(adapter).arg("-");
     command
 }
 
