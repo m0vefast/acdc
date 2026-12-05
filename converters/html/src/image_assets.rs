@@ -31,6 +31,26 @@ struct ImageData {
 }
 
 impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
+    /// The alt text Asciidoctor writes: `Image#alt` for a block (abstract_block.rb:226: the
+    /// value's special characters escaped, then replacements, whose first rule restores an
+    /// escaped character reference; `escape_image_text` keeps references the same way),
+    /// `Inline#alt` for an inline image (inline.rb:41, the value). The value is the alt's
+    /// converted content.
+    pub(crate) fn image_alt(
+        &mut self,
+        traversal: &mut TraversalContext<'a>,
+        source: SourceRef<'_>,
+        alt: Option<ContentRef<'_>>,
+        block: bool,
+    ) -> Result<String, Error> {
+        let Some(content) = alt else {
+            return Ok(escape_image_text(&acdc_converters_core::media::image_alt_from_content(source, None)));
+        };
+        let html = self.content_html(traversal, content)?;
+        Ok(if block { escape_image_text(&html) } else { html })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn image_markup(
         &mut self,
         traversal: &mut TraversalContext<'a>,
@@ -39,9 +59,10 @@ impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
         options: TokensRef<'_>,
         alt: Option<ContentRef<'_>>,
         tooltip: Option<ContentRef<'_>>,
+        block: bool,
     ) -> Result<String, Error> {
         let alt_content = alt;
-        let alt = acdc_converters_core::media::image_alt_from_content(source, alt);
+        let alt = self.image_alt(traversal, source, alt, block)?;
         let target = acdc_converters_core::media::resolve_target(&source.to_string(), traversal);
         let svg = attributes.get("format").and_then(AttributeValueRef::as_str) == Some("svg")
             || target.contains(".svg");
@@ -59,7 +80,7 @@ impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
                         "<span class=\"alt\">{}</span>",
                         match alt_content {
                             Some(content) => self.content_html(traversal, content)?,
-                            None => escape_image_text(&alt),
+                            None => alt,
                         }
                     )
                 }
@@ -78,7 +99,8 @@ impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
         }
         let attrs = String::from_utf8(attrs)?;
         let source = escape_attribute(&self.image_uri(&target, traversal));
-        let alt = escape_image_text(&alt);
+        // Asciidoctor `encode_attribute_value`: only the quotes.
+        let alt = alt.replace('"', "&quot;");
         if svg && embedding_allowed && options.contains("interactive") {
             let fallback = if let Some(fallback) = attributes
                 .get("fallback")
