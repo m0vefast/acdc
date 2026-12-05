@@ -70,7 +70,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     .map_err(|e| e.to_string())?;
     let html = utf16_markers(&glyph_html(&parsed, parser)?, &acdc_parser::SourcePositions::new(input.source));
     let mut document = crate::document_json(&parsed, input.source)?;
-    let (header, raw) = split_units(&html, &document)?;
+    let (header, raw) = split_units(&html, &mut document)?;
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
@@ -335,9 +335,23 @@ struct RawUnit {
     list: Option<usize>,
 }
 
+/// `value[key]` taken out as an array, an empty one left in its place.
+fn taken_array(value: &mut Value, key: &str) -> Vec<Value> {
+    match value.get_mut(key).map(Value::take) {
+        Some(Value::Array(items)) => {
+            value[key] = Value::Array(Vec::new());
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Each unit takes its own tree node: a section's heading unit its section without its
+/// blocks, a list item's unit its list holding that item alone. Nothing is copied but a
+/// list's own fields, once per item.
 fn units_of(
     marked: &[Marked<'_>],
-    tree: &[Value],
+    tree: Vec<Value>,
     html: &str,
     out: &mut Vec<RawUnit>,
     lists: &mut usize,
@@ -345,20 +359,16 @@ fn units_of(
     if marked.len() != tree.len() {
         return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
     }
-    for (node, block) in marked.iter().zip(tree) {
-        check_pair(node, block)?;
+    for (node, mut block) in marked.iter().zip(tree) {
+        check_pair(node, &block)?;
         let whole = node.open.at.start..node.close.end;
         if node.open.kind == "Section" {
             let heading_end = node.children.first().map_or(node.close.start, |child| child.open.at.start);
-            let mut heading = block.clone();
-            if let Some(object) = heading.as_object_mut() {
-                object.insert("blocks".into(), Value::Array(Vec::new()));
-            }
-            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: heading, list: None });
-            let children = block.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let children = taken_array(&mut block, "blocks");
+            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: block, list: None });
             units_of(&node.children, children, html, out, lists)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
-            let items = block.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let items = taken_array(&mut block, "items");
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
                 return Err(format!("{} item markers for {} tree items", node.children.len(), items.len()));
             }
@@ -366,7 +376,7 @@ fn units_of(
             let tail = &html[node.children[node.children.len() - 1].close.end..node.close.end];
             let list_start = block.get("location").and_then(|l| l.get(0)).cloned();
             for (k, (item, item_tree)) in node.children.iter().zip(items).enumerate() {
-                check_pair(item, item_tree)?;
+                check_pair(item, &item_tree)?;
                 let mut list = block.clone();
                 let mut open = html[node.open.at.clone()].to_string();
                 // A unit stands at its item; the first takes the list's title and attribute lines.
@@ -384,7 +394,7 @@ fn units_of(
                     }
                 }
                 if let Some(object) = list.as_object_mut() {
-                    object.insert("items".into(), Value::Array(vec![item_tree.clone()]));
+                    object.insert("items".into(), Value::Array(vec![item_tree]));
                 }
                 out.push(RawUnit {
                     html: format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]),
@@ -394,16 +404,17 @@ fn units_of(
             }
             *lists += 1;
         } else {
-            out.push(RawUnit { html: html[whole].to_string(), tree: block.clone(), list: None });
+            out.push(RawUnit { html: html[whole].to_string(), tree: block, list: None });
         }
     }
     Ok(())
 }
 
 /// The header's marked HTML and the units, each paired with its tree node.
-fn split_units(html: &str, document: &Value) -> Result<(Option<String>, Vec<RawUnit>), String> {
+/// The document's blocks are handed to the units: the document is left without them.
+fn split_units(html: &str, document: &mut Value) -> Result<(Option<String>, Vec<RawUnit>), String> {
     let (header, marked) = marked_tree(html)?;
-    let blocks = document.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let blocks = taken_array(document, "blocks");
     let mut units = Vec::new();
     units_of(&marked, blocks, html, &mut units, &mut 0)?;
     Ok((header.map(|range| html[range].to_string()), units))
@@ -717,7 +728,7 @@ mod tests {
 
     #[test]
     fn markers_that_do_not_pair_are_an_error() {
-        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &serde_json::json!({ "blocks": [] })).is_err());
+        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] })).is_err());
     }
 
     #[test]
