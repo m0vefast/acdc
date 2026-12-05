@@ -461,11 +461,12 @@ fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanK
     }
 }
 
-/// Each text acdc drew for an include it could not read carries `unreadInclude`: the include's
-/// target, and `words`, how many characters at its start are acdc's own (Asciidoctor's
-/// `Unresolved directive in … - `); the rest are the bytes its location covers. A substituted
-/// target draws the directive otherwise than written: the whole text is acdc's. A text whose
-/// location covers source it does not end with is a fault: the parse fails.
+/// Each text holding what acdc drew for an include it could not read carries `unreadInclude`, one
+/// entry per such line, in order: the include's target; `at`, the text's characters before acdc's
+/// words; `words`, acdc's own characters (Asciidoctor's `Unresolved directive in … - `, the whole
+/// line where the target was substituted); `own`, the directive's characters as written that
+/// follow; `stands`, the source characters the entry stands for. The rest of the text is the
+/// source its location covers, in order. A text that does not read so fails the parse.
 fn annotate_unread_includes(
     value: &mut serde_json::Value,
     source: &str,
@@ -484,31 +485,70 @@ fn annotate_unread_includes(
             {
                 let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
                 if let (Some(s), Some(e)) = (at(start), at(end))
-                    && let Some(directive) = directives.iter().find(|d| d.unread.is_some() && d.line == s.0)
                     && let Some(span) = positions.span(s, e)
-                    && let Some(line) = positions.span((s.0, 1), (s.0, 1)).map(|first| {
-                        let rest = &source[first.start..];
-                        first.start..first.start + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')))
-                    })
-                    && span.start >= line.start
-                    && span.end <= line.end
                 {
-                    let covered = &source[span];
-                    let chars = text.chars().count();
-                    let words = if directive.target != directive.resolved_target {
-                        chars
-                    } else if text.ends_with(covered) {
-                        chars - covered.chars().count()
-                    } else {
-                        return Err(format!("the text drawn for include::{}[] on line {} does not end with the source it stands at", directive.target, directive.line));
-                    };
-                    map.insert("unreadInclude".into(), serde_json::json!({ "target": directive.resolved_target, "words": words }));
+                    let lines: Vec<_> = directives
+                        .iter()
+                        .filter(|d| d.unread.is_some())
+                        .filter_map(|d| {
+                            let first = positions.span((d.line, 1), (d.line, 1))?.start;
+                            let rest = &source[first..];
+                            let line = first..first + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')));
+                            ((span.start < line.end && span.end > line.start) || (span.is_empty() && span.start == line.start)).then_some((d, line))
+                        })
+                        .collect();
+                    if let Some((first, _)) = lines.first() {
+                        let entries = unread_entries(text, source, span, &lines)
+                            .map_err(|why| format!("the text drawn for include::{}[] on line {}: {why}", first.target, first.line))?;
+                        map.insert("unreadInclude".into(), serde_json::Value::Array(entries));
+                    }
                 }
             }
             map.values_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions))
         }
         _ => Ok(()),
     }
+}
+
+/// `text`, standing at `span` of `source`, read as that source with each unread include line of
+/// `lines` it holds drawn by acdc (`annotate_unread_includes`). A text holding one such line is
+/// read from the lengths its location covers; one holding several holds each whole, acdc's
+/// words then the line as drawn (`UnreadInclude::drawn`).
+fn unread_entries(
+    text: &str,
+    source: &str,
+    span: std::ops::Range<usize>,
+    lines: &[(&acdc_parser::IncludeDirective, std::ops::Range<usize>)],
+) -> Result<Vec<serde_json::Value>, &'static str> {
+    let count = |s: &str| s.chars().count();
+    let mut rest = text;
+    let mut at = 0;
+    let mut cursor = span.start;
+    let mut out = Vec::with_capacity(lines.len());
+    for (directive, line) in lines {
+        let lo = line.start.max(cursor);
+        let hi = line.end.min(span.end).max(lo);
+        let before = source.get(cursor..lo).ok_or("its location is not in order")?;
+        rest = rest.strip_prefix(before).ok_or("it does not read as its source before the line")?;
+        at += count(before);
+        let stands = &source[lo..hi];
+        let own = if directive.target == directive.resolved_target { stands } else { "" };
+        let words = if lines.len() == 1 {
+            count(rest).checked_sub(count(own) + count(&source[hi..span.end])).ok_or("it is shorter than its source")?
+        } else {
+            let drawn = directive.unread.as_ref().map_or("", |u| u.drawn.as_str());
+            count(drawn).checked_sub(count(own)).ok_or("its line is shorter than the directive")?
+        };
+        let cut = rest.char_indices().nth(words).map_or(rest.len(), |(i, _)| i);
+        rest = rest[cut..].strip_prefix(own).ok_or("its directive does not read as written")?;
+        out.push(serde_json::json!({ "target": directive.resolved_target, "at": at, "words": words, "own": count(own), "stands": count(stands) }));
+        at += words + count(own);
+        cursor = hi;
+    }
+    if rest != &source[cursor..span.end] {
+        return Err("it does not read as its source after the line");
+    }
+    Ok(out)
 }
 
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
