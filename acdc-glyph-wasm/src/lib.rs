@@ -273,6 +273,23 @@ fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)>
     out
 }
 
+/// The class and `<ol type>` acdc's converter writes for each ordered list
+/// (`acdc_converters_html::ordered_list_class_and_type`), by where the list stands.
+fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
+    let mut classes = HashMap::new();
+    let mut types = HashMap::new();
+    for node in StructuralRef::Document(document).descendants() {
+        let StructuralRef::Block(block) = node else { continue };
+        let BlockKind::OrderedList(list) = block.kind() else { continue };
+        let (class, type_attr) = acdc_converters_html::ordered_list_class_and_type(list.style(), list.marker());
+        classes.insert(span_key(block.location()), class.to_string());
+        if let Some(type_attr) = type_attr {
+            types.insert(span_key(block.location()), type_attr.to_string());
+        }
+    }
+    (classes, types)
+}
+
 /// Where each image, audio and video points and each image's alt, as acdc's converter writes them
 /// (`media::resolve_target`, `media::image_alt_from_content`), by where the node stands: the
 /// attributes are read where it stands, an `AsciiDoc` cell in its own scope.
@@ -781,9 +798,15 @@ fn document_envelope(
                 Some(result.document().references()),
             );
             annotate_provenance(&mut json, &provenance);
+            let (numbering_classes, numbering_types) = ordered_list_numbering(result.document());
             annotate_blocks(
                 &mut json,
-                &[("captionPrefix", &caption_prefixes(result.document())), ("sectionNumber", &section_numbers(result.document()))],
+                &[
+                    ("captionPrefix", &caption_prefixes(result.document())),
+                    ("sectionNumber", &section_numbers(result.document())),
+                    ("numberingClass", &numbering_classes),
+                    ("numberingType", &numbering_types),
+                ],
             );
             annotate_unset_attributes(&mut json, result.document());
             let guards = callout_guards(result.document());

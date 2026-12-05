@@ -60,6 +60,7 @@ mod video;
 pub(crate) use csp::CspFeatures;
 pub use callouts::guard_cuts;
 pub use document::{doctitle, head_meta};
+pub use list::ordered_list_class_and_type;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
 pub use html_visitor::uses_stem;

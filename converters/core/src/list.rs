@@ -65,22 +65,47 @@ impl OrderedListNumbering {
         }
     }
 
-    /// The nesting depth that an ordered list `marker` such as `..` denotes.
-    /// asciidoctor also derives the default style from the marker rather than
-    /// from the actual nesting.
+    /// The numbering an ordered list `marker` names, from the marker rather than the actual
+    /// nesting (asciidoctor `Parser.resolve_ordered_list_marker` and `parse_list`, parser.rb
+    /// 2229 and 1343): a marker of dots by how many, any other by its shape, tried in
+    /// `ORDERED_LIST_STYLES` order against `OrderedListMarkerRxMap` unanchored.
     #[must_use]
-    pub fn marker_depth(marker: &str) -> usize {
-        marker.matches('.').count().max(1)
+    pub fn for_marker(marker: &str) -> Self {
+        if marker.starts_with('.') {
+            return Self::for_depth(marker.len());
+        }
+        let before = |end: char| marker.strip_suffix(end).and_then(|rest| rest.chars().last());
+        if marker.strip_suffix('.').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())) {
+            Self::Arabic
+        } else if before('.').is_some_and(|c| c.is_ascii_lowercase()) {
+            Self::LowerAlpha
+        } else if before(')').is_some_and(|c| matches!(c, 'i' | 'v' | 'x')) {
+            Self::LowerRoman
+        } else if before('.').is_some_and(|c| c.is_ascii_uppercase()) {
+            Self::UpperAlpha
+        } else if before(')').is_some_and(|c| matches!(c, 'I' | 'V' | 'X')) {
+            Self::UpperRoman
+        } else {
+            Self::Arabic
+        }
+    }
+
+    /// Whether the style an implicit list takes from `marker` is written as `<ol type>`:
+    /// asciidoctor keeps a shaped marker's style as a symbol its `ORDERED_LIST_KEYWORDS` lookup
+    /// misses, so only a marker of dots writes one.
+    #[must_use]
+    pub fn marker_writes_type(marker: &str) -> bool {
+        marker.starts_with('.')
     }
 
     /// Resolve a list's numbering from its block `style` and its `marker`.
-    /// An absent style uses the default for the marker's depth. An unknown
+    /// An absent style is the one the marker names. An unknown
     /// style falls back to [`Arabic`](Self::Arabic).
     #[must_use]
     pub fn resolve(style: Option<&str>, marker: &str) -> Self {
         match style {
             Some(style) => Self::from_explicit_style(style).unwrap_or_default(),
-            None => Self::for_depth(Self::marker_depth(marker)),
+            None => Self::for_marker(marker),
         }
     }
 
@@ -204,15 +229,34 @@ mod tests {
         );
     }
 
+    /// Each marker shape `OrderedListRx` reads, as asciidoctor 2.0.26 numbers it.
     #[test]
-    fn resolves_style_from_marker_depth() {
-        assert_eq!(N::resolve(None, "."), N::Arabic);
-        assert_eq!(N::resolve(None, ".."), N::LowerAlpha);
-        assert_eq!(N::resolve(None, "....."), N::UpperRoman);
-        assert_eq!(N::resolve(None, "......"), N::Arabic);
-        assert_eq!(N::resolve(None, "1."), N::Arabic);
+    fn resolves_style_from_the_marker_like_asciidoctor() {
+        for (marker, style, writes_type) in [
+            (".", N::Arabic, true),
+            ("..", N::LowerAlpha, true),
+            ("...", N::LowerRoman, true),
+            ("....", N::UpperAlpha, true),
+            (".....", N::UpperRoman, true),
+            ("......", N::Arabic, true),
+            ("1.", N::Arabic, false),
+            ("42.", N::Arabic, false),
+            ("a.", N::LowerAlpha, false),
+            ("z.", N::LowerAlpha, false),
+            ("i.", N::LowerAlpha, false),
+            ("A.", N::UpperAlpha, false),
+            ("X.", N::UpperAlpha, false),
+            ("i)", N::LowerRoman, false),
+            ("iv)", N::LowerRoman, false),
+            ("Iv)", N::LowerRoman, false),
+            ("I)", N::UpperRoman, false),
+            ("XIV)", N::UpperRoman, false),
+            ("iV)", N::UpperRoman, false),
+        ] {
+            assert_eq!((N::resolve(None, marker), N::marker_writes_type(marker)), (style, writes_type), "{marker}");
+        }
         assert_eq!(N::resolve(Some("lowergreek"), ".."), N::LowerGreek);
-        assert_eq!(N::resolve(Some("bogus"), ".."), N::Arabic);
+        assert_eq!(N::resolve(Some("bogus"), "a."), N::Arabic);
     }
 
     #[test]
