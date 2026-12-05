@@ -3290,12 +3290,12 @@ peg::parser! {
             / single_line:$([^'\n']+) { Cow::Borrowed(single_line) }
         ) { value }
 
-        // A value line that ends with ` \` continues on the next nonblank
-        // line. The value ends with the first line without that marker, or
-        // before a blank line. Continuation lines are trimmed.
+        // A value line that ends with ` \` (or the legacy ` +`) continues on the
+        // next nonblank line, as long as each line ends with the same marker
+        // (parser.rb:2107-2113). Continuation lines lose their leading whitespace.
         rule wrapped_value_lines() -> Vec<&'input str>
-        = first:$((!(" \\" (eol() / ![_])) [^'\n'])+ " \\") &(eol() / ![_])
-          continued:(eol() line:continuing_value_line() { line })*
+        = first:wrapped_first_line() &(eol() / ![_])
+          continued:(eol() line:continuing_value_line(crate::document_attribute::wrap_marker(first).unwrap_or_default()) { line })*
           last:(eol() line:final_value_line() { line })?
         {
             let mut lines = Vec::with_capacity(continued.len() + 2);
@@ -3305,15 +3305,20 @@ peg::parser! {
             lines
         }
 
-        rule continuing_value_line() -> &'input str
+        rule wrapped_first_line() -> &'input str
         = line:$([^'\n']+) {?
-            let line = line.trim();
-            line.ends_with(" \\").then_some(line).ok_or("value line without continuation")
+            crate::document_attribute::wrap_marker(line).map(|_| line).ok_or("value line without continuation")
+        }
+
+        rule continuing_value_line(marker: &'static str) -> &'input str
+        = line:$([^'\n']+) {?
+            let line = line.trim_start_matches(crate::is_ruby_space);
+            line.ends_with(marker).then_some(line).ok_or("value line without continuation")
         }
 
         rule final_value_line() -> &'input str
         = line:$([^'\n']+) {?
-            let line = line.trim();
+            let line = line.trim_start_matches(crate::is_ruby_space);
             (!line.is_empty()).then_some(line).ok_or("blank line")
         }
 

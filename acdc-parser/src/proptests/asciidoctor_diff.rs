@@ -1457,6 +1457,14 @@ const HEADER_VALUE_CASES: &[(&str, &str)] = &[
     ("hard then soft wrap", ":a: one + \\\ntwo \\\nthree\n"),
     ("soft then hard wrap", ":a: one \\\ntwo + \\\nthree\n"),
     ("hard wrap, extra spaces before the plus", ":a: one   + \\\ntwo\n"),
+    ("legacy wrap", ":a: one +\ntwo\n"),
+    ("legacy wrap, three lines", ":a: one +\ntwo +\nthree\n"),
+    ("legacy wrap, then a backslash line", ":a: one +\ntwo \\\nthree\n"),
+    ("a plus without a space is text", ":a: one+\n:b: two\n"),
+    ("a legacy marker with nothing after it", ":a: one +\n"),
+    ("a backslash marker with nothing after it", ":a: one \\\n"),
+    ("a wrapped line opening with a no-break space", ":a: one \\\n\u{a0}two\n"),
+    ("a wrapped line ending in a no-break space", ":a: one \\\ntwo\u{a0} \\\nthree\n"),
     ("a backslash without a space is text", ":a: one\\\n:b: two\n"),
     ("a wrap ended by the next entry", ":a: one \\\n:b: two\n"),
     ("unset, trailing bang", ":a: x\n:a!:\n"),
@@ -1515,6 +1523,13 @@ fn asciidoctor_diff_header_attribute_values() {
             };
             if ours != oracle {
                 red.push(format!("{name} ({ending}): acdc {ours:?}, asciidoctor {oracle:?}"));
+            }
+            // The values as a paragraph draws them.
+            let drawn = format!("= T\n{header}\n[{{a}}] [{{b}}] [{{c}}]\n");
+            let drawn = if ending == "LF" { drawn } else { drawn.replace('\n', "\r\n") };
+            match judge(&mut asciidoctor, &drawn) {
+                Verdict::Agree => {}
+                verdict => red.push(format!("{name} ({ending}) drawn: {}", describe(&verdict))),
             }
         }
     }
