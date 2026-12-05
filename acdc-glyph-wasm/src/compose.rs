@@ -734,6 +734,95 @@ mod tests {
         assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] })).is_err());
     }
 
+    /// Every node with a place, as a whole parse annotates it (`document_json`), without the
+    /// child arrays composition cuts into units; a list's place is not compared, as each of its
+    /// units stands at its own item.
+    fn annotated_nodes(value: &Value, list_shell: bool, out: &mut Vec<String>, keys: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|v| annotated_nodes(v, false, out, keys)),
+            Value::Object(map) => {
+                keys.extend(map.keys().cloned());
+                if map.contains_key("location") && !list_shell {
+                    let mut own = map.clone();
+                    own.remove("blocks");
+                    if own.remove("items").is_some() {
+                        own.remove("location");
+                    }
+                    out.push(Value::Object(own).to_string());
+                }
+                for (key, v) in map {
+                    if !(list_shell && key != "items") {
+                        annotated_nodes(v, false, out, keys);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    const ANNOTATED: &str = "= Doc\n:icons: font\n:unused!:\n:attr: v\n:description: About it\n\n\
+        == Section\n\n.Caption\n====\nExample {attr}.\n====\n\n\
+        [source,ruby]\n----\nputs 1 # <1>\n----\n<1> One\n\n\
+        NOTE: A note.\n\n[TIP%collapsible]\n====\nHidden.\n====\n\n\
+        image::pic.png[Alt,300]\n\nimage:icon.png[I,20] and https://example.org[link].\n\n\
+        [loweralpha]\n. a\n. b\n\n\
+        [format=csv]\n|===\na,b\n|===\n\n\
+        include::missing.adoc[]\n";
+
+    /// What a keystroke composes is the whole parse, annotation by annotation: every node of
+    /// every unit, the document beside the blocks and the fields beside the tree.
+    #[test]
+    fn composed_trees_carry_the_whole_parse_annotations() -> TestResult {
+        let file = std::env::temp_dir().join(format!("compose-annotations-{}", std::process::id())).join("main.adoc");
+        let file = file.to_str().ok_or("temp path")?.to_string();
+        let mut docs = corpus();
+        docs.push(ANNOTATED.to_string());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut checked = 0;
+        for (n, text) in docs.iter().enumerate() {
+            let input = ComposeInput { source: text, file: Some(&file), doc_key: &format!("annotations-{n}"), base_tick: None, tick: 1 };
+            let Ok(composed) = compose(&input, builder()) else { continue };
+            let options = builder().build().map_err(|e| e.to_string())?;
+            let parsed = acdc_parser::parse_file_text(text, &file, &options).map_err(|e| e.to_string())?;
+            let mut whole = crate::document_json(&parsed, text)?;
+            let blocks = taken_array(&mut whole, "blocks");
+            if let Some(object) = whole.as_object_mut() {
+                object.remove("blocks");
+                seen.extend(object.keys().cloned());
+            }
+            assert_eq!(composed.document, whole, "doc {n}: the document beside the blocks");
+            let fields = crate::document_fields(&parsed);
+            seen.extend(fields.iter().filter(|(_, v)| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty())).map(|(k, _)| k.clone()));
+            assert_eq!(composed.fields, fields, "doc {n}: the fields beside the tree");
+            let mut expected = Vec::new();
+            annotated_nodes(&Value::Array(blocks), false, &mut expected, &mut seen);
+            let mut actual = Vec::new();
+            let mut ignored = std::collections::BTreeSet::new();
+            for (index, unit) in composed.units.iter().enumerate() {
+                let Unit::Changed { tree, .. } = unit else { return Err(format!("doc {n}: a full frame has a kept unit")) };
+                let later_item = composed.lists.iter().any(|range| range.contains(&index) && range.start != index);
+                annotated_nodes(tree, later_item, &mut actual, &mut ignored);
+            }
+            expected.sort();
+            actual.sort();
+            if expected != actual {
+                let only_whole = expected.iter().find(|e| !actual.contains(e));
+                let only_composed = actual.iter().find(|a| !expected.contains(a));
+                return Err(format!("doc {n}: nodes differ\nwhole only: {only_whole:?}\ncomposed only: {only_composed:?}\n{text}"));
+            }
+            checked += 1;
+        }
+        assert!(checked > 400, "documents checked: {checked}");
+        let annotations = [
+            "captionPrefix", "sectionNumber", "numberingClass", "numberingType", "sectionKind", "sectionLevel",
+            "calloutGuard", "media", "marker", "attributeReference", "unreadInclude", "autoText", "targetLocation",
+            "offset", "attributes", "includeDirectives", "doctitle", "description",
+        ];
+        let missing: Vec<_> = annotations.iter().filter(|k| !seen.contains(**k)).collect();
+        assert!(missing.is_empty(), "fixture control: no document carries {missing:?}");
+        Ok(())
+    }
+
     #[test]
     fn lint_equals_separate_lint() -> TestResult {
         let mut differences = Vec::new();
