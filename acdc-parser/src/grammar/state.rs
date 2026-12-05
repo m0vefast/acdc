@@ -249,11 +249,12 @@ pub(super) enum InputOrigin {
     Derived,
 }
 
-/// The references a parse substituted: each one's buffer range, and the first that lost its place.
+/// The references a parse substituted: each one's buffer range, and the first that could not
+/// be read, with why.
 #[derive(Debug, Default)]
 pub(crate) struct ReferenceSpans {
     placed: Vec<Range<usize>>,
-    lost: Option<Box<SourceLocation>>,
+    lost: Option<(Box<SourceLocation>, &'static str)>,
 }
 
 /// Why a counter reference has no place in the preprocessed buffer.
@@ -1396,9 +1397,20 @@ impl<'a> ParserState<'a> {
             Err(Unplaced::Substituted) => {}
             Err(Unplaced::Lost) => {
                 if recorded.lost.is_none() {
-                    recorded.lost = Some(Box::new(self.create_error_source_location(self.create_location(span.start, last))));
+                    recorded.lost = Some((
+                        Box::new(self.create_error_source_location(self.create_location(span.start, last))),
+                        "attribute reference lost its place in the source",
+                    ));
                 }
             }
+        }
+    }
+
+    /// Fail the parse (`reference_locations`) for references at `location` that could not be read.
+    pub(super) fn fail_references(&self, location: &Location, why: &'static str) {
+        let mut counters = self.counters.borrow_mut();
+        if counters.references.lost.is_none() {
+            counters.references.lost = Some((Box::new(self.create_error_source_location(location.clone())), why));
         }
     }
 
@@ -1409,8 +1421,8 @@ impl<'a> ParserState<'a> {
     pub(crate) fn reference_locations(&self) -> Result<Vec<Location>, Error> {
         let mut counters = self.counters.borrow_mut();
         let recorded = &mut counters.references;
-        if let Some(lost) = recorded.lost.take() {
-            return Err(Error::Parse(lost, "attribute reference lost its place in the source".to_string()));
+        if let Some((lost, why)) = recorded.lost.take() {
+            return Err(Error::Parse(lost, why.to_string()));
         }
         let mut spans = std::mem::take(&mut recorded.placed);
         spans.sort_unstable_by_key(|span| (span.start, span.end));

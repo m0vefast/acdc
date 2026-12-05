@@ -7,7 +7,7 @@ use crate::{
     CharacterReference, CharacterReferenceKind, IndexTerm, InlineMacro, InlineNode, LineBreak,
     Location, ParseInlineResult, Passthrough, PassthroughKind, Plain, ProcessedContent, Raw,
     Substitution, SubstitutionSpec, Symbol, SymbolKind, Warning,
-    document_attribute::{AssignmentState, is_reference_name},
+    document_attribute::AssignmentState,
     model::substitution::{
         SubstitutionPlan, character_reference_end, resolve_passthrough_substitutions,
     },
@@ -15,8 +15,10 @@ use crate::{
 };
 
 use super::{
-    ParserState,
+    InlinePreprocessorParserState, ParserState,
     character_references::{restore, whole},
+    inline_preprocessing,
+    inline_preprocessor::ProcessedKind,
     inlines::{inline_parser, typography::Edges},
     location_mapping::clamp_inline_node_locations,
     state::{InlineContext, InlineRules},
@@ -1035,95 +1037,99 @@ fn process_inline_children<'a>(
     }
 }
 
+/// `raw` with its references substituted by the inline preprocessor, the one reader of a
+/// reference: each substitution becomes the nodes its kind calls for, the text between keeps
+/// `raw`'s substitutions. A passthrough restores after the text around it was substituted
+/// (substitutors.rb:180-186), so its counters count after that text's.
 fn expand_raw_attributes<'a>(raw: &Raw<'a>, state: &ParserState<'a>) -> Vec<InlineNode<'a>> {
-    let mut result = Vec::new();
-    let mut cursor = 0;
-    let mut copied_until = 0;
-    while let Some(relative_start) = raw.content[cursor..].find('{') {
-        let start = cursor + relative_start;
-        let Some(relative_end) = raw.content[start + 1..].find('}') else {
-            break;
-        };
-        let end = start + 1 + relative_end + 1;
-        let name = &raw.content[start + 1..end - 1];
-        if let Some((source_start, literal)) =
-            escaped_raw_attribute_reference(raw, start, end, state)
-        {
-            push_raw_segment(
-                &mut result,
-                raw,
-                copied_until,
-                source_start,
-                raw.subs.clone(),
-                state,
-            );
-            result.push(literal);
-            cursor = end;
-            copied_until = end;
-            continue;
-        }
-        if !is_reference_name(name, state.options.compatibility_mode) {
-            cursor = start + 1;
-            continue;
-        }
-
-        let Some(resolved) = state.document_attributes.get(name) else {
-            cursor = end;
-            continue;
-        };
-        push_raw_segment(
-            &mut result,
-            raw,
-            copied_until,
-            start,
-            raw.subs.clone(),
-            state,
-        );
-        if let Some(source_start) = raw_source_start(raw, state) {
-            state.record_reference(source_start + start..source_start + end);
-        }
-        let reference_location = raw_segment_location(raw, start, end, state);
-        let mut value = String::new();
-        let _ = resolved.write_text(&mut value);
-        cursor = end;
-        copied_until = end;
-        if !resolved.inline_fragments().is_empty() {
-            let passthrough = Passthrough {
-                attribute_fragments: resolved.inline_fragments().into(),
-                text: Some(state.intern_str(&value)),
-                substitutions: Vec::new(),
-                location: reference_location,
-                kind: PassthroughKind::AttributeRef,
-            };
-            result.extend(process_passthrough(
-                passthrough.text.unwrap_or_default(),
-                &passthrough,
-                state,
-                SubstitutionPlan::only(&Substitution::Attributes),
-            ));
-            continue;
-        }
-        result.extend(expand_prepared_attribute(
-            &value,
-            resolved,
-            reference_location,
-            state,
-        ));
-    }
-    push_raw_segment(
-        &mut result,
-        raw,
-        copied_until,
-        raw.content.len(),
-        raw.subs.clone(),
-        state,
+    let source_start = raw_source_start(raw, state);
+    let mut inline_state = InlinePreprocessorParserState::new(
+        raw.content,
+        state.line_map.clone(),
+        state.input,
+        state.arena,
+        false,
+        true,
+        state.counter_source(),
     );
+    inline_state.defer_monospace = false;
+    if let Some(start) = source_start {
+        inline_state.set_initial_position(&raw.location, start);
+    }
+    let base = source_start.unwrap_or(0);
+    let processed = match inline_preprocessing::run(raw.content, &state.document_attributes, &inline_state) {
+        Ok(processed) => processed,
+        Err(_) => {
+            state.fail_references(&raw.location, "could not substitute the attributes of a passthrough");
+            return vec![InlineNode::RawText(raw.clone())];
+        }
+    };
+    for warning in inline_state.drain_warnings() {
+        state.add_inline_preprocessor_warning(warning);
+    }
+    if source_start.is_some() && state.record_references(&processed.source_map).is_err() {
+        state.fail_references(&raw.location, "could not place the references of a passthrough");
+    }
+
+    let mut result = Vec::new();
+    let mut copied_until = 0;
+    let mut expanded = 0;
+    for replacement in &processed.source_map.replacements {
+        let start = replacement.absolute_start - base;
+        let end = replacement.absolute_end - base;
+        expanded += start - copied_until;
+        let value = &processed.text[expanded..expanded + replacement.byte_len];
+        expanded += replacement.byte_len;
+        push_raw_segment(&mut result, raw, copied_until, start, raw.subs.clone(), state);
+        copied_until = end;
+        let location = raw_segment_location(raw, start, end, state);
+        match &replacement.kind {
+            ProcessedKind::Attribute => result.extend(expand_prepared_attribute(value, &[], location, state)),
+            ProcessedKind::DocumentAttribute(fragments) | ProcessedKind::RawAttribute(fragments) => {
+                result.extend(expand_prepared_attribute(value, fragments, location, state));
+            }
+            ProcessedKind::Escape | ProcessedKind::ReferencePassthrough => {
+                let Some(pass) = processed.passthroughs.iter().find(|pass| {
+                    pass.kind == PassthroughKind::AttributeRef
+                        && pass.location.absolute_start == replacement.absolute_start
+                }) else {
+                    state.fail_references(&location, "a passthrough reference lost its value");
+                    return vec![InlineNode::RawText(raw.clone())];
+                };
+                if replacement.kind == ProcessedKind::Escape {
+                    result.push(InlineNode::RawText(Raw {
+                        metadata: None,
+                        content: pass.text.unwrap_or_default(),
+                        location,
+                        subs: raw.subs.clone(),
+                    }));
+                    continue;
+                }
+                if pass.attribute_fragments.is_empty() {
+                    result.extend(expand_prepared_attribute(pass.text.unwrap_or_default(), &[], location, state));
+                    continue;
+                }
+                let passthrough = Passthrough { location, ..pass.clone() };
+                result.extend(process_passthrough(
+                    passthrough.text.unwrap_or_default(),
+                    &passthrough,
+                    state,
+                    SubstitutionPlan::only(&Substitution::Attributes),
+                ));
+            }
+            ProcessedKind::Passthrough | ProcessedKind::Indentation => {
+                state.fail_references(&location, "a passthrough's attributes made a substitution it cannot hold");
+                return vec![InlineNode::RawText(raw.clone())];
+            }
+        }
+    }
+    push_raw_segment(&mut result, raw, copied_until, raw.content.len(), raw.subs.clone(), state);
     result
 }
 
 fn expand_prepared_attribute<'a>(
     value: &str,
-    resolved: &crate::DocumentAttributeValue<'_>,
+    fragments: &[crate::model::AttributeTextFragment],
     location: crate::Location,
     state: &ParserState<'a>,
 ) -> Vec<InlineNode<'a>> {
@@ -1131,7 +1137,7 @@ fn expand_prepared_attribute<'a>(
     let mut value_cursor = 0;
     // Prepared ranges have already undergone definition-time substitutions.
     // Only ordinary attribute text still needs its header escaping here.
-    for fragment in resolved.text_fragments() {
+    for fragment in fragments {
         let range = &fragment.range;
         if value_cursor < range.start {
             result.push(InlineNode::RawText(Raw {
@@ -1158,34 +1164,6 @@ fn expand_prepared_attribute<'a>(
         }));
     }
     result
-}
-
-fn escaped_raw_attribute_reference<'a>(
-    raw: &Raw<'a>,
-    start: usize,
-    end: usize,
-    state: &ParserState<'a>,
-) -> Option<(usize, InlineNode<'a>)> {
-    let name = &raw.content[start + 1..end - 1];
-    let escaped_start = raw.content[..start].ends_with('\\');
-    if !escaped_start && !name.ends_with('\\') {
-        return None;
-    }
-    let name = name.strip_suffix('\\').unwrap_or(name);
-    if !is_reference_name(name, state.options.compatibility_mode) {
-        return None;
-    }
-    let source_start = start - usize::from(escaped_start);
-    let literal = format!("{{{name}}}");
-    Some((
-        source_start,
-        InlineNode::RawText(Raw {
-            metadata: None,
-            content: state.intern_str(&literal),
-            location: raw_segment_location(raw, source_start, end, state),
-            subs: raw.subs.clone(),
-        }),
-    ))
 }
 
 fn push_raw_segment<'a>(

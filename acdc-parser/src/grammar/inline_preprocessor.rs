@@ -70,6 +70,8 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     /// Whether `current_offset` counts in `full_input`: a counter takes no value where its
     /// place is unknown.
     positioned: Cell<bool>,
+    /// A step that could not finish; `run` fails with it.
+    pub(super) fault: Cell<Option<&'static str>>,
 }
 
 impl<'a> InlinePreprocessorParserState<'a> {
@@ -113,6 +115,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
             defer_monospace: true,
             attribute_value_ranges: Vec::new(),
             counters,
+            fault: Cell::new(None),
         }
     }
 
@@ -209,8 +212,11 @@ impl<'a> InlinePreprocessorParserState<'a> {
             attribute_value_ranges: self.attribute_value_ranges.clone(),
             counters: self.counters.clone(),
             positioned: Cell::new(self.positioned.get()),
+            fault: Cell::new(None),
         };
-        let _ = inline_preprocessing::content(inner, document_attributes, &scratch);
+        if inline_preprocessing::content(inner, document_attributes, &scratch).is_err() || scratch.fault.get().is_some() {
+            self.fault.set(Some("could not take the counters of a code span"));
+        }
     }
 
     fn preprocess_stem(

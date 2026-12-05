@@ -41,6 +41,7 @@ fn setup_state(content: &str) -> InlinePreprocessorParserState<'_> {
         attribute_value_ranges: Vec::new(),
         counters: Default::default(),
         positioned: std::cell::Cell::new(true),
+        fault: Cell::new(None),
     }
 }
 
@@ -731,6 +732,7 @@ fn setup_state_macros_disabled(content: &str) -> InlinePreprocessorParserState<'
         attribute_value_ranges: Vec::new(),
         counters: Default::default(),
         positioned: std::cell::Cell::new(true),
+        fault: Cell::new(None),
     }
 }
 
