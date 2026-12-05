@@ -273,6 +273,102 @@ fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)>
     out
 }
 
+/// Where each image, audio and video points and each image's alt, as acdc's converter writes them
+/// (`media::resolve_target`, `media::image_alt_from_content`), by where the node stands: the
+/// attributes are read where it stands, an `AsciiDoc` cell in its own scope.
+fn media_targets(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    use acdc_converters_core::media::{image_alt_from_content, resolve_target};
+    use acdc_parser::ast::AttributeValueRef;
+
+    fn inlines<'doc>(
+        attributes: &acdc_converters_core::TraversalContext<'doc>,
+        content: ContentRef<'doc>,
+        out: &mut HashMap<SpanKey, serde_json::Value>,
+    ) {
+        for inline in content.inlines() {
+            if let InlineKind::Image(image) = inline.kind() {
+                out.insert(
+                    span_key(inline.location()),
+                    serde_json::json!({
+                        "uri": resolve_target(&image.source().to_string(), attributes),
+                        "alt": image_alt_from_content(image.source(), image.alt()),
+                    }),
+                );
+            }
+            for field in inline.content_fields() {
+                inlines(attributes, field.content(), out);
+            }
+        }
+    }
+
+    fn structural<'doc>(
+        attributes: &mut acdc_converters_core::TraversalContext<'doc>,
+        node: StructuralRef<'doc>,
+        out: &mut HashMap<SpanKey, serde_json::Value>,
+    ) {
+        for field in node.content_fields() {
+            inlines(attributes, field.content(), out);
+        }
+        for child in node.children() {
+            match child {
+                StructuralRef::Block(block) => {
+                    let media = match block.kind() {
+                        BlockKind::DocumentAttribute(entry) => {
+                            attributes.apply(entry);
+                            None
+                        }
+                        BlockKind::Image(image) => Some(serde_json::json!({
+                            "uri": resolve_target(&image.source().to_string(), attributes),
+                            "alt": image_alt_from_content(image.source(), image.alt()),
+                        })),
+                        BlockKind::Audio(audio) => Some(serde_json::json!({
+                            "uri": resolve_target(&audio.source().to_string(), attributes),
+                        })),
+                        BlockKind::Video(video) => {
+                            let poster = video.attributes().get("poster").and_then(AttributeValueRef::as_str);
+                            let poster = poster
+                                .filter(|poster| !poster.is_empty() && !matches!(*poster, "youtube" | "vimeo"))
+                                .map(|poster| resolve_target(poster, attributes));
+                            Some(serde_json::json!({
+                                "uri": resolve_target(&video.source().to_string(), attributes),
+                                "posterUri": poster,
+                            }))
+                        }
+                        _ => None,
+                    };
+                    if let Some(media) = media {
+                        out.insert(span_key(block.location()), media);
+                    }
+                    structural(attributes, child, out);
+                }
+                StructuralRef::TableCell(cell) => attributes.with_table_cell(cell, |attributes| structural(attributes, child, out)),
+                _ => structural(attributes, child, out),
+            }
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut attributes = acdc_converters_core::TraversalContext::new(document.attributes());
+    structural(&mut attributes, StructuralRef::Document(document), &mut out);
+    out
+}
+
+/// Each image, audio and video carries acdc's `media`: `{ uri, alt? , posterUri? }`.
+fn annotate_media(value: &mut serde_json::Value, media: &HashMap<SpanKey, serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_media(v, media)),
+        serde_json::Value::Object(map) => {
+            if let Some(found) = json_span_key(map.get("location")).and_then(|key| media.get(&key))
+                && matches!(map.get("name").and_then(serde_json::Value::as_str), Some("image" | "audio" | "video"))
+            {
+                map.insert("media".to_string(), found.clone());
+            }
+            map.values_mut().for_each(|v| annotate_media(v, media));
+        }
+        _ => {}
+    }
+}
+
 /// Each text acdc's converter cuts a callout's comment guard from carries `calloutGuard`:
 /// `[bytes cut from its start, bytes cut from its end]`.
 fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanKey, (usize, usize)>) {
@@ -694,6 +790,7 @@ fn document_envelope(
             if !guards.is_empty() {
                 annotate_callout_guards(&mut json, &guards);
             }
+            annotate_media(&mut json, &media_targets(result.document()));
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.
             if result.document().manname_from_section()
