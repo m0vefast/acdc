@@ -1489,6 +1489,53 @@ fn asciidoctor_diff_inline_counters() {
     differ_named_table("inline counter", &table);
 }
 
+/// Each way to write a reference (header, body), in paragraph text and in a passthrough
+/// that substitutes attributes (`@` is where the body goes).
+const PASSTHROUGH_REFERENCES: &[(&str, &str, &str)] = &[
+    ("a defined attribute", ":p: v\n", "{p}"),
+    ("a defined attribute holding markup", ":p: *b* & c\n", "{p}"),
+    ("a missing attribute, skipped", "", "{m}"),
+    ("a missing attribute, dropped", ":attribute-missing: drop\n", "a{m}b"),
+    ("a missing attribute, its line dropped", ":attribute-missing: drop-line\n", "a{m}b"),
+    ("an escaped reference", ":p: v\n", "\\{p}"),
+    ("an escaped closing brace", ":p: v\n", "{p\\}"),
+    ("a set", "", "{set:s:v}{s}"),
+    ("an unset", ":s: v\n", "{set:s!}{s}"),
+    ("a counter", "", "{counter:n}{counter:n}"),
+    ("a hidden counter", "", "{counter2:n}{n}"),
+    ("a counter with a seed", "", "{counter:n:a}{counter:n}"),
+    ("a built-in character", "", "{nbsp}{amp}{lt}{plus}"),
+    ("a built-in word", "", "{cpp}{empty}x"),
+    ("a built-in redefined", ":cpp: CPP\n", "{cpp}"),
+    ("an attribute named like a counter", ":counter: c\n", "{counter}"),
+    ("a reference name with a dash", ":a-b: v\n", "{a-b}"),
+    ("an invalid name", "", "{ a }{a b}{-a}"),
+    ("an unclosed brace", ":p: v\n", "{p {p}"),
+];
+
+const PASSTHROUGH_WRAPPERS: &[(&str, &str)] = &[
+    ("paragraph text", "@"),
+    ("pass:a", "pass:a[@]"),
+    ("pass:q,a", "pass:q,a[@]"),
+    ("pass:a,q", "pass:a,q[@]"),
+    ("pass:a in monospace", "`pass:a[@]`"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_passthrough_references() {
+    let cases: Vec<(String, String)> = PASSTHROUGH_REFERENCES
+        .iter()
+        .flat_map(|(form, header, body)| {
+            PASSTHROUGH_WRAPPERS.iter().map(move |(wrapper, shape)| {
+                (format!("{form}, {wrapper}"), format!("{header}\np {} x {{counter:z}}\n", shape.replace('@', body)))
+            })
+        })
+        .collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    differ_named_table("passthrough reference", &table);
+}
+
 /// Each named case judged against Asciidoctor; a case that differs for a recorded reason is
 /// reported as known, any other difference fails. The table is written to `ADOC_DIFF_REPORT`.
 fn differ_named_table(what: &str, cases: &[(&str, &str, Option<&str>)]) {

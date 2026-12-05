@@ -101,6 +101,7 @@ peg::parser! {
             = text:$monospace_pattern() {?
                 tracing::debug!(input_len = text.len(), "monospace matched");
                 if state.defer_monospace {
+                    state.take_deferred_counters(text, document_attributes);
                     state.advance(text);
                     return Ok(text.into());
                 }

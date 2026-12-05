@@ -181,6 +181,38 @@ impl<'a> InlinePreprocessorParserState<'a> {
             .map_err(|_| "could not preprocess keyboard content")
     }
 
+    /// Take the counters a code span left for the inline parse, in source order with the text
+    /// around it: Asciidoctor substitutes attributes over the whole text after quotes
+    /// (substitutors.rb:110-113). The span's own parse later reads them by place
+    /// (`Counters::take`); everything else this pass produces is dropped.
+    fn take_deferred_counters(&self, code: &'a str, document_attributes: &DocumentAttributes<'a>) {
+        let width = if code.starts_with("``") { 2 } else { 1 };
+        let inner = &code[width..code.len() - width];
+        if !inner.contains('{') {
+            return;
+        }
+        let start = self.get_offset() + width;
+        let scratch = Self {
+            pass_found_count: Cell::new(0),
+            passthroughs: RefCell::default(),
+            current_offset: Cell::new(start),
+            line_map: self.line_map.clone(),
+            full_input: self.full_input,
+            arena: self.arena,
+            source_map: RefCell::default(),
+            input: RefCell::new(inner),
+            substring_start_offset: Cell::new(start),
+            warnings: RefCell::default(),
+            macros_enabled: self.macros_enabled,
+            attributes_enabled: Cell::new(self.attributes_enabled.get()),
+            defer_monospace: false,
+            attribute_value_ranges: self.attribute_value_ranges.clone(),
+            counters: self.counters.clone(),
+            positioned: Cell::new(self.positioned.get()),
+        };
+        let _ = inline_preprocessing::content(inner, document_attributes, &scratch);
+    }
+
     fn preprocess_stem(
         &self,
         source: &'a str,
