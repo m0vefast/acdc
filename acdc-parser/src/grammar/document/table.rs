@@ -358,6 +358,12 @@ pub(super) fn parse_table_block_impl<'input>(
             Some(state.create_error_source_location(state.create_location(start, end))),
         ));
     }
+    for &at in &dropped.unclosed_quotes {
+        state.add_warning(Warning::new(
+            WarningKind::TableUnclosedQuote,
+            Some(state.create_error_source_location(state.create_location(at, at))),
+        ));
+    }
 
     // An explicit `noheader` overrides header detection.
     if block_metadata.metadata.options.contains(&"noheader") {

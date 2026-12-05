@@ -38,6 +38,7 @@ impl Warning {
             WarningKind::UnterminatedDelimitedBlock { .. } => "unterminated-delimited-block",
             WarningKind::TableUnknownFormat { .. } => "table-unknown-format",
             WarningKind::TableIncompleteRow => "table-incomplete-row",
+            WarningKind::TableUnclosedQuote => "table-unclosed-quote",
             WarningKind::TableCellsFromInclude => "table-cells-from-include",
             WarningKind::TableNoCells => "table-no-cells",
             WarningKind::TableMissingLeadingSeparator => "table-missing-leading-separator",
@@ -109,6 +110,7 @@ impl Warning {
             WarningKind::TableIncompleteRow => Some(
                 "Complete the final table row or remove the trailing cells that do not fill the configured column count.",
             ),
+            WarningKind::TableUnclosedQuote => Some("Close the field's quote, or remove it."),
             WarningKind::TableNoCells => Some("Write the table's cells between its delimiters, or remove the table."),
             WarningKind::TableCellsFromInclude => Some(
                 "Edit the table in its source: its cells are read from an include, not written in the table.",
@@ -258,6 +260,11 @@ pub enum WarningKind {
     /// trailing cells were dropped.
     #[error("dropping cells from incomplete row detected end of table")]
     TableIncompleteRow,
+
+    /// A CSV field opens a quote it never closes, so it is read as no text (asciidoctor
+    /// `Table::ParserContext#close_cell`).
+    #[error("unclosed quote in CSV data; setting cell to empty")]
+    TableUnclosedQuote,
 
     /// A table cell has no written bytes of its own in this document: it is read from
     /// another file an include brought in, or several cells are read from one line the

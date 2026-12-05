@@ -72,10 +72,10 @@
         {
           "name": "text",
           "type": "string",
-          "value": "\nBody.\n\n[[target]]\n\nSecond\n------\n\nBody.",
+          "value": "Body.\n\n[[target]]\n\nSecond\n------\n\nBody.",
           "location": [
             {
-              "line": 5,
+              "line": 6,
               "col": 1
             },
             {

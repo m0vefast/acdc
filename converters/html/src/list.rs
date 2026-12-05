@@ -116,7 +116,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             traversal,
             data.items(),
             self,
-            data.options().contains("interactive"),
+            self.render_options.glyph_export || data.options().contains("interactive"),
         )?;
         writeln!(self.writer, "</ul>")?;
         writeln!(self.writer, "</{wrapper_tag}>")?;
@@ -183,7 +183,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             traversal,
             data.items(),
             self,
-            data.options().contains("interactive"),
+            self.render_options.glyph_export || data.options().contains("interactive"),
         )?;
         writeln!(self.writer, "</ol>")?;
         writeln!(self.writer, "</{wrapper_tag}>")?;
@@ -211,6 +211,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
 
             for item_data in data.items() {
                 let num = item_data.callout().number();
+                if self.glyph_markers {
+                    crate::glyph_markers::open_item(&mut self.writer, item_data.location())?;
+                }
                 writeln!(self.writer, "<tr>")?;
                 writeln!(
                     self.writer,
@@ -223,6 +226,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 }
                 writeln!(self.writer, "</td>")?;
                 writeln!(self.writer, "</tr>")?;
+                if self.glyph_markers {
+                    crate::glyph_markers::close_item(&mut self.writer)?;
+                }
             }
 
             writeln!(self.writer, "</table>")?;
@@ -230,6 +236,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             writeln!(self.writer, "<ol>")?;
 
             for item_data in data.items() {
+                if self.glyph_markers {
+                    crate::glyph_markers::open_item(&mut self.writer, item_data.location())?;
+                }
                 write!(self.writer, "<li>")?;
                 write!(self.writer, "<p>")?;
                 self.visit_content(traversal, item_data.principal())?;
@@ -238,6 +247,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                     traversal.visit_block(self, block)?;
                 }
                 writeln!(self.writer, "</li>")?;
+                if self.glyph_markers {
+                    crate::glyph_markers::close_item(&mut self.writer)?;
+                }
             }
 
             writeln!(self.writer, "</ol>")?;
@@ -308,8 +320,15 @@ fn render_list_items<'a, W: Write>(
 ) -> Result<(), Error> {
     let semantic = visitor.converter.variant() == HtmlVariant::Semantic;
     for item in items {
+        let markers = visitor.glyph_markers;
+        if markers {
+            crate::glyph_markers::open_item(visitor.writer_mut(), item.location())?;
+        }
         render_list_item_content(traversal, item, visitor, interactive, semantic)?;
         writeln!(visitor.writer_mut(), "</li>")?;
+        if markers {
+            crate::glyph_markers::close_item(visitor.writer_mut())?;
+        }
     }
     Ok(())
 }
@@ -401,6 +420,9 @@ fn visit_horizontal_description_list<'a, W: Write>(
     let _ = writer;
 
     for item in data.items() {
+        if visitor.glyph_markers {
+            crate::glyph_markers::open_item(&mut visitor.writer, item.location())?;
+        }
         writeln!(visitor.writer, "<tr>\n<td class=\"hdlist1\">")?;
         for (index, term) in item.terms().enumerate() {
             if index > 0 {
@@ -413,6 +435,9 @@ fn visit_horizontal_description_list<'a, W: Write>(
             render_definition(traversal, definition, visitor)?;
         }
         writeln!(visitor.writer, "</td>\n</tr>")?;
+        if visitor.glyph_markers {
+            crate::glyph_markers::close_item(&mut visitor.writer)?;
+        }
     }
 
     writer = visitor.writer_mut();
@@ -449,6 +474,9 @@ fn visit_standard_description_list<'a, W: Write>(
     let _ = writer;
 
     for item in data.items() {
+        if visitor.glyph_markers {
+            crate::glyph_markers::open_item(&mut visitor.writer, item.location())?;
+        }
         for term in item.terms() {
             if is_marker_style {
                 write!(visitor.writer, "<dt>")?;
@@ -462,6 +490,9 @@ fn visit_standard_description_list<'a, W: Write>(
             writeln!(visitor.writer, "<dd>")?;
             render_definition(traversal, definition, visitor)?;
             writeln!(visitor.writer, "</dd>")?;
+        }
+        if visitor.glyph_markers {
+            crate::glyph_markers::close_item(&mut visitor.writer)?;
         }
     }
 
@@ -482,6 +513,9 @@ fn visit_qanda_list<'a, W: Write>(
     visitor.render_title_content(traversal, list.title(), "<div class=\"title\">", "</div>\n")?;
     writeln!(visitor.writer, "<ol>")?;
     for item in list.items() {
+        if visitor.glyph_markers {
+            crate::glyph_markers::open_item(&mut visitor.writer, item.location())?;
+        }
         writeln!(visitor.writer, "<li>")?;
         for term in item.terms() {
             write!(visitor.writer, "<p><em>")?;
@@ -492,6 +526,9 @@ fn visit_qanda_list<'a, W: Write>(
             render_definition(traversal, definition, visitor)?;
         }
         writeln!(visitor.writer, "</li>")?;
+        if visitor.glyph_markers {
+            crate::glyph_markers::close_item(&mut visitor.writer)?;
+        }
     }
     writeln!(visitor.writer, "</ol>")?;
     Ok(())
@@ -598,7 +635,7 @@ fn render_bare_ulist_semantic<'a, W: Write>(
         traversal,
         data.items(),
         visitor,
-        data.options().contains("interactive"),
+        visitor.render_options.glyph_export || data.options().contains("interactive"),
     )?;
     writeln!(visitor.writer, "</ul>")?;
     Ok(())
@@ -622,7 +659,7 @@ fn render_bare_olist_semantic<'a, W: Write>(
         traversal,
         data.items(),
         visitor,
-        data.options().contains("interactive"),
+        visitor.render_options.glyph_export || data.options().contains("interactive"),
     )?;
     writeln!(visitor.writer, "</ol>")?;
     Ok(())

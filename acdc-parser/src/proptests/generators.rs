@@ -258,15 +258,18 @@ fn col_spec() -> impl Strategy<Value = String> {
     })
 }
 
-/// One CSV / DSV field: a word, nothing, words, or (CSV) a quoted field holding
-/// the separator or a doubled quote.
+/// One CSV / DSV field: a word, nothing, words, (CSV) a quoted field holding the
+/// separator or a doubled quote, or a field with blanks around it (a quoted one in CSV):
+/// asciidoctor strips a field (Ruby `strip`, NUL included) before it looks for a quote.
 fn line_field(csv: bool) -> impl Strategy<Value = String> {
+    let blanks = || prop::sample::select(vec!["", " ", "  ", "\t", "\u{0}"]);
     prop_oneof![
         4 => any_word(),
         2 => Just(String::new()),
         1 => any_text_line(),
         1 => (any_word(), any_word()).prop_map(move |(a, b)| if csv { format!("\"{a},{b}\"") } else { format!("{a}\\:{b}") }),
         1 => any_word().prop_map(move |a| if csv { format!("\"{a}\"\"q\"") } else { a }),
+        2 => (blanks(), any_word(), any_word(), blanks()).prop_map(move |(l, a, b, r)| if csv { format!("{l}\"{a},{b}\"{r}") } else { format!("{l}{a}{r}") }),
     ]
 }
 

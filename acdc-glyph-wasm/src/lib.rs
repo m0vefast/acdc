@@ -31,6 +31,8 @@ use acdc_parser::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+mod compose;
+
 /// Where a node stands: start and end line and column, and the include chain.
 type SpanKey = (u32, u32, u32, u32, Vec<String>);
 
@@ -886,8 +888,8 @@ fn ensure_panic_hook() {
     });
 }
 
-#[derive(Serialize)]
-struct WarningJson {
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WarningJson {
     kind: String,
     message: String,
     line: Option<usize>,
@@ -895,7 +897,7 @@ struct WarningJson {
     file: Option<String>,
 }
 
-fn warning_to_json(w: &acdc_parser::Warning) -> WarningJson {
+pub(crate) fn warning_to_json(w: &acdc_parser::Warning) -> WarningJson {
     let (line, column, file) = if let Some(loc) = w.source_location() {
         let f = loc.file.as_ref().map(|p| p.to_string_lossy().to_string());
         (
@@ -993,56 +995,73 @@ fn document_envelope(
         Ok(result) => {
             let warnings: Vec<WarningJson> =
                 result.warnings().iter().map(warning_to_json).collect();
-            let mut json = serde_json::to_value(result.document())
-                .map_err(|e| JsValue::from_str(&format!("serialize document: {e}")))?;
-            let provenance = provenance(
-                result.document().content_occurrences().map(ContentFieldRef::content),
-                Some(result.document().references()),
-            );
-            annotate_provenance(&mut json, &provenance);
-            let (numbering_classes, numbering_types) = ordered_list_numbering(result.document());
-            annotate_blocks(
-                &mut json,
-                &[
-                    ("captionPrefix", &caption_prefixes(result.document())),
-                    ("sectionNumber", &section_numbers(result.document())),
-                    ("numberingClass", &numbering_classes),
-                    ("numberingType", &numbering_types),
-                    ("sectionKind", &section_kinds(result.document())),
-                    ("sectionLevel", &section_levels(result.document())),
-                ],
-            );
-            annotate_unset_attributes(&mut json, result.document());
-            let guards = callout_guards(result.document());
-            if !guards.is_empty() {
-                annotate_callout_guards(&mut json, &guards);
-            }
-            let media = media_targets(result.document()).map_err(|e| JsValue::from_str(&format!("media: {e}")))?;
-            annotate_media(&mut json, &media);
-            annotate_markers(&mut json, &block_markers(result.document()));
-            annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
-            // Where a manual page's name came from: `manname-id` says it only when the Name
-            // section has an id.
-            if result.document().manname_from_section()
-                && let Some(object) = json.as_object_mut()
-            {
-                object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
-            }
-            annotate_table_cells(&mut json, &table_cell_locations(result.document()));
-            let positions = acdc_parser::SourcePositions::new(source);
-            annotate_unread_includes(&mut json, source, result.include_directives(), &positions).map_err(|e| JsValue::from_str(&e))?;
-            annotate_offsets(&mut json, &positions);
-            to_js(&serde_json::json!({
-                "ok": true,
-                "value": json,
-                "warnings": warnings,
-                "includeDirectives": result.include_directives(),
-                "doctitle": acdc_converters_html::doctitle(result.document()),
-                "description": acdc_converters_html::head_meta(result.document().attributes(), "description"),
-            }))
+            let mut envelope = document_fields(&result);
+            envelope.insert("ok".into(), serde_json::Value::Bool(true));
+            envelope.insert("value".into(), document_json(&result, source).map_err(|e| JsValue::from_str(&e))?);
+            envelope.insert("warnings".into(), serde_json::to_value(warnings).map_err(|e| JsValue::from_str(&e.to_string()))?);
+            to_js(&envelope)
         }
         Err(e) => err_envelope(e),
     }
+}
+
+/// The parsed document as the page reads it, for a whole parse and for every
+/// keystroke's composition alike: the serialized tree with what the serializer
+/// leaves out (provenance, block annotations, unset attributes, callout guards,
+/// media, markers, attribute references, table cell spans, unread includes) and
+/// UTF-16 offsets into `source`.
+pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> Result<serde_json::Value, String> {
+    let mut json = serde_json::to_value(result.document()).map_err(|e| format!("serialize document: {e}"))?;
+    let provenance = provenance(
+        result.document().content_occurrences().map(ContentFieldRef::content),
+        Some(result.document().references()),
+    );
+    annotate_provenance(&mut json, &provenance);
+    let (numbering_classes, numbering_types) = ordered_list_numbering(result.document());
+    annotate_blocks(
+        &mut json,
+        &[
+            ("captionPrefix", &caption_prefixes(result.document())),
+            ("sectionNumber", &section_numbers(result.document())),
+            ("numberingClass", &numbering_classes),
+            ("numberingType", &numbering_types),
+            ("sectionKind", &section_kinds(result.document())),
+            ("sectionLevel", &section_levels(result.document())),
+        ],
+    );
+    annotate_unset_attributes(&mut json, result.document());
+    let guards = callout_guards(result.document());
+    if !guards.is_empty() {
+        annotate_callout_guards(&mut json, &guards);
+    }
+    let media = media_targets(result.document()).map_err(|e| format!("media: {e}"))?;
+    annotate_media(&mut json, &media);
+    annotate_markers(&mut json, &block_markers(result.document()));
+    annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
+    // Where a manual page's name came from: `manname-id` says it only when the Name
+    // section has an id.
+    if result.document().manname_from_section()
+        && let Some(object) = json.as_object_mut()
+    {
+        object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
+    }
+    annotate_table_cells(&mut json, &table_cell_locations(result.document()));
+    let positions = acdc_parser::SourcePositions::new(source);
+    annotate_unread_includes(&mut json, source, result.include_directives(), &positions)?;
+    annotate_offsets(&mut json, &positions);
+    Ok(json)
+}
+
+/// What a parse answers beside its tree, for a whole parse and a composition alike.
+pub(crate) fn document_fields(result: &acdc_parser::ParseResult) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("includeDirectives".into(), serde_json::json!(result.include_directives()));
+    fields.insert("doctitle".into(), serde_json::json!(acdc_converters_html::doctitle(result.document())));
+    fields.insert(
+        "description".into(),
+        serde_json::json!(acdc_converters_html::head_meta(result.document().attributes(), "description")),
+    );
+    fields
 }
 
 /// Parse a full AsciiDoc document.
@@ -1170,6 +1189,72 @@ pub fn include_directives(
     }
 }
 
+/// One parse per keystroke for the page: the tree, acdc's marked HTML and lint,
+/// cut into units, handing back only the units whose HTML changed since the frame
+/// the page shows (`base_tick`, from the page's `renderedTick`).
+///
+/// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
+/// - `doc_key`: names the document, so a frame of another document is never a base.
+///
+/// Returns `{ ok: true, full, units, document, header, lists, warnings, lint }` and the
+/// fields a whole parse answers beside its tree (`document_fields`), each unit
+/// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html }`, each list
+/// `[first, end)` unit indices; or `{ ok: false, error }`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn compose_document(
+    source: &str,
+    safe_mode: Option<String>,
+    attributes: Option<js_sys::Object>,
+    file: Option<String>,
+    resolver: Option<js_sys::Function>,
+    doc_key: &str,
+    base_tick: Option<u32>,
+    tick: u32,
+) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    let mut builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
+    if let Some(callback) = resolver {
+        builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
+    }
+    let input = compose::ComposeInput { source, file: file.as_deref(), doc_key, base_tick, tick };
+    match compose::compose(&input, builder) {
+        Ok(composed) => {
+            let units: Vec<serde_json::Value> = composed
+                .units
+                .into_iter()
+                .map(|unit| match unit {
+                    compose::Unit::Kept { index, from, start } => {
+                        serde_json::json!({ "index": index, "kept": true, "from": from, "start": start })
+                    }
+                    compose::Unit::Changed { index, tree, html } => {
+                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html })
+                    }
+                })
+                .collect();
+            let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
+            let mut envelope = composed.fields;
+            for (key, value) in [
+                ("ok", serde_json::Value::Bool(true)),
+                ("full", serde_json::Value::Bool(composed.full)),
+                ("units", serde_json::Value::Array(units)),
+                ("document", composed.document),
+                ("header", serde_json::json!(composed.header)),
+                ("lists", serde_json::json!(lists)),
+                ("warnings", serde_json::json!(composed.warnings)),
+                ("lint", serde_json::json!(composed.lint)),
+            ] {
+                envelope.insert(key.into(), value);
+            }
+            to_js(&envelope)
+        }
+        Err(e) => err_envelope(e),
+    }
+}
+
 /// Parse a full AsciiDoc document and render it to HTML: embedded unless `embedded` is
 /// `false`, which renders the standalone page with its header.
 ///
@@ -1270,8 +1355,8 @@ pub fn version() -> String {
 
 /// One `acdc-lint` diagnostic, flattened for the JS envelope. `lint` is the
 /// stable rule id (kebab-case, e.g. `one-sentence-per-line`).
-#[derive(serde::Serialize)]
-struct LintJson {
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LintJson {
     lint: String,
     level: String,
     message: String,
@@ -1280,7 +1365,7 @@ struct LintJson {
     column: Option<usize>,
 }
 
-fn lint_diag_to_json(d: &acdc_lint::LintDiagnostic) -> LintJson {
+pub(crate) fn lint_diag_to_json(d: &acdc_lint::LintDiagnostic) -> LintJson {
     let (line, column) = d.location().map_or((None, None), |loc| {
         (
             Some(loc.location.start.line as usize),

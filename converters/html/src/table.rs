@@ -108,6 +108,23 @@ fn render_cell_content<'a, W: Write>(
     style: Option<ColumnStyle>,
     header: bool,
 ) -> Result<(), Error> {
+    if !visitor.glyph_markers {
+        return render_cell_blocks(traversal, cell, visitor, wrap_paragraph, style, header);
+    }
+    crate::glyph_markers::open_block(visitor.writer_mut(), "TableCell", cell.location())?;
+    render_cell_blocks(traversal, cell, visitor, wrap_paragraph, style, header)?;
+    crate::glyph_markers::close_block(visitor.writer_mut())?;
+    Ok(())
+}
+
+fn render_cell_blocks<'a, W: Write>(
+    traversal: &mut TraversalContext<'a>,
+    cell: TableCellRef<'a>,
+    visitor: &mut HtmlVisitor<'a, '_, W>,
+    wrap_paragraph: bool,
+    style: Option<ColumnStyle>,
+    header: bool,
+) -> Result<(), Error> {
     if style == Some(ColumnStyle::AsciiDoc) {
         // AsciiDoc cells contain full blocks. Their visitor preserves paragraph
         // metadata and substitution settings within the cell's attribute scope.
@@ -144,16 +161,34 @@ fn render_cell_content<'a, W: Write>(
             if header && index > 0 {
                 writeln!(visitor.writer_mut())?;
             }
+            let markers = visitor.glyph_markers;
+            if markers {
+                crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", block.location())?;
+            }
             if style == Some(ColumnStyle::Literal) {
                 let writer = visitor.writer_mut();
                 write!(writer, "<div class=\"literal\"><pre>")?;
                 let _ = writer;
-                for node in para.content().inlines() {
+                let nodes = para.content().inlines();
+                let run = markers && nodes.len() > 0;
+                if let (true, Some(first), Some(last)) = (run, nodes.clone().next(), nodes.clone().next_back()) {
+                    crate::glyph_markers::open_run(visitor.writer_mut(), first.location(), last.location())?;
+                }
+                for node in nodes {
                     if let InlineKind::Verbatim(verbatim) = node.kind() {
+                        if markers {
+                            crate::glyph_markers::open_inline(visitor.writer_mut(), "Verbatim", node.location())?;
+                        }
                         write!(visitor.writer_mut(), "{}", escape_pcdata(verbatim.text()))?;
+                        if markers {
+                            crate::glyph_markers::close_inline(visitor.writer_mut())?;
+                        }
                     } else {
                         visitor.visit_inline_ref(traversal, node)?;
                     }
+                }
+                if run {
+                    crate::glyph_markers::close_run(visitor.writer_mut())?;
                 }
                 let writer = visitor.writer_mut();
                 write!(writer, "</pre></div>")?;
@@ -161,6 +196,9 @@ fn render_cell_content<'a, W: Write>(
                 // A blank body cell (empty or only `{empty}`) renders as an
                 // empty <td> with no <p class="tableblock"> wrapper.
                 if inline_nodes_blank(para.content()) {
+                    if markers {
+                        crate::glyph_markers::close_block(visitor.writer_mut())?;
+                    }
                     continue;
                 }
                 let writer = visitor.writer_mut();
@@ -178,6 +216,9 @@ fn render_cell_content<'a, W: Write>(
                 write!(writer, "</p>")?;
             } else {
                 render_styled_content(traversal, visitor, para.content(), style)?;
+            }
+            if markers {
+                crate::glyph_markers::close_block(visitor.writer_mut())?;
             }
         } else {
             traversal.visit_block(visitor, block)?;

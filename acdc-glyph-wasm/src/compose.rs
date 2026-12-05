@@ -1,0 +1,797 @@
+//! One parse per keystroke for Glyph: the tree, acdc's marked HTML and lint,
+//! cut into units (top-level blocks, sections flattened to their heading,
+//! top-level lists split into items); only units whose HTML changed since the
+//! frame the page shows are handed back.
+
+use std::cell::RefCell;
+
+use acdc_parser::OptionsBuilder;
+use serde_json::Value;
+
+use crate::{LintJson, WarningJson};
+
+pub struct ComposeInput<'a> {
+    pub source: &'a str,
+    /// The vault path of the document, for includes; `None` parses without one.
+    pub file: Option<&'a str>,
+    pub doc_key: &'a str,
+    /// The tick of the frame the page shows; `None` asks for every unit.
+    pub base_tick: Option<u32>,
+    pub tick: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unit {
+    /// Unchanged since the base frame: the page reuses that frame's unit `from`,
+    /// which now starts at UTF-16 offset `start` (`None` for included content).
+    Kept { index: usize, from: usize, start: Option<usize> },
+    Changed { index: usize, tree: Value, html: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composed {
+    /// No base frame to compare with: every unit is `Changed`.
+    pub full: bool,
+    pub units: Vec<Unit>,
+    /// The document tree without its blocks: header, attributes, anchors, footnotes.
+    pub document: Value,
+    /// The header's marked HTML, absent without a header.
+    pub header: Option<String>,
+    /// The units that are items of one list, which the page draws as one list.
+    pub lists: Vec<std::ops::Range<usize>>,
+    pub warnings: Vec<WarningJson>,
+    pub lint: Vec<LintJson>,
+    /// What a whole parse answers beside its tree (`document_fields`).
+    pub fields: serde_json::Map<String, Value>,
+}
+
+/// The frames the page may name as its base: the last few composed, per document.
+const KEPT_FRAMES: usize = 4;
+
+struct Frame {
+    doc_key: String,
+    tick: u32,
+    keys: Vec<String>,
+}
+
+thread_local! {
+    static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Parse once, render once, lint the same parse, and compare with the base frame.
+///
+/// # Errors
+///
+/// A parse or render failure, or HTML markers that do not pair with the tree.
+pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Result<Composed, String> {
+    let options = parser.clone().build().map_err(|e| e.to_string())?;
+    let parsed = match input.file {
+        Some(file) => acdc_parser::parse_file_text(input.source, file, &options),
+        None => acdc_parser::parse(input.source, &options),
+    }
+    .map_err(|e| e.to_string())?;
+    let html = utf16_markers(&glyph_html(&parsed, parser)?, &acdc_parser::SourcePositions::new(input.source));
+    let mut document = crate::document_json(&parsed, input.source)?;
+    let (header, raw) = split_units(&html, &mut document)?;
+    if let Some(object) = document.as_object_mut() {
+        object.remove("blocks");
+    }
+    let keys: Vec<String> = raw.iter().map(|unit| relative_key(&unit.html)).collect();
+    let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
+    for (index, unit) in raw.iter().enumerate() {
+        let Some(list) = unit.list else { continue };
+        match lists.last_mut() {
+            Some(range) if range.end == index && raw[range.start].list == Some(list) => range.end = index + 1,
+            _ => lists.push(index..index + 1),
+        }
+    }
+    let base = input.base_tick.and_then(|tick| base_keys(input.doc_key, tick));
+    let from = base.as_deref().map(|old| align(old, &keys));
+    let units = raw
+        .into_iter()
+        .enumerate()
+        .map(|(index, unit)| match from.as_ref().and_then(|from| from[index]) {
+            Some(from) => Unit::Kept { index, from, start: unit_start(&unit.tree) },
+            None => Unit::Changed { index, tree: unit.tree, html: unit.html },
+        })
+        .collect();
+    remember(input.doc_key, input.tick, keys);
+    Ok(Composed {
+        full: from.is_none(),
+        units,
+        document,
+        header,
+        lists,
+        warnings: parsed.warnings().iter().map(crate::warning_to_json).collect(),
+        lint: lint(input.source, &parsed),
+        fields: crate::document_fields(&parsed),
+    })
+}
+
+/// Lint of this parse. A problem in included content is shown on each line of
+/// this document that includes the file it came through, once per line
+/// (user decision 2026-12-04).
+fn lint(source: &str, parsed: &acdc_parser::ParseResult) -> Vec<LintJson> {
+    let report = acdc_lint::lint_parsed(source, parsed, &acdc_lint::LintOptions::new(Vec::new()));
+    let mut out: Vec<LintJson> = Vec::new();
+    for diagnostic in report.diagnostics() {
+        let json = crate::lint_diag_to_json(diagnostic);
+        let outermost = diagnostic
+            .location()
+            .and_then(|at| at.location.start.file.as_ref())
+            .and_then(|chain| chain.first());
+        let Some(target) = outermost else {
+            out.push(json);
+            continue;
+        };
+        for directive in parsed.include_directives().iter().filter(|directive| directive.target == *target) {
+            let moved = LintJson { line: Some(directive.line), column: Some(1), ..json.clone() };
+            if !out.contains(&moved) {
+                out.push(moved);
+            }
+        }
+    }
+    out
+}
+
+fn glyph_html(parsed: &acdc_parser::ParseResult, parser: OptionsBuilder<'static>) -> Result<String, String> {
+    use acdc_converters_core::Converter as _;
+    let converter = acdc_converters_html::Converter::new(
+        acdc_converters_core::Options::builder().embedded(true).build(),
+        parser,
+    )
+    .map_err(|e| e.to_string())?;
+    converter
+        .convert_to_string(
+            parsed.document(),
+            &acdc_converters_html::RenderOptions { embedded: true, glyph_export: true, ..Default::default() },
+        )
+        .map_err(|e| format!("render: {e}"))
+}
+
+/// `html` with every main-file marker's span counted as the tree counts: UTF-16 offsets of
+/// the caller's text (the parser's own offsets count the text as read, lines trimmed).
+fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> String {
+    let at = |byte: usize| positions.utf16_at(positions.input_byte(byte));
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    for c in comments(html) {
+        let (Some((s, e)), None) = (c.numbers, c.chain) else { continue };
+        out.push_str(&html[last..c.at.start]);
+        last = c.at.end;
+        if c.kind.is_empty() {
+            out.push_str(&format!("<!--{} {} {}-->", c.tag, at(s), at(e)));
+        } else {
+            out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind, at(s), at(e)));
+        }
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
+fn base_keys(doc_key: &str, tick: u32) -> Option<Vec<String>> {
+    FRAMES.with(|frames| {
+        frames
+            .borrow()
+            .iter()
+            .find(|frame| frame.doc_key == doc_key && frame.tick == tick)
+            .map(|frame| frame.keys.clone())
+    })
+}
+
+fn remember(doc_key: &str, tick: u32, keys: Vec<String>) {
+    FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        frames.retain(|frame| !(frame.doc_key == doc_key && frame.tick == tick));
+        frames.push(Frame { doc_key: doc_key.to_string(), tick, keys });
+        let excess = frames.len().saturating_sub(KEPT_FRAMES);
+        frames.drain(..excess);
+    });
+}
+
+/// For each new unit, the old unit it reuses: equal leading and trailing runs
+/// first (as the page's `alignByKeys`), then, between them, an old unit with the
+/// same key not reused yet.
+fn align(old: &[String], new: &[String]) -> Vec<Option<usize>> {
+    let max = old.len().min(new.len());
+    let before = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let after = (0..max - before)
+        .take_while(|&k| old[old.len() - 1 - k] == new[new.len() - 1 - k])
+        .count();
+    let mut unused: Vec<usize> = (before..old.len() - after).collect();
+    (0..new.len())
+        .map(|i| {
+            if i < before {
+                Some(i)
+            } else if i >= new.len() - after {
+                Some(old.len() - (new.len() - i))
+            } else {
+                let at = unused.iter().position(|&o| old[o] == new[i])?;
+                Some(unused.remove(at))
+            }
+        })
+        .collect()
+}
+
+const LIST_KINDS: [&str; 4] = ["UnorderedList", "OrderedList", "DescriptionList", "CalloutList"];
+
+/// One marker comment of the Glyph export: `<!--B Kind s e @chain-->`, `<!--L s e-->`,
+/// `<!--T s e-->`, `<!--I Kind s e-->`, `<!--H-->` and their closers.
+struct Comment<'h> {
+    at: std::ops::Range<usize>,
+    tag: &'h str,
+    kind: &'h str,
+    numbers: Option<(usize, usize)>,
+    chain: Option<&'h str>,
+}
+
+fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let open = from + html.get(from..)?.find("<!--")?;
+            let close = open + html.get(open..)?.find("-->")? + 3;
+            from = close;
+            let body = html.get(open + 4..close - 3)?;
+            let mut parts = body.split(' ');
+            let tag = parts.next()?;
+            if !matches!(tag, "B" | "L" | "T" | "I" | "H" | "/B" | "/L" | "/T" | "/I" | "/H") {
+                continue;
+            }
+            let kind = if matches!(tag, "B" | "I") { parts.next().unwrap_or("") } else { "" };
+            let numbers = match (parts.next().map(str::parse), parts.next().map(str::parse)) {
+                (Some(Ok(s)), Some(Ok(e))) => Some((s, e)),
+                _ => None,
+            };
+            let chain = parts.next().and_then(|c| c.strip_prefix('@'));
+            return Some(Comment { at: open..close, tag, kind, numbers, chain });
+        }
+    })
+}
+
+/// A block or item marker pair and the markers nested in it.
+struct Marked<'h> {
+    open: Comment<'h>,
+    close: std::ops::Range<usize>,
+    children: Vec<Marked<'h>>,
+}
+
+/// The block and item markers as a tree, and the header's span.
+fn marked_tree(html: &str) -> Result<(Option<std::ops::Range<usize>>, Vec<Marked<'_>>), String> {
+    let mut stack: Vec<(Comment<'_>, Vec<Marked<'_>>)> = Vec::new();
+    let mut top = Vec::new();
+    let mut header_open = None;
+    let mut header = None;
+    let mut text_depth: Vec<&str> = Vec::new();
+    for comment in comments(html) {
+        match comment.tag {
+            "B" | "L" => stack.push((comment, Vec::new())),
+            "/B" | "/L" => {
+                let (open, children) = stack.pop().ok_or("a block marker closes nothing")?;
+                if open.tag != &comment.tag[1..] {
+                    return Err(format!("{} closed by {}", open.tag, comment.tag));
+                }
+                let node = Marked { open, close: comment.at, children };
+                match stack.last_mut() {
+                    Some((_, siblings)) => siblings.push(node),
+                    None => top.push(node),
+                }
+            }
+            "H" => header_open = Some(comment.at.start),
+            "/H" => header = header_open.take().map(|start| start..comment.at.end),
+            "T" | "I" => text_depth.push(comment.tag),
+            _ => {
+                if text_depth.pop() != Some(&comment.tag[1..]) {
+                    return Err(format!("{} closes nothing", comment.tag));
+                }
+            }
+        }
+    }
+    if !stack.is_empty() || !text_depth.is_empty() || header_open.is_some() {
+        return Err("markers left open".into());
+    }
+    Ok((header, top))
+}
+
+/// The UTF-16 offset a serialized location starts at, and its include chain.
+fn tree_start(tree: &Value) -> (Option<usize>, Vec<String>) {
+    let start = tree.get("location").and_then(|l| l.get(0));
+    let chain = start
+        .and_then(|s| s.get("file"))
+        .and_then(Value::as_array)
+        .map(|files| files.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let offset = start.and_then(|s| s.get("offset")).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    (offset, chain)
+}
+
+fn decode_chain(chain: &str) -> Vec<String> {
+    chain
+        .split('>')
+        .map(|target| target.replace("%20", " ").replace("%2D", "-").replace("%3E", ">").replace("%25", "%"))
+        .collect()
+}
+
+/// The marker and the tree node it is paired with stand at the same place.
+fn check_pair(marked: &Marked<'_>, tree: &Value) -> Result<(), String> {
+    let (offset, chain) = tree_start(tree);
+    let marker_chain = marked.open.chain.map(decode_chain).unwrap_or_default();
+    let same = if chain.is_empty() {
+        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| s)
+    } else {
+        chain == marker_chain
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(format!(
+            "marker {} {} {:?} does not pair with the tree node at {offset:?} chain {chain:?}",
+            marked.open.tag, marked.open.kind, marked.open.numbers
+        ))
+    }
+}
+
+struct RawUnit {
+    html: String,
+    tree: Value,
+    /// For a list item, which list of this frame it belongs to.
+    list: Option<usize>,
+}
+
+/// `value[key]` taken out as an array, an empty one left in its place.
+fn taken_array(value: &mut Value, key: &str) -> Vec<Value> {
+    match value.get_mut(key).map(Value::take) {
+        Some(Value::Array(items)) => {
+            value[key] = Value::Array(Vec::new());
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Each unit takes its own tree node: a section's heading unit its section without its
+/// blocks, a list item's unit its list holding that item alone. Nothing is copied but a
+/// list's own fields, once per item.
+fn units_of(
+    marked: &[Marked<'_>],
+    tree: Vec<Value>,
+    html: &str,
+    out: &mut Vec<RawUnit>,
+    lists: &mut usize,
+) -> Result<(), String> {
+    if marked.len() != tree.len() {
+        return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
+    }
+    for (node, mut block) in marked.iter().zip(tree) {
+        check_pair(node, &block)?;
+        let whole = node.open.at.start..node.close.end;
+        if node.open.kind == "Section" {
+            let heading_end = node.children.first().map_or(node.close.start, |child| child.open.at.start);
+            let children = taken_array(&mut block, "blocks");
+            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: block, list: None });
+            units_of(&node.children, children, html, out, lists)?;
+        } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
+            let items = taken_array(&mut block, "items");
+            if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
+                return Err(format!("{} item markers for {} tree items", node.children.len(), items.len()));
+            }
+            let head = &html[node.open.at.end..node.children[0].open.at.start];
+            let tail = &html[node.children[node.children.len() - 1].close.end..node.close.end];
+            let list_start = block.get("location").and_then(|l| l.get(0)).cloned();
+            for (k, (item, item_tree)) in node.children.iter().zip(items).enumerate() {
+                check_pair(item, &item_tree)?;
+                let mut list = block.clone();
+                let mut open = html[node.open.at.clone()].to_string();
+                // A unit stands at its item; the first takes the list's title and attribute lines.
+                let item_place = item_tree.get("location").and_then(Value::as_array).filter(|_| node.open.chain.is_none());
+                if let (Some(place), Some(list_start)) = (item_place, &list_start) {
+                    let start = if k == 0 { list_start.clone() } else { place.first().cloned().unwrap_or(Value::Null) };
+                    let end = place.get(1).cloned().unwrap_or(Value::Null);
+                    let number = |v: &Value| v.get("offset").and_then(Value::as_u64);
+                    let (Some(s), Some(e)) = (number(&start), number(&end)) else {
+                        return Err(format!("list item at {:?} without a place", item.open.numbers));
+                    };
+                    open = format!("<!--B {} {s} {e}-->", node.open.kind);
+                    if let Some(object) = list.as_object_mut() {
+                        object.insert("location".into(), Value::Array(vec![start, end]));
+                    }
+                }
+                if let Some(object) = list.as_object_mut() {
+                    object.insert("items".into(), Value::Array(vec![item_tree]));
+                }
+                out.push(RawUnit {
+                    html: format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]),
+                    tree: list,
+                    list: Some(*lists),
+                });
+            }
+            *lists += 1;
+        } else {
+            out.push(RawUnit { html: html[whole].to_string(), tree: block, list: None });
+        }
+    }
+    Ok(())
+}
+
+/// The header's marked HTML and the units, each paired with its tree node.
+/// The document's blocks are handed to the units: the document is left without them.
+fn split_units(html: &str, document: &mut Value) -> Result<(Option<String>, Vec<RawUnit>), String> {
+    let (header, marked) = marked_tree(html)?;
+    let blocks = taken_array(document, "blocks");
+    let mut units = Vec::new();
+    units_of(&marked, blocks, html, &mut units, &mut 0)?;
+    Ok((header.map(|range| html[range].to_string()), units))
+}
+
+/// A unit's comparison key: its HTML with main-file marker positions relative
+/// to the unit's start, so text typed before it leaves it equal. A section's or
+/// list's own marker carries no numbers: its end moves with any change inside.
+fn relative_key(html: &str) -> String {
+    let all: Vec<Comment<'_>> = comments(html).collect();
+    let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
+    let base = all
+        .iter()
+        .find(|c| matches!(c.tag, "B" | "L") && (!container(c) || c.kind == "Section"))
+        .and_then(|c| c.numbers)
+        .map_or(0, |(s, _)| s);
+    let mut key = String::with_capacity(html.len());
+    let mut last = 0;
+    for c in &all {
+        key.push_str(&html[last..c.at.start]);
+        last = c.at.end;
+        match (c.numbers, c.chain, container(c)) {
+            (Some(_), None, true) => key.push_str(&format!("<!--{} {}-->", c.tag, c.kind)),
+            (Some((s, e)), None, false) => {
+                key.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind, s.wrapping_sub(base), e.wrapping_sub(base)));
+            }
+            _ => key.push_str(&html[c.at.clone()]),
+        }
+    }
+    key.push_str(&html[last..]);
+    key
+}
+
+/// UTF-16 offset a unit starts at: its first item for a list, else its node;
+/// `None` for included content.
+fn unit_start(tree: &Value) -> Option<usize> {
+    let node = tree.get("items").and_then(|items| items.get(0)).unwrap_or(tree);
+    node.get("location")?.get(0)?.get("offset")?.as_u64().and_then(|n| usize::try_from(n).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use acdc_parser::Options;
+
+    use super::*;
+
+    type TestResult = Result<(), String>;
+
+    fn builder() -> OptionsBuilder<'static> {
+        Options::builder().with_safe_mode(acdc_parser::SafeMode::Unsafe)
+    }
+
+    fn run(source: &str, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
+        compose(&ComposeInput { source, file: None, doc_key: key, base_tick: base, tick }, builder())
+    }
+
+    /// Each unit of a full frame: (key, html, tree).
+    #[derive(Debug, Clone, PartialEq)]
+    struct FullUnit {
+        html: String,
+        tree: Value,
+    }
+
+    fn full_units(composed: &Composed) -> Result<Vec<FullUnit>, String> {
+        composed
+            .units
+            .iter()
+            .map(|unit| match unit {
+                Unit::Changed { tree, html, .. } => Ok(FullUnit { html: html.clone(), tree: tree.clone() }),
+                Unit::Kept { .. } => Err("a full frame has a kept unit".to_string()),
+            })
+            .collect()
+    }
+
+    fn corpus() -> Vec<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../converters/html/tests/fixtures/source/html/embedded");
+        let mut paths: Vec<_> = fs::read_dir(&dir)
+            .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        paths.retain(|p| p.extension().is_some_and(|e| e == "adoc"));
+        paths.sort();
+        let docs: Vec<String> = paths.iter().filter_map(|p| fs::read_to_string(p).ok()).collect();
+        assert!(docs.len() > 400, "corpus: {}", docs.len());
+        docs
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap_or(0) % below.max(1)
+        }
+    }
+
+    fn line_starts(text: &str) -> Vec<usize> {
+        std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i <= text.len()).collect()
+    }
+
+    /// One random edit of the kinds a person makes while typing.
+    fn edit(text: &str, rng: &mut Lcg) -> String {
+        let starts = line_starts(text);
+        let line = starts[rng.next(starts.len())];
+        let mut out = text.to_string();
+        match rng.next(7) {
+            0 => {
+                let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                if let Some(&at) = chars.get(rng.next(chars.len())) {
+                    let len = text[at..].chars().next().map_or(0, char::len_utf8);
+                    out.replace_range(at..at + len, "x");
+                }
+            }
+            1 => out.insert_str(line, "\n\n"),
+            2 => out.insert_str(line, ":glyph-edit: value\n"),
+            3 => out.insert_str(line, ".A title\n"),
+            4 => out.insert_str(line, "----\n"),
+            5 => {
+                let end = text[line..].find('\n').map_or(text.len(), |n| line + n + 1);
+                out.replace_range(line..end, "");
+            }
+            _ => {
+                let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                if let Some(&at) = chars.get(rng.next(chars.len())) {
+                    out.insert(at, 'y');
+                }
+            }
+        }
+        out
+    }
+
+    /// The previous frame's units plus this result give exactly the full result.
+    fn reconstruct(previous: &[FullUnit], composed: &Composed) -> Result<Vec<FullUnit>, String> {
+        composed
+            .units
+            .iter()
+            .enumerate()
+            .map(|(at, unit)| match unit {
+                Unit::Changed { index, tree, html } if *index == at => Ok(FullUnit { html: html.clone(), tree: tree.clone() }),
+                Unit::Kept { index, from, .. } if *index == at => {
+                    previous.get(*from).cloned().ok_or_else(|| format!("kept unit {at} from {from} past {}", previous.len()))
+                }
+                _ => Err(format!("unit {at} out of order")),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kept_plus_changed_equals_full() -> TestResult {
+        let mut checked = 0;
+        for (n, original) in corpus().iter().enumerate() {
+            let key = format!("kept-{n}");
+            let mut rng = Lcg(n as u64 + 1);
+            let mut text = original.clone();
+            let Ok(first) = run(&text, &key, None, 0) else { continue };
+            let mut shown = full_units(&first)?;
+            for tick in 1..=30u32 {
+                text = edit(&text, &mut rng);
+                let Ok(fresh) = run(&text, &format!("fresh-{n}-{tick}"), None, 0) else { continue };
+                let incremental = run(&text, &key, Some(tick - 1), tick)?;
+                let full = full_units(&fresh)?;
+                let rebuilt = reconstruct(&shown, &incremental)?;
+                let keys = |units: &[FullUnit]| units.iter().map(|u| relative_key(&u.html)).collect::<Vec<_>>();
+                if keys(&rebuilt) != keys(&full) {
+                    return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame\n{text}"));
+                }
+                for unit in &incremental.units {
+                    if let Unit::Kept { index, start, .. } = unit
+                        && *start != unit_start(&full[*index].tree)
+                    {
+                        return Err(format!("doc {n} tick {tick}: kept unit {index} starts at {start:?}, full says {:?}", unit_start(&full[*index].tree)));
+                    }
+                }
+                assert_eq!(incremental.document, fresh.document);
+                shown = full;
+                checked += 1;
+            }
+        }
+        assert!(checked > 10_000, "steps checked: {checked}");
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_text_returns_no_changed_unit() -> TestResult {
+        let mut checked = 0;
+        for (n, text) in corpus().iter().enumerate().take(100) {
+            let key = format!("same-{n}");
+            if run(text, &key, None, 1).is_err() {
+                continue;
+            }
+            let again = run(text, &key, Some(1), 2)?;
+            assert!(!again.full);
+            assert!(again.units.iter().all(|u| matches!(u, Unit::Kept { .. })), "doc {n}");
+            checked += 1;
+        }
+        assert!(checked >= 95, "checked {checked}");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_base_returns_full() -> TestResult {
+        let text = "= T\n\nOne.\n\nTwo.\n";
+        assert!(run(text, "unknown-empty", Some(7), 8)?.full, "no frame for this document yet");
+        run(text, "unknown-a", None, 1)?;
+        assert!(run(text, "unknown-a", Some(5), 6)?.full, "base tick not kept");
+        assert!(run(text, "unknown-b", Some(1), 2)?.full, "frame of another document");
+        for tick in 2..=6 {
+            run(text, "unknown-a", Some(tick - 1), tick)?;
+        }
+        assert!(run(text, "unknown-a", Some(1), 7)?.full, "base older than the four kept frames");
+        assert!(!run(text, "unknown-a", Some(6), 8)?.full);
+        Ok(())
+    }
+
+    #[test]
+    fn list_items_are_units() -> TestResult {
+        let before = "Intro.\n\n. one\n. two\n. three\n\nOutro.\n";
+        let full = run(before, "items", None, 1)?;
+        assert_eq!(full.units.len(), 5, "{:#?}", full.units);
+        assert_eq!(full.lists, [1..4]);
+        let two = run("* a\n* b\n\n//-\n\n* c\n", "two-lists", None, 1)?;
+        assert_eq!(two.lists, [0..2, 3..4], "{:#?}", two.units);
+        let after = "Intro.\n\n. one\n. twoo\n. three\n\nOutro.\n";
+        let changed: Vec<usize> = run(after, "items", Some(1), 2)?
+            .units
+            .iter()
+            .filter_map(|u| match u { Unit::Changed { index, .. } => Some(*index), Unit::Kept { .. } => None })
+            .collect();
+        assert_eq!(changed, [2]);
+        let restarted = "Intro.\n\n[start=3]\n. one\n. twoo\n. three\n\nOutro.\n";
+        let changed: Vec<usize> = run(restarted, "items", Some(2), 3)?
+            .units
+            .iter()
+            .filter_map(|u| match u { Unit::Changed { index, .. } => Some(*index), Unit::Kept { .. } => None })
+            .collect();
+        assert_eq!(changed, [1, 2, 3]);
+        Ok(())
+    }
+
+    /// A list's units stand at their own items: the first from the list's start (its title
+    /// and attribute lines), each to its item's end; its marker says the same place.
+    #[test]
+    fn list_units_stand_at_their_items() -> TestResult {
+        let offset = |v: &Value, k: usize| v.get("location").and_then(|l| l.get(k)).and_then(|p| p.get("offset")).and_then(Value::as_u64);
+        let mut checked = 0;
+        let mut docs = corpus();
+        docs.push(".Terms\n[horizontal]\nCPU:: The brain\nRAM:: Memory\n\n.Steps\n* one\n* two\n".to_string());
+        for (n, text) in docs.iter().enumerate() {
+            let Ok(composed) = run(text, &format!("place-{n}"), None, 1) else { continue };
+            let units = full_units(&composed)?;
+            for list in &composed.lists {
+                let mut previous_end = None;
+                for (k, unit) in units[list.clone()].iter().enumerate() {
+                    let item = unit.tree.get("items").and_then(|i| i.get(0)).ok_or("a list unit without its item")?;
+                    if item.get("location").and_then(|l| l.get(0)).and_then(|p| p.get("file")).is_some() {
+                        continue;
+                    }
+                    let (start, end) = (offset(&unit.tree, 0), offset(&unit.tree, 1));
+                    if k > 0 && start != offset(item, 0) || end != offset(item, 1) {
+                        return Err(format!("doc {n} unit {k}: place {start:?}..{end:?}, item {:?}..{:?}\n{text}", offset(item, 0), offset(item, 1)));
+                    }
+                    let marker = comments(&unit.html).find(|c| c.tag == "B").and_then(|c| c.numbers);
+                    let place = start.zip(end).and_then(|(s, e)| usize::try_from(s).ok().zip(usize::try_from(e).ok()));
+                    if marker != place {
+                        return Err(format!("doc {n} unit {k}: marker {marker:?}, place {place:?}"));
+                    }
+                    if previous_end.is_some_and(|p| start.is_none_or(|s| s < p)) {
+                        return Err(format!("doc {n} unit {k}: overlaps the unit before"));
+                    }
+                    previous_end = end;
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 400, "{checked} list units checked");
+        Ok(())
+    }
+
+    #[test]
+    fn sections_are_flat_units() -> TestResult {
+        let text = "== One\n\nBody one.\n\n=== Deep\n\nBody deep.\n\n== Two\n\nBody two.\n";
+        let units = full_units(&run(text, "sections", None, 1)?)?;
+        assert_eq!(units.len(), 6);
+        assert!(units[0].html.contains("<h2") && !units[0].html.contains("Body one"), "{}", units[0].html);
+        assert!(units[2].html.contains("<h3"), "{}", units[2].html);
+        Ok(())
+    }
+
+    /// Marker numbers are UTF-16 offsets of the caller's text, as the tree's: a line's `\r`,
+    /// its trailing blanks, a byte order mark and characters outside the BMP move nothing.
+    #[test]
+    fn markers_count_the_callers_text_in_utf16() -> TestResult {
+        let source = "\u{feff}中文 😀 one.  \r\n\r\n* item 😀 \r\n* two\t\r\n\r\nLast line\u{2028}same.";
+        let composed = run(source, "utf16", None, 1)?;
+        let mut checked = 0;
+        for unit in &composed.units {
+            let Unit::Changed { tree, html, .. } = unit else { return Err("full frame".into()) };
+            let first = comments(html).find(|c| c.tag == "L" || (c.tag == "B" && !LIST_KINDS.contains(&c.kind)));
+            let at = first.and_then(|c| c.numbers).map(|(s, _)| s);
+            assert_eq!(at, unit_start(tree), "{html}");
+            for c in comments(html).filter(|c| c.tag == "T") {
+                let (s, e) = c.numbers.ok_or("run without numbers")?;
+                let text: String = source.encode_utf16().skip(s).take(e + 1 - s).map(|u| char::from_u32(u32::from(u)).unwrap_or('?')).collect();
+                assert!(!text.starts_with(char::is_whitespace) && !text.ends_with('\r'), "{text:?} in {html}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 4, "two paragraphs, two list items");
+        Ok(())
+    }
+
+    #[test]
+    fn markers_that_do_not_pair_are_an_error() {
+        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] })).is_err());
+    }
+
+    #[test]
+    fn lint_equals_separate_lint() -> TestResult {
+        let mut differences = Vec::new();
+        let mut checked = 0;
+        for (n, text) in corpus().iter().enumerate() {
+            let Ok(composed) = run(text, &format!("lint-{n}"), None, 1) else { continue };
+            let options = acdc_lint::LintOptions::new(Vec::new());
+            let Ok(report) = acdc_lint::Lintable::lint(text.as_str(), &options) else { continue };
+            checked += 1;
+            let separate: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
+            if separate.len() != composed.lint.len() {
+                differences.push(format!("doc {n}: {} separate, {} composed", separate.len(), composed.lint.len()));
+            }
+            for d in separate.iter().filter(|d| !composed.lint.contains(d)) {
+                differences.push(format!("doc {n}: only separate: {} {}", d.lint, d.message));
+            }
+            for d in composed.lint.iter().filter(|d| !separate.contains(d)) {
+                differences.push(format!("doc {n}: only composed: {} {}", d.lint, d.message));
+            }
+        }
+        assert!(checked > 400, "checked {checked}");
+        assert!(differences.is_empty(), "{} differences: {:#?}", differences.len(), &differences[..differences.len().min(40)]);
+        Ok(())
+    }
+
+    /// A problem inside an included file is shown on each line of this document
+    /// that includes it, once per line (user decision 2026-12-04); everything
+    /// else equals linting this document alone.
+    #[test]
+    fn lint_of_included_content_moves_to_the_include_line() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("compose-lint-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let main = "= Doc\n\nFirst sentence. Second sentence.\n\ninclude::part.adoc[]\n\nimage::own.png[]\n\ninclude::part.adoc[]\n\ninclude::outer.adoc[]\n";
+        fs::write(dir.join("part.adoc"), "Included one.\n\nimage::pic.png[]\n").map_err(|e| e.to_string())?;
+        fs::write(dir.join("outer.adoc"), "Outer.\n\ninclude::inner.adoc[]\n").map_err(|e| e.to_string())?;
+        fs::write(dir.join("inner.adoc"), "image::deep.png[]\n").map_err(|e| e.to_string())?;
+        let file = dir.join("main.adoc");
+        let composed = compose(
+            &ComposeInput { source: main, file: file.to_str(), doc_key: "lint-include", base_tick: None, tick: 1 },
+            builder(),
+        )?;
+        let report = acdc_lint::Lintable::lint(main, &acdc_lint::LintOptions::new(Vec::new())).map_err(|e| e.to_string())?;
+        let mut expected: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
+        let alt = |line| LintJson {
+            lint: "image-alt-text".into(),
+            level: "warn".into(),
+            message: "image is missing alt text".into(),
+            help: Some("add positional alt text or an `alt=` attribute".into()),
+            line: Some(line),
+            column: Some(1),
+        };
+        expected.extend([alt(5), alt(9), alt(11)]);
+        let _ = fs::remove_dir_all(&dir);
+        let mut got = composed.lint.clone();
+        let order = |d: &LintJson| (d.line, d.column, d.lint.clone(), d.message.clone());
+        got.sort_by_key(order);
+        expected.sort_by_key(order);
+        assert_eq!(got, expected);
+        Ok(())
+    }
+}

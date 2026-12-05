@@ -54,6 +54,7 @@ mod syntax;
 mod table;
 #[cfg(feature = "terminal")]
 mod terminal;
+mod glyph_markers;
 mod toc;
 mod video;
 
@@ -63,6 +64,7 @@ pub use document::{doctitle, head_meta};
 pub use list::ordered_list_class_and_type;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
+pub use glyph_markers::{glyph_block_kind, glyph_inline_kind};
 pub use html_visitor::uses_stem;
 /// The `MathJax` assets acdc emits when `:stem:` is set, exposed so embedded-mode
 /// consumers can reproduce them: the inline configuration `<script>`, its CSP
@@ -419,6 +421,12 @@ pub struct RenderOptions {
     /// When true, remaining newlines in paragraph text are converted to `<br>`.
     /// Parsed hard breaks are already represented by inline line-break nodes.
     pub hardbreaks: bool,
+    /// Glyph's export: every block, table cell, list item, text run and inline
+    /// node is wrapped in comment markers carrying its source span (`<!--B Kind s e-->`,
+    /// `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`, then `@a>b` when the content came
+    /// through includes); the header is drawn in embedded mode between `<!--H-->`
+    /// markers; checklists are interactive; the footnotes list is left out.
+    pub glyph_export: bool,
 }
 
 const COPYCSS_DEFAULT: &str = "";
@@ -951,6 +959,7 @@ fn capture_code_inlines<'a, W: std::io::Write>(
                 visitor.diagnostics.reborrow(),
             );
             capture.current_subs = subs.to_vec();
+            capture.glyph_markers = false;
             capture.text_boundaries = boundaries(index);
             capture
                 .current_section_title
@@ -1062,10 +1071,11 @@ fn render_pre_code<'a, W: std::io::Write>(
     subs: &[Substitution],
     source_indent: Option<u16>,
 ) -> Result<(), Error> {
+    // Glyph draws the code text itself, guards included; every node stays in the run.
     source::with_source_inlines(
         content,
         attributes,
-        callouts::icons(traversal),
+        callouts::icons(traversal) && !visitor.render_options.glyph_export,
         source_indent,
         |inlines| {
             #[cfg(feature = "highlighting")]

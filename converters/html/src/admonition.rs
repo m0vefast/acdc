@@ -160,19 +160,26 @@ fn render_admonition_body<'a, W: Write>(
     if let BlockKind::Paragraph(paragraph) = first.kind()
         && blocks.peek().is_none()
     {
+        let markers = visitor.glyph_markers;
+        if markers {
+            crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", first.location())?;
+        }
         if admon.simple_paragraph().is_some() && !semantic {
             visitor.visit_content(traversal, paragraph.content())?;
             writeln!(visitor.writer_mut())?;
-            return Ok(());
+        } else {
+            if !semantic {
+                writeln!(visitor.writer_mut(), "<div class=\"paragraph\">")?;
+            }
+            write!(visitor.writer_mut(), "<p>")?;
+            visitor.visit_content(traversal, paragraph.content())?;
+            writeln!(visitor.writer_mut(), "</p>")?;
+            if !semantic {
+                writeln!(visitor.writer_mut(), "</div>")?;
+            }
         }
-        if !semantic {
-            writeln!(visitor.writer_mut(), "<div class=\"paragraph\">")?;
-        }
-        write!(visitor.writer_mut(), "<p>")?;
-        visitor.visit_content(traversal, paragraph.content())?;
-        writeln!(visitor.writer_mut(), "</p>")?;
-        if !semantic {
-            writeln!(visitor.writer_mut(), "</div>")?;
+        if markers {
+            crate::glyph_markers::close_block(visitor.writer_mut())?;
         }
         Ok(())
     } else {

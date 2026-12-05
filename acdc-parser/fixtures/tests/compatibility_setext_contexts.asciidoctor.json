@@ -292,10 +292,10 @@
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "\nNested body.",
+                  "value": "Nested body.",
                   "location": [
                     {
-                      "line": 17,
+                      "line": 18,
                       "col": 1
                     },
                     {

@@ -255,7 +255,6 @@ dependencies = [
  "bumpalo",
  "chrono",
  "criterion",
- "csv",
  "encoding_rs",
  "jsonschema",
  "libtest-mimic",

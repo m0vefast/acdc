@@ -1408,6 +1408,13 @@ impl Lintable for Path {
     }
 }
 
+/// Lints a document already parsed from `source`, so a caller that parsed it
+/// for another purpose does not parse it again.
+#[must_use]
+pub fn lint_parsed(source: &str, parsed: &acdc_parser::ParseResult, options: &LintOptions) -> LintReport {
+    runner::lint_parsed(None, None, source, parsed, options)
+}
+
 impl Lintable for str {
     fn lint(&self, options: &LintOptions) -> Result<LintReport, Error> {
         let parser_options = options.parser_options()?;

@@ -64,7 +64,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "  leading spaces\nrepeated    spaces\ntab\tvalue\n\nafter blank\n",
+              "value": "  leading spaces\nrepeated    spaces\ntab\tvalue\n\nafter blank",
               "location": [
                 {
                   "line": 6,
@@ -72,7 +72,7 @@
                 },
                 {
                   "line": 10,
-                  "col": 12
+                  "col": 11
                 }
               ]
             }
@@ -132,7 +132,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "  leading literal\nliteral    spaces\n",
+              "value": "  leading literal\nliteral    spaces",
               "location": [
                 {
                   "line": 17,
@@ -140,7 +140,7 @@
                 },
                 {
                   "line": 18,
-                  "col": 18
+                  "col": 17
                 }
               ]
             }
@@ -231,21 +231,6 @@
                 {
                   "line": 26,
                   "col": 20
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "\n",
-              "location": [
-                {
-                  "line": 26,
-                  "col": 21
-                },
-                {
-                  "line": 26,
-                  "col": 21
                 }
               ]
             }

@@ -72,10 +72,10 @@
         {
           "name": "text",
           "type": "string",
-          "value": "\nMinus one.\n\nLong\n-----\n\nPlus one.\n\nOutside\n-----\n\nMinus two is not a heading.\n-----\n\nOutside\n---------\n\nPlus two is not a heading.\n---------\n\n....",
+          "value": "Minus one.\n\nLong\n-----\n\nPlus one.\n\nOutside\n-----\n\nMinus two is not a heading.\n-----\n\nOutside\n---------\n\nPlus two is not a heading.\n---------\n\n....",
           "location": [
             {
-              "line": 5,
+              "line": 6,
               "col": 1
             },
             {

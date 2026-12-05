@@ -343,6 +343,16 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
     ) -> Result<(), Error> {
         let previous_boundaries = self.text_boundaries;
         let siblings = nodes.clone();
+        let run = match (nodes.clone().next(), nodes.clone().next_back()) {
+            (Some(first), Some(last)) if self.glyph_markers && self.glyph_text_depth == 0 => {
+                Some((first, last))
+            }
+            _ => None,
+        };
+        if let Some((first, last)) = run {
+            crate::glyph_markers::open_run(self.writer_mut(), first.location(), last.location())?;
+        }
+        self.glyph_text_depth += 1;
         let result = (|| {
             for (index, node) in nodes.enumerate() {
                 let boundaries = if self.render_options.in_inline_span {
@@ -362,7 +372,12 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             self.close_inline_link()
         })();
         self.text_boundaries = previous_boundaries;
-        result
+        self.glyph_text_depth -= 1;
+        result?;
+        if run.is_some() {
+            crate::glyph_markers::close_run(self.writer_mut())?;
+        }
+        Ok(())
     }
 
     /// Render inline content without nesting generated anchors inside label links.
@@ -422,6 +437,31 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
     }
 
     fn render_inline_node_content(
+        &mut self,
+        traversal: &mut TraversalContext<'a>,
+        node: InlineRef<'_>,
+        options: &RenderOptions,
+        subs: &[Substitution],
+    ) -> Result<(), Error> {
+        let marked = self.glyph_markers && self.glyph_text_depth <= 1;
+        if marked {
+            crate::glyph_markers::open_inline(
+                self.writer_mut(),
+                crate::glyph_inline_kind(&node.kind()),
+                node.location(),
+            )?;
+        }
+        self.glyph_text_depth += 1;
+        let result = self.render_inline_node_content_unmarked(traversal, node, options, subs);
+        self.glyph_text_depth -= 1;
+        result?;
+        if marked {
+            crate::glyph_markers::close_inline(self.writer_mut())?;
+        }
+        Ok(())
+    }
+
+    fn render_inline_node_content_unmarked(
         &mut self,
         traversal: &mut TraversalContext<'a>,
         node: InlineRef<'_>,
@@ -529,6 +569,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             self.diagnostics.reborrow(),
         );
         visitor.current_subs = subs.to_vec();
+        visitor.glyph_markers = false;
         visitor.captured_raw_fragments = Some(Vec::new());
         visitor.visit_content(traversal, inlines)?;
         let captured = visitor.captured_raw_fragments.take().unwrap_or_default();
@@ -822,6 +863,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 self.diagnostics.reborrow(),
             );
             visitor.current_subs = subs.to_vec();
+            visitor.glyph_markers = false;
             visitor.render_inline_macro(traversal, m, options, subs)?;
             let html = String::from_utf8(visitor.into_writer()).map_err(io::Error::other)?;
             if let Some(captured) = self.captured_raw_fragments.as_mut() {
@@ -1562,6 +1604,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             self.diagnostics.reborrow(),
         );
         visitor.current_subs.clone_from(&self.current_subs);
+        visitor.glyph_markers = false;
         visitor.visit_content(traversal, content)?;
         Ok(String::from_utf8(visitor.into_writer()).map_err(io::Error::other)?)
     }
@@ -1670,6 +1713,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             self.diagnostics.reborrow(),
         );
         visitor.current_subs = subs.to_vec();
+        visitor.glyph_markers = false;
         visitor.visit_content(traversal, inlines)?;
         let html = String::from_utf8(visitor.into_writer()).map_err(io::Error::other)?;
         Ok(IndexTermLabel {

@@ -872,6 +872,54 @@ fn asciidoctor_diff_blank_cells() {
     assert!(wrong.is_empty(), "{} of {} blank-cell tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
+/// The tables of `tests/fixtures/csv-quoted-blanks.json`, which the page's table writer also
+/// writes over: CSV and TSV quoted fields with blanks before, after or around them.
+pub(super) fn csv_quoted_blank_tables() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/csv-quoted-blanks.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let spec: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let strings = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect() };
+    let rows: Vec<Vec<String>> = spec["rows"].as_array().into_iter().flatten().map(strings).collect();
+    let (head, foot) = (spec["head"].as_str().unwrap_or_default(), spec["foot"].as_str().unwrap_or_default());
+    let mut tables = Vec::new();
+    for (format, sep) in spec["formats"].as_object().into_iter().flatten() {
+        let sep = sep.as_str().unwrap_or_default();
+        for blank in strings(&spec["blanks"]) {
+            if blank.contains(sep) {
+                continue;
+            }
+            for place in spec["places"].as_array().into_iter().flatten() {
+                let [l, r] = [0, 1].map(|i| place[i].as_str().unwrap_or_default().replace("{B}", &blank));
+                let fill = |s: &str| s.replace("{F}", format).replace("{S}", sep).replace("{L}", &l).replace("{R}", &r);
+                let body: String = rows.iter().map(|row| format!("{}\n", row.iter().map(|f| fill(f)).collect::<Vec<_>>().join(sep))).collect();
+                tables.push(format!("{}{body}{}", fill(head), fill(foot)));
+            }
+        }
+    }
+    tables
+}
+
+/// A quoted CSV / TSV field with blanks around it reads as asciidoctor reads it: one field,
+/// unquoted (`csv_quoted_blank_tables`).
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_csv_quoted_blanks() {
+    let cases = csv_quoted_blank_tables();
+    assert!(cases.len() >= 30, "fixture control: {} tables", cases.len());
+    let mut asciidoctor = Asciidoctor::spawn();
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|src| {
+            let verdict = judge_table(&mut asciidoctor, src);
+            match verdict {
+                Verdict::NoOracle => Some(format!("{src:?}: asciidoctor warned — not a case")),
+                _ => verdict_signature(&verdict).map(|s| format!("{src:?}: {s}")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{} of {} tables differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
 /// A line comment wherever a table body can hold one — after a blank line or directly after a
 /// cell, commenting out whole cells (`//|x`), inside a cell's text, several in a row, first and
 /// last in the body, in an `a` cell, in CSV / TSV / DSV and under a custom separator — and `///`,
