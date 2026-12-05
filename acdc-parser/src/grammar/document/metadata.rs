@@ -224,41 +224,38 @@ fn literal_attribute_inlines<'a>(
     })
 }
 
-/// A literal attribute value cut where a reference its list expanded begins and ends, as the
-/// inline text is (`location_mapping::reference_pieces`): each piece is the source's own bytes
-/// or the whole text one reference drew, with the source it stands for (`(value bytes, source
-/// bytes)`). `None` when the value holds no reference.
+/// A literal attribute value cut where the source breaks, as the inline text is
+/// (`location_mapping::piece_cuts`): each piece is the source's own bytes or the whole text one
+/// reference drew, with the source it stands for (`(value bytes, source bytes)`). `None` when
+/// the source does not break inside the value.
 fn reference_pieces(source: &ResolvedContentAttribute<'_>) -> Result<Option<Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>, Error> {
     let map = &source.source_map;
-    let mut references: Vec<std::ops::Range<usize>> = Vec::new();
-    map.for_each_reference(&mut |start, end| references.push(start..end))?;
-    references.retain(|reference| {
-        reference.start < reference.end
-            && source.source_range.start <= reference.start
-            && reference.end <= source.source_range.end
-    });
-    if references.is_empty() {
+    let text = source.text;
+    let crosses = |low: usize, high: usize| -> Result<bool, Error> {
+        let mut found = false;
+        map.for_each_piece_boundary(&mut |cut| found |= cut > low && cut <= high)?;
+        Ok(found)
+    };
+    let cuts = super::super::location_mapping::piece_cuts(
+        text,
+        map.map_token_position(0)?,
+        |_| false,
+        |index| map.map_token_position(index),
+        crosses,
+    )?;
+    if cuts.is_empty() {
         return Ok(None);
     }
-    let text = source.text;
-    let reference_at = |at: usize| references.iter().position(|reference| reference.contains(&at));
-    let char_end = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
-    let mut pieces = Vec::new();
-    let mut from = 0;
-    while from < text.len() {
-        let owner = reference_at(map.map_position(from)?);
-        let mut to = char_end(from);
-        while to < text.len() && reference_at(map.map_position(to)?) == owner {
-            to = char_end(to);
-        }
-        let range = match owner {
-            Some(index) => references[index].clone(),
-            None => map.map_position(from)?..map.map_end_position(to - 1)? + 1,
-        };
-        pieces.push((from..to, range));
-        from = to;
-    }
-    Ok(Some(pieces))
+    let starts = std::iter::once(0).chain(cuts.iter().copied());
+    let ends = cuts.iter().copied().chain(std::iter::once(text.len()));
+    starts
+        .zip(ends)
+        .map(|(from, to)| {
+            let last = text[from..to].chars().next_back().map_or(1, char::len_utf8);
+            Ok((from..to, map.map_token_position(from)?..map.map_end_position(to - last)? + 1))
+        })
+        .collect::<Result<Vec<_>, Error>>()
+        .map(Some)
 }
 
 fn unique(values: &mut crate::TokenAssignment<'_>) {

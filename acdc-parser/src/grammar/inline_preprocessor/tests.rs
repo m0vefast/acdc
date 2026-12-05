@@ -546,7 +546,7 @@ fn test_all_character_replacement_attributes() -> Result<(), Error> {
         // Syntax escaping
         "{startsb}{endsb}{caret}{asterisk}{tilde}{backslash}{backtick}",
         // Sequences
-        "{two-colons}{two-semicolons}{cpp}{cxx}{pp}"
+        "{two-colons}{two-semicolons}{cpp}{pp}"
     );
     let state = setup_state(input);
     let result = inline_preprocessing::run(input, &attributes, &state)?;
@@ -579,11 +579,10 @@ fn test_all_character_replacement_attributes() -> Result<(), Error> {
             "{}", // tilde
             "{}", // backslash
             "{}", // backtick
-            // Sequences: two-colons(p14), two-semicolons(p15), cpp(p16), cxx(p17), pp(p18)
+            // Sequences: two-colons(p14), two-semicolons(p15), cpp(p16), pp(p17)
             "{}", // two-colons
             "{}", // two-semicolons
             "{}", // cpp
-            "{}", // cxx
             "{}", // pp
         ),
         p(0),
@@ -604,7 +603,6 @@ fn test_all_character_replacement_attributes() -> Result<(), Error> {
         p(15),
         p(16),
         p(17),
-        p(18),
     );
 
     assert_eq!(
@@ -614,8 +612,8 @@ fn test_all_character_replacement_attributes() -> Result<(), Error> {
 
     assert_eq!(
         result.passthroughs.len(),
-        19,
-        "Should have 19 passthroughs for all ASCII char replacement attributes"
+        18,
+        "Should have 18 passthroughs for all ASCII char replacement attributes"
     );
     // Spot-check a few key passthroughs
     assert_eq!(result.passthroughs[0].text, Some("&#39;")); // apos
@@ -666,17 +664,16 @@ fn test_character_replacement_in_context() -> Result<(), Error> {
     let result5 = inline_preprocessing::run(input5, &attributes, &state5)?;
     assert_eq!(result5.text, "beforeafter");
 
-    // Test 5: C++ variations (produce passthrough placeholders)
-    let input6 = "{cpp} is same as {cxx}";
+    // Test 5: `cpp` draws C++; `cxx` is not an Asciidoctor 2.0.26 attribute and stays as written.
+    let input6 = "{cpp} is not {cxx}";
     let state6 = setup_state(input6);
     let result6 = inline_preprocessing::run(input6, &attributes, &state6)?;
     assert_eq!(
         result6.text,
-        "\u{FFFD}\u{FFFD}\u{FFFD}0\u{FFFD}\u{FFFD}\u{FFFD} is same as \u{FFFD}\u{FFFD}\u{FFFD}1\u{FFFD}\u{FFFD}\u{FFFD}"
+        "\u{FFFD}\u{FFFD}\u{FFFD}0\u{FFFD}\u{FFFD}\u{FFFD} is not {cxx}"
     );
-    assert_eq!(result6.passthroughs.len(), 2);
+    assert_eq!(result6.passthroughs.len(), 1);
     assert_eq!(result6.passthroughs[0].text, Some("C++"));
-    assert_eq!(result6.passthroughs[1].text, Some("C++"));
 
     Ok(())
 }

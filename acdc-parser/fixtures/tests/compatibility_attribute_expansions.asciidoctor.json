@@ -269,7 +269,7 @@
           {
             "name": "raw",
             "type": "string",
-            "value": "before Ada after",
+            "value": "before ",
             "substitutions": [
               "special_chars"
             ],
@@ -277,6 +277,42 @@
               {
                 "line": 20,
                 "col": 9
+              },
+              {
+                "line": 20,
+                "col": 15
+              }
+            ]
+          },
+          {
+            "name": "raw",
+            "type": "string",
+            "value": "Ada",
+            "substitutions": [
+              "special_chars"
+            ],
+            "location": [
+              {
+                "line": 20,
+                "col": 16
+              },
+              {
+                "line": 20,
+                "col": 20
+              }
+            ]
+          },
+          {
+            "name": "raw",
+            "type": "string",
+            "value": " after",
+            "substitutions": [
+              "special_chars"
+            ],
+            "location": [
+              {
+                "line": 20,
+                "col": 21
               },
               {
                 "line": 20,

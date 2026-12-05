@@ -62,7 +62,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "*Outer*",
+          "value": "*",
           "substitutions": [
             "special_chars"
           ],
@@ -70,6 +70,54 @@
             {
               "line": 4,
               "col": 16,
+              "file": [
+                "includes/compatibility_nested_contexts.adoc"
+              ]
+            },
+            {
+              "line": 4,
+              "col": 16,
+              "file": [
+                "includes/compatibility_nested_contexts.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "Outer",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 4,
+              "col": 17,
+              "file": [
+                "includes/compatibility_nested_contexts.adoc"
+              ]
+            },
+            {
+              "line": 4,
+              "col": 22,
+              "file": [
+                "includes/compatibility_nested_contexts.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "*",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 4,
+              "col": 23,
               "file": [
                 "includes/compatibility_nested_contexts.adoc"
               ]
@@ -168,7 +216,7 @@
                       {
                         "name": "raw",
                         "type": "string",
-                        "value": "*Inner*",
+                        "value": "*",
                         "substitutions": [
                           "special_chars"
                         ],
@@ -176,6 +224,42 @@
                           {
                             "line": 11,
                             "col": 9
+                          },
+                          {
+                            "line": 11,
+                            "col": 9
+                          }
+                        ]
+                      },
+                      {
+                        "name": "raw",
+                        "type": "string",
+                        "value": "Inner",
+                        "substitutions": [
+                          "special_chars"
+                        ],
+                        "location": [
+                          {
+                            "line": 11,
+                            "col": 10
+                          },
+                          {
+                            "line": 11,
+                            "col": 20
+                          }
+                        ]
+                      },
+                      {
+                        "name": "raw",
+                        "type": "string",
+                        "value": "*",
+                        "substitutions": [
+                          "special_chars"
+                        ],
+                        "location": [
+                          {
+                            "line": 11,
+                            "col": 21
                           },
                           {
                             "line": 11,
@@ -225,7 +309,7 @@
                       {
                         "name": "raw",
                         "type": "string",
-                        "value": "*Outer*",
+                        "value": "*",
                         "substitutions": [
                           "special_chars"
                         ],
@@ -233,6 +317,42 @@
                           {
                             "line": 14,
                             "col": 9
+                          },
+                          {
+                            "line": 14,
+                            "col": 9
+                          }
+                        ]
+                      },
+                      {
+                        "name": "raw",
+                        "type": "string",
+                        "value": "Outer",
+                        "substitutions": [
+                          "special_chars"
+                        ],
+                        "location": [
+                          {
+                            "line": 14,
+                            "col": 10
+                          },
+                          {
+                            "line": 14,
+                            "col": 15
+                          }
+                        ]
+                      },
+                      {
+                        "name": "raw",
+                        "type": "string",
+                        "value": "*",
+                        "substitutions": [
+                          "special_chars"
+                        ],
+                        "location": [
+                          {
+                            "line": 14,
+                            "col": 16
                           },
                           {
                             "line": 14,
@@ -313,7 +433,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "*Outer*",
+          "value": "*",
           "substitutions": [
             "special_chars"
           ],
@@ -321,6 +441,42 @@
             {
               "line": 18,
               "col": 9
+            },
+            {
+              "line": 18,
+              "col": 9
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "Outer",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 18,
+              "col": 10
+            },
+            {
+              "line": 18,
+              "col": 15
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "*",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 18,
+              "col": 16
             },
             {
               "line": 18,
@@ -333,7 +489,7 @@
         {
           "name": "raw",
           "type": "string",
-          "value": "*Outer*",
+          "value": "*",
           "substitutions": [
             "special_chars"
           ],
@@ -341,6 +497,42 @@
             {
               "line": 18,
               "col": 24
+            },
+            {
+              "line": 18,
+              "col": 24
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "Outer",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 18,
+              "col": 25
+            },
+            {
+              "line": 18,
+              "col": 30
+            }
+          ]
+        },
+        {
+          "name": "raw",
+          "type": "string",
+          "value": "*",
+          "substitutions": [
+            "special_chars"
+          ],
+          "location": [
+            {
+              "line": 18,
+              "col": 31
             },
             {
               "line": 18,

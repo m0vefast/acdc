@@ -494,7 +494,6 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 | "plus"
                 | "pp"
                 | "cpp"
-                | "cxx"
                 | "asterisk"
                 | "backtick"
                 | "caret"

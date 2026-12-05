@@ -604,10 +604,14 @@ fn parse_inline_syntax<'a>(
 ) -> Result<Vec<InlineNode<'a>>, Error> {
     let inline_ctx = inline_context(state, block_metadata, autolinks);
     let mut inline_peg_state = ParserState::for_inline_parsing(text, state, inline_ctx);
-    inline_peg_state.origin = super::state::InputOrigin::Mapped(
-        Rc::new(SourceMap::default().with_origin(processed.source_map.clone(), location.absolute_start)),
-        Rc::new(state.origin.clone()),
-    );
+    // Only deferred code (a backtick span) holds a reference or counter this parse
+    // substitutes, and it needs its place in the buffer; other text keeps Derived at no cost.
+    if text.contains('`') && text.contains('{') {
+        inline_peg_state.origin = super::state::InputOrigin::Mapped(
+            Rc::new(SourceMap::default().with_origin(processed.source_map.clone(), location.absolute_start)),
+            Rc::new(state.origin.clone()),
+        );
+    }
     if !autolinks {
         // Link-label delimiters supply the boundaries, not the outer formatting mark.
         inline_peg_state.outer_constrained_delimiter = None;

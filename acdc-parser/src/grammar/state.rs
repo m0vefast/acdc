@@ -198,9 +198,6 @@ pub(crate) struct ParserState<'a> {
     /// Inline owners share this buffer, map their newly collected diagnostics,
     /// then reinsert them in their parent's coordinates.
     pub(crate) warnings: Rc<RefCell<WarningCollection>>,
-    /// Where each attribute or counter reference this parse substituted stands in the
-    /// preprocessed buffer (end exclusive), shared by every state of the parse.
-    pub(crate) reference_spans: Rc<RefCell<Vec<Range<usize>>>>,
     // Earlier warnings may use a different substring's coordinates.
     pub(super) warnings_start: usize,
     /// When true, inline parsing uses a reduced rule set that only matches formatting
@@ -248,6 +245,13 @@ pub(super) enum InputOrigin {
     Mapped(Rc<super::inline_preprocessor::SourceMap>, Rc<InputOrigin>),
     /// Text already substituted: its references were drawn where they first stood.
     Derived,
+}
+
+/// The references a parse substituted: each one's buffer range, and the first that lost its place.
+#[derive(Debug, Default)]
+pub(crate) struct ReferenceSpans {
+    placed: Vec<Range<usize>>,
+    lost: Option<SourceLocation>,
 }
 
 /// Why a counter reference has no place in the preprocessed buffer.
@@ -1039,7 +1043,6 @@ impl<'a> ParserState<'a> {
             written_cells: Vec::new(),
             included_files: HashSet::new(),
             warnings: Rc::default(),
-            reference_spans: Rc::default(),
             warnings_start: 0,
             quotes_only: false,
             attribute_passthroughs: Rc::default(),
@@ -1106,7 +1109,6 @@ impl<'a> ParserState<'a> {
             written_cells: Vec::new(),
             included_files: HashSet::new(),
             warnings: Rc::default(),
-            reference_spans: Rc::default(),
             warnings_start: 0,
             quotes_only: true,
             attribute_passthroughs: Rc::default(),
@@ -1178,7 +1180,6 @@ impl<'a> ParserState<'a> {
             included_files: HashSet::new(),
             // Each inline owner maps only the diagnostics appended in its scope.
             warnings: Rc::clone(&parent.warnings),
-            reference_spans: Rc::clone(&parent.reference_spans),
             warnings_start: parent.warnings.borrow().len(),
             quotes_only: parent.quotes_only,
             attribute_passthroughs: Rc::clone(&parent.attribute_passthroughs),
@@ -1364,39 +1365,45 @@ impl<'a> ParserState<'a> {
     /// Record where each reference `map` substituted stands in the preprocessed buffer. Text
     /// already substituted has no place there: its references were recorded where they stood.
     pub(super) fn record_references(&self, map: &super::inline_preprocessor::SourceMap) -> Result<(), Error> {
-        let mut spans = Vec::new();
-        map.for_each_reference(&mut |start, end| spans.push(start..end))?;
-        spans.into_iter().for_each(|span| self.record_reference(span));
-        Ok(())
+        map.for_each_reference(&mut |start, end| self.record_reference(start..end))
     }
 
-    /// Record a reference substituted at `span` of this state's input. One that lost its
-    /// place is not marked (as `counters::untaken`).
+    /// Record a reference substituted at `span` of this state's input; one that lost its place
+    /// is kept to fail the parse (`reference_locations`).
     pub(super) fn record_reference(&self, span: Range<usize>) {
         let last = span.end.saturating_sub(1).max(span.start);
         let placed = self.origin.to_buffer(span.start).and_then(|start| Ok(start..self.origin.to_buffer(last)? + 1));
+        let mut counters = self.counters.borrow_mut();
+        let recorded = &mut counters.references;
         match placed {
-            Ok(buffer) => self.reference_spans.borrow_mut().push(buffer),
+            Ok(buffer) => recorded.placed.push(buffer),
             Err(Unplaced::Substituted) => {}
             Err(Unplaced::Lost) => {
-                tracing::warn!("an attribute reference lost its place in the source; not marked");
-                #[cfg(test)]
-                super::counters::LOST.with(|lost| lost.set(lost.get() + 1));
+                if recorded.lost.is_none() {
+                    recorded.lost = Some(self.create_error_source_location(self.create_location(span.start, last)));
+                }
             }
         }
     }
 
     /// The references this parse substituted as locations in the preprocessed buffer, in
-    /// order, each once. Asked of the document's own state once its parse returned.
-    pub(crate) fn reference_locations(&self) -> Vec<Location> {
-        let mut spans = self.reference_spans.borrow().clone();
+    /// order, each once. Asked of the document's own state once its parse returned. A
+    /// reference that lost its place fails the parse: its text cannot be told from the
+    /// author's.
+    pub(crate) fn reference_locations(&self) -> Result<Vec<Location>, Error> {
+        let mut counters = self.counters.borrow_mut();
+        let recorded = &mut counters.references;
+        if let Some(lost) = recorded.lost.take() {
+            return Err(Error::Parse(Box::new(lost), "attribute reference lost its place in the source".to_string()));
+        }
+        let mut spans = std::mem::take(&mut recorded.placed);
         spans.sort_unstable_by_key(|span| (span.start, span.end));
         spans.dedup();
-        spans
+        Ok(spans
             .into_iter()
             .filter(|span| span.start < span.end)
             .map(|span| self.create_location(span.start, crate::grammar::utf8_utils::safe_decrement_offset(self.input, span.end)))
-            .collect()
+            .collect())
     }
 
     pub(super) fn counter_source(&self) -> CounterSource {
