@@ -806,6 +806,7 @@ fn document_envelope(
                 "warnings": warnings,
                 "includeDirectives": result.include_directives(),
                 "doctitle": acdc_converters_html::doctitle(result.document()),
+                "description": acdc_converters_html::head_meta(result.document().attributes(), "description"),
             }))
         }
         Err(e) => err_envelope(e),
