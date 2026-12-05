@@ -313,41 +313,74 @@ fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String
     (classes, types)
 }
 
-/// Where each image, audio and video points and each image's alt, as acdc's converter writes them
-/// (`media::resolve_target`, `media::image_alt_from_content`), by where the node stands: the
-/// attributes are read where it stands, an `AsciiDoc` cell in its own scope.
-fn media_targets(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
-    use acdc_converters_core::media::{image_alt_from_content, resolve_target};
+/// Where each image, audio and video points and each image's alt, as acdc's HTML converter writes
+/// them (`media::resolve_target`, `ImageAlts::alt`: the alt attribute's text before its quotes
+/// are encoded), by where the node stands: the attributes are read where it stands, an
+/// `AsciiDoc` cell in its own scope.
+fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_json::Value>, String> {
+    use acdc_converters_core::media::resolve_target;
     use acdc_parser::ast::AttributeValueRef;
 
+    /// The converter's alt texts, set up at the first image.
+    struct Alts<'doc> {
+        document: DocumentRef<'doc>,
+        alts: Option<acdc_converters_html::ImageAlts<'doc>>,
+    }
+
+    impl<'doc> Alts<'doc> {
+        fn alt(
+            &mut self,
+            attributes: &mut acdc_converters_core::TraversalContext<'doc>,
+            source: acdc_parser::ast::SourceRef<'_>,
+            alt: Option<ContentRef<'_>>,
+            block: bool,
+        ) -> Result<String, String> {
+            let alts = match &mut self.alts {
+                Some(alts) => alts,
+                slot @ None => {
+                    let converter = acdc_converters_html::Converter::new(
+                        acdc_converters_core::Options::builder().build(),
+                        options_builder(None),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    slot.insert(converter.image_alts(self.document))
+                }
+            };
+            alts.alt(attributes, source, alt, block).map_err(|e| e.to_string())
+        }
+    }
+
     fn inlines<'doc>(
-        attributes: &acdc_converters_core::TraversalContext<'doc>,
+        attributes: &mut acdc_converters_core::TraversalContext<'doc>,
         content: ContentRef<'doc>,
+        alts: &mut Alts<'doc>,
         out: &mut HashMap<SpanKey, serde_json::Value>,
-    ) {
+    ) -> Result<(), String> {
         for inline in content.inlines() {
             if let InlineKind::Image(image) = inline.kind() {
                 out.insert(
                     span_key(inline.location()),
                     serde_json::json!({
                         "uri": resolve_target(&image.source().to_string(), attributes),
-                        "alt": image_alt_from_content(image.source(), image.alt()),
+                        "alt": alts.alt(attributes, image.source(), image.alt(), false)?,
                     }),
                 );
             }
             for field in inline.content_fields() {
-                inlines(attributes, field.content(), out);
+                inlines(attributes, field.content(), alts, out)?;
             }
         }
+        Ok(())
     }
 
     fn structural<'doc>(
         attributes: &mut acdc_converters_core::TraversalContext<'doc>,
         node: StructuralRef<'doc>,
+        alts: &mut Alts<'doc>,
         out: &mut HashMap<SpanKey, serde_json::Value>,
-    ) {
+    ) -> Result<(), String> {
         for field in node.content_fields() {
-            inlines(attributes, field.content(), out);
+            inlines(attributes, field.content(), alts, out)?;
         }
         for child in node.children() {
             match child {
@@ -359,7 +392,7 @@ fn media_targets(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Valu
                         }
                         BlockKind::Image(image) => Some(serde_json::json!({
                             "uri": resolve_target(&image.source().to_string(), attributes),
-                            "alt": image_alt_from_content(image.source(), image.alt()),
+                            "alt": alts.alt(attributes, image.source(), image.alt(), true)?,
                         })),
                         BlockKind::Audio(audio) => Some(serde_json::json!({
                             "uri": resolve_target(&audio.source().to_string(), attributes),
@@ -379,18 +412,22 @@ fn media_targets(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Valu
                     if let Some(media) = media {
                         out.insert(span_key(block.location()), media);
                     }
-                    structural(attributes, child, out);
+                    structural(attributes, child, alts, out)?;
                 }
-                StructuralRef::TableCell(cell) => attributes.with_table_cell(cell, |attributes| structural(attributes, child, out)),
-                _ => structural(attributes, child, out),
+                StructuralRef::TableCell(cell) => {
+                    attributes.with_table_cell(cell, |attributes| structural(attributes, child, alts, out))?;
+                }
+                _ => structural(attributes, child, alts, out)?,
             }
         }
+        Ok(())
     }
 
     let mut out = HashMap::new();
     let mut attributes = acdc_converters_core::TraversalContext::new(document.attributes());
-    structural(&mut attributes, StructuralRef::Document(document), &mut out);
-    out
+    let mut alts = Alts { document, alts: None };
+    structural(&mut attributes, StructuralRef::Document(document), &mut alts, &mut out)?;
+    Ok(out)
 }
 
 /// Each image, audio and video carries acdc's `media`: `{ uri, alt? , posterUri? }`.
@@ -836,7 +873,8 @@ fn document_envelope(
             if !guards.is_empty() {
                 annotate_callout_guards(&mut json, &guards);
             }
-            annotate_media(&mut json, &media_targets(result.document()));
+            let media = media_targets(result.document()).map_err(|e| JsValue::from_str(&format!("media: {e}")))?;
+            annotate_media(&mut json, &media);
             annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.

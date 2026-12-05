@@ -968,6 +968,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             image.options(),
             image.alt(),
             image.tooltip(),
+            false,
         )?;
         let mut classes = vec!["image"];
         if let Some(AttributeValueRef::Text(float)) = image.attributes().get("float") {

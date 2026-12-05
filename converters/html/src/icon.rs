@@ -100,7 +100,12 @@ impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
                         |value| acdc_converters_core::icon::custom_image_source(traversal, value),
                     );
                 let source = self.image_uri(&target, traversal);
-                let alt = icon_alt(icon.target(), icon.alt());
+                // Asciidoctor `Inline#alt`: the alt's converted content; only its quotes encoded.
+                let alt = match icon.alt() {
+                    Some(content) => self.content_html(traversal, content)?,
+                    None => escape_attribute(&icon_alt(icon.target(), None)),
+                }
+                .replace('"', "&quot;");
                 let mut dimensions = String::new();
                 for name in ["width", "height"] {
                     if let Some(value) = attrs.get(name).and_then(AttributeValueRef::as_str) {
@@ -110,7 +115,7 @@ impl<'a, W: std::io::Write> HtmlVisitor<'a, '_, W> {
                 format!(
                     "<img src=\"{}\" alt=\"{}\"{dimensions}{tooltip}>",
                     escape_attribute(&source),
-                    escape_attribute(&alt)
+                    alt
                 )
             }
             IconMode::Text | _ => {
