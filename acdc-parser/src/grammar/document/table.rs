@@ -375,9 +375,8 @@ pub(super) fn parse_table_block_impl<'input>(
     // Each entry: (column_position, remaining_rows, colspan_width)
     let mut active_rowspans: Vec<(usize, usize, usize)> = Vec::new();
 
-    // Cells the preprocessor changed: the written span each reads; whether one's bytes are
-    // not all in the document as written.
-    let mut redrawn: Vec<(usize, usize)> = Vec::new();
+    // Whether a cell's bytes are not all in the document as written, or are a piece a
+    // separator cut from a drawn line (no edit of its own can stand for it).
     let mut unwritten = false;
     let last_row = raw_rows.iter().rposition(|row| !row.is_empty());
     for (i, row) in raw_rows.iter().enumerate() {
@@ -407,7 +406,7 @@ pub(super) fn parse_table_block_impl<'input>(
             let mut prepared = None;
             // Duplicates share source text, but each parse must apply its own
             // footnote and document-attribute effects.
-            for copy in 0..cell_count {
+            for _ in 0..cell_count {
                 // Column defaults follow generated cell order; spans do not
                 // advance this source-row index in asciidoctor.
                 let column_index = columns.len();
@@ -465,13 +464,14 @@ pub(super) fn parse_table_block_impl<'input>(
                 } else {
                     state.create_location(content_start, cell.end)
                 };
+                unwritten |= [cell.start, content_start, cell.end].iter().any(|&at| {
+                    crate::model::SourceRange::find_containing(&state.source_ranges, at)
+                        .is_some_and(|range| range.cuts_drawn(cell.start, cell.end))
+                });
                 if !cell.content.is_empty() {
                     match written(state, content_start, cell.end, &removed) {
                         Written::Same => {}
                         Written::Span(span, dropped) => {
-                            if copy == 0 {
-                                redrawn.push(span);
-                            }
                             let at = (parsed.location.absolute_start, parsed.location.absolute_end);
                             state.written_cells.push(crate::grammar::state::WrittenCell { at, span, dropped });
                         }
@@ -597,7 +597,6 @@ pub(super) fn parse_table_block_impl<'input>(
         rows.push(TableRow { columns });
     }
 
-    let shared = redrawn.iter().enumerate().any(|(i, span)| redrawn.iter().skip(i + 1).any(|other| other == span));
     // A table written in another file is that file's to edit, not this document's.
     let written_here = state.source_ranges.is_empty()
         || crate::model::SourceRange::find_containing(&state.source_ranges, table_location.absolute_start)
@@ -608,7 +607,7 @@ pub(super) fn parse_table_block_impl<'input>(
             Some(state.create_error_source_location(table_location.clone())),
         ));
     }
-    if (shared || unwritten) && written_here {
+    if unwritten && written_here {
         state.add_warning(Warning::new(
             WarningKind::TableCellsFromInclude,
             Some(state.create_error_source_location(table_location.clone())),
@@ -949,7 +948,7 @@ fn parse_table_cell_at<'a>(
     // do not run attribute, macro, quote, or callout substitutions.
     if spec.style == Some(ColumnStyle::Literal) {
         let location = if content.is_empty() {
-            state.create_location(cell_start_offset, cell_start_offset)
+            state.create_empty_location(cell_start_offset)
         } else {
             state.create_block_location(0, content.len(), cell_start_offset)
         };

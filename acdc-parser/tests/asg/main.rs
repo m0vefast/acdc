@@ -34,5 +34,7 @@ mod asg_table_spans;
 mod asg_tables;
 mod asg_typography;
 mod asg_ui;
+mod asg_empty_cell_locations;
+mod asg_unresolved_include_locations;
 mod asg_video;
 mod attribute_contract;
