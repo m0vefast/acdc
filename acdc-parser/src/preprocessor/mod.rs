@@ -1655,9 +1655,7 @@ impl Preprocessor {
                 if include_result.unread
                     && let Some(record) = out.include_directives.last_mut()
                 {
-                    let drawn = include_result.content.clone();
-                    let written_from = drawn.ends_with(line).then(|| drawn.len() - line.len());
-                    record.unread = Some(crate::UnreadInclude { drawn, written_from });
+                    record.unread = Some(crate::UnreadInclude { drawn: include_result.content.clone() });
                 }
                 if let Some(context) = include_result.comment_context.take() {
                     // The child has already resolved attribute-driven styles

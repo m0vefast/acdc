@@ -461,6 +461,56 @@ fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanK
     }
 }
 
+/// Each text acdc drew for an include it could not read carries `unreadInclude`: the include's
+/// target, and `words`, how many characters at its start are acdc's own (Asciidoctor's
+/// `Unresolved directive in … - `); the rest are the bytes its location covers. A substituted
+/// target draws the directive otherwise than written: the whole text is acdc's. A text whose
+/// location covers source it does not end with is a fault: the parse fails.
+fn annotate_unread_includes(
+    value: &mut serde_json::Value,
+    source: &str,
+    directives: &[acdc_parser::IncludeDirective],
+    positions: &acdc_parser::SourcePositions<'_>,
+) -> Result<(), String> {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions)),
+        serde_json::Value::Object(map) => {
+            if map.get("name").and_then(serde_json::Value::as_str) == Some("text")
+                && let (Some(text), Some([start, end])) = (
+                    map.get("value").and_then(serde_json::Value::as_str),
+                    map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
+                )
+                && start.get("file").is_none()
+            {
+                let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
+                if let (Some(s), Some(e)) = (at(start), at(end))
+                    && let Some(directive) = directives.iter().find(|d| d.unread.is_some() && d.line == s.0)
+                    && let Some(span) = positions.span(s, e)
+                    && let Some(line) = positions.span((s.0, 1), (s.0, 1)).map(|first| {
+                        let rest = &source[first.start..];
+                        first.start..first.start + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')))
+                    })
+                    && span.start >= line.start
+                    && span.end <= line.end
+                {
+                    let covered = &source[span];
+                    let chars = text.chars().count();
+                    let words = if directive.target != directive.resolved_target {
+                        chars
+                    } else if text.ends_with(covered) {
+                        chars - covered.chars().count()
+                    } else {
+                        return Err(format!("the text drawn for include::{}[] on line {} does not end with the source it stands at", directive.target, directive.line));
+                    };
+                    map.insert("unreadInclude".into(), serde_json::json!({ "target": directive.resolved_target, "words": words }));
+                }
+            }
+            map.values_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
 /// `sectnumlevels`), by where the section stands.
 fn section_numbers(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
@@ -906,7 +956,9 @@ fn document_envelope(
                 object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
             }
             annotate_table_cells(&mut json, &table_cell_locations(result.document()));
-            annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
+            let positions = acdc_parser::SourcePositions::new(source);
+            annotate_unread_includes(&mut json, source, result.include_directives(), &positions).map_err(|e| JsValue::from_str(&e))?;
+            annotate_offsets(&mut json, &positions);
             to_js(&serde_json::json!({
                 "ok": true,
                 "value": json,
