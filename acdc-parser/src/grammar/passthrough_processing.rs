@@ -1079,6 +1079,9 @@ fn expand_raw_attributes<'a>(raw: &Raw<'a>, state: &ParserState<'a>) -> Vec<Inli
             raw.subs.clone(),
             state,
         );
+        if let Some(source_start) = raw_source_start(raw, state) {
+            state.record_reference(source_start + start..source_start + end);
+        }
         let reference_location = raw_segment_location(raw, start, end, state);
         let mut value = String::new();
         let _ = resolved.write_text(&mut value);

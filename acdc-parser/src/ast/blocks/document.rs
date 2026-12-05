@@ -35,6 +35,12 @@ pub struct DocumentAttributesRef<'doc> {
 }
 
 impl<'doc> DocumentRef<'doc> {
+    /// Where each attribute or counter reference the parse substituted stands, in document
+    /// order: an inline at exactly one of these is what that reference drew.
+    pub fn attribute_references(self) -> impl Iterator<Item = LocationRef<'doc>> + Send + Sync + 'doc {
+        self.node.attribute_references.iter().map(LocationRef::new)
+    }
+
     /// The header of a document with a title; `None` without one.
     ///
     /// Use [`Self::header_location`] for the header span with or without a title.

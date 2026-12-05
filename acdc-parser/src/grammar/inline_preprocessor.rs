@@ -533,7 +533,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 absolute_start,
                 absolute_end,
                 placeholder.len(),
-                ProcessedKind::Passthrough,
+                ProcessedKind::ReferencePassthrough,
             );
             self.pass_found_count.set(self.pass_found_count.get() + 1);
             return placeholder;
@@ -626,6 +626,8 @@ pub(super) enum ProcessedKind {
     /// Removed leading whitespace maps to the first retained byte.
     Indentation,
     Passthrough,
+    /// An attribute reference whose value is held back as a passthrough.
+    ReferencePassthrough,
 }
 
 impl ProcessedKind {
@@ -756,6 +758,24 @@ impl SourceMap {
         }
     }
 
+    /// Visit, in source coordinates and through every earlier transformation, the start and
+    /// end of each attribute or counter reference this map substituted.
+    pub(super) fn for_each_reference(&self, visit: &mut dyn FnMut(usize, usize)) -> Result<(), Error> {
+        let place = |at: usize| match &self.origin {
+            Some(origin) => origin.map.map_token_position(at + origin.offset),
+            None => Ok(at),
+        };
+        for replacement in &self.replacements {
+            if replacement.kind.is_attribute() || replacement.kind == ProcessedKind::ReferencePassthrough {
+                visit(place(replacement.absolute_start)?, place(replacement.absolute_end)?);
+            }
+        }
+        match &self.origin {
+            Some(origin) => origin.map.for_each_reference(visit),
+            None => Ok(()),
+        }
+    }
+
     /// Return attribute-produced spans so nested parsing preserves substitution order.
     pub(super) fn attribute_value_ranges(&self, original_start: usize) -> Vec<Range<usize>> {
         let mut original_cursor = original_start;
@@ -826,6 +846,30 @@ impl SourceMap {
         ranges
     }
 
+    /// Where `pos` stands in the original text; `None` inside text a reference substituted.
+    pub(super) fn place(&self, pos: usize) -> Result<Option<usize>, Error> {
+        let signed_pos = to_signed(pos, "pos")?;
+        let mut adjustment: i32 = 0;
+        for rep in &self.replacements {
+            let rep_processed_start = to_signed(rep.absolute_start, "rep.absolute_start")? + adjustment;
+            let replacement_length = to_signed(rep.byte_len, "rep.byte_len")?;
+            if signed_pos < rep_processed_start {
+                break;
+            }
+            if signed_pos < rep_processed_start + replacement_length
+                && (rep.kind.is_attribute() || rep.kind == ProcessedKind::ReferencePassthrough)
+            {
+                return Ok(None);
+            }
+            adjustment += replacement_length - to_signed(rep.absolute_end - rep.absolute_start, "rep.span")?;
+        }
+        let mapped = self.map_local_position(pos, false)?;
+        match &self.origin {
+            Some(origin) => origin.map.place(mapped + origin.offset),
+            None => Ok(Some(mapped)),
+        }
+    }
+
     fn map_position_with_bias(&self, pos: usize, end_bias: bool) -> Result<usize, Error> {
         let mapped = self.map_local_position(pos, end_bias)?;
         if let Some(origin) = &self.origin {
@@ -872,7 +916,7 @@ impl SourceMap {
                         Ok(rep.absolute_start)
                     }
                     ProcessedKind::Escape | ProcessedKind::Indentation => Ok(rep.absolute_start),
-                    ProcessedKind::Passthrough => {
+                    ProcessedKind::Passthrough | ProcessedKind::ReferencePassthrough => {
                         let mapped_pos = signed_pos - adjustment;
                         if mapped_pos >= rep_end {
                             // The marker can be longer than the original passthrough.

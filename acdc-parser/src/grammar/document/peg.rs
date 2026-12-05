@@ -229,6 +229,7 @@ peg::parser! {
                 toc_entries,
                 references: references.entries,
                 manname_from_section: false,
+                attribute_references: Vec::new(),
             };
             register_document_references(state, &mut document, &xrefs, &mut references.natural_targets)?;
             let reference_ids = document.references.keys().copied().collect::<HashSet<_>>();
