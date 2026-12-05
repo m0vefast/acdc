@@ -1489,28 +1489,33 @@ fn asciidoctor_diff_inline_counters() {
     differ_named_table("inline counter", &table);
 }
 
+/// The preprocessor's own gaps, in paragraph text as in a passthrough (Glyph DECISIONS 488,
+/// the user: "先记成已知问题").
+const MISSING_DROP: Option<&str> = Some("DECISIONS 488: attribute-missing drop / drop-line is not implemented");
+const SET_REFERENCE: Option<&str> = Some("DECISIONS 488: {set:…} is not implemented");
+
 /// Each way to write a reference (header, body), in paragraph text and in a passthrough
 /// that substitutes attributes (`@` is where the body goes).
-const PASSTHROUGH_REFERENCES: &[(&str, &str, &str)] = &[
-    ("a defined attribute", ":p: v\n", "{p}"),
-    ("a defined attribute holding markup", ":p: *b* & c\n", "{p}"),
-    ("a missing attribute, skipped", "", "{m}"),
-    ("a missing attribute, dropped", ":attribute-missing: drop\n", "a{m}b"),
-    ("a missing attribute, its line dropped", ":attribute-missing: drop-line\n", "a{m}b"),
-    ("an escaped reference", ":p: v\n", "\\{p}"),
-    ("an escaped closing brace", ":p: v\n", "{p\\}"),
-    ("a set", "", "{set:s:v}{s}"),
-    ("an unset", ":s: v\n", "{set:s!}{s}"),
-    ("a counter", "", "{counter:n}{counter:n}"),
-    ("a hidden counter", "", "{counter2:n}{n}"),
-    ("a counter with a seed", "", "{counter:n:a}{counter:n}"),
-    ("a built-in character", "", "{nbsp}{amp}{lt}{plus}"),
-    ("a built-in word", "", "{cpp}{empty}x"),
-    ("a built-in redefined", ":cpp: CPP\n", "{cpp}"),
-    ("an attribute named like a counter", ":counter: c\n", "{counter}"),
-    ("a reference name with a dash", ":a-b: v\n", "{a-b}"),
-    ("an invalid name", "", "{ a }{a b}{-a}"),
-    ("an unclosed brace", ":p: v\n", "{p {p}"),
+const PASSTHROUGH_REFERENCES: &[(&str, &str, &str, Option<&str>)] = &[
+    ("a defined attribute", ":p: v\n", "{p}", None),
+    ("a defined attribute holding markup", ":p: *b* & c\n", "{p}", None),
+    ("a missing attribute, skipped", "", "{m}", None),
+    ("a missing attribute, dropped", ":attribute-missing: drop\n", "a{m}b", MISSING_DROP),
+    ("a missing attribute, its line dropped", ":attribute-missing: drop-line\n", "a{m}b", MISSING_DROP),
+    ("an escaped reference", ":p: v\n", "\\{p}", None),
+    ("an escaped closing brace", ":p: v\n", "{p\\}", None),
+    ("a set", "", "{set:s:v}{s}", SET_REFERENCE),
+    ("an unset", ":s: v\n", "{set:s!}{s}", SET_REFERENCE),
+    ("a counter", "", "{counter:n}{counter:n}", None),
+    ("a hidden counter", "", "{counter2:n}{n}", None),
+    ("a counter with a seed", "", "{counter:n:a}{counter:n}", None),
+    ("a built-in character", "", "{nbsp}{amp}{lt}{plus}", None),
+    ("a built-in word", "", "{cpp}{empty}x", None),
+    ("a built-in redefined", ":cpp: CPP\n", "{cpp}", None),
+    ("an attribute named like a counter", ":counter: c\n", "{counter}", None),
+    ("a reference name with a dash", ":a-b: v\n", "{a-b}", None),
+    ("an invalid name", "", "{ a }{a b}{-a}", None),
+    ("an unclosed brace", ":p: v\n", "{p {p}", None),
 ];
 
 const PASSTHROUGH_WRAPPERS: &[(&str, &str)] = &[
@@ -1524,15 +1529,15 @@ const PASSTHROUGH_WRAPPERS: &[(&str, &str)] = &[
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_passthrough_references() {
-    let cases: Vec<(String, String)> = PASSTHROUGH_REFERENCES
+    let cases: Vec<(String, String, Option<&str>)> = PASSTHROUGH_REFERENCES
         .iter()
-        .flat_map(|(form, header, body)| {
+        .flat_map(|(form, header, body, known)| {
             PASSTHROUGH_WRAPPERS.iter().map(move |(wrapper, shape)| {
-                (format!("{form}, {wrapper}"), format!("{header}\np {} x {{counter:z}}\n", shape.replace('@', body)))
+                (format!("{form}, {wrapper}"), format!("{header}\np {} x {{counter:z}}\n", shape.replace('@', body)), *known)
             })
         })
         .collect();
-    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s, k)| (n.as_str(), s.as_str(), *k)).collect();
     differ_named_table("passthrough reference", &table);
 }
 
