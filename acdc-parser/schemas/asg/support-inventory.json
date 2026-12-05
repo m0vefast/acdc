@@ -315,6 +315,7 @@
           "level",
           "xreflabel",
           "kind",
+          "chapter",
           "number",
           "location"
         ],
@@ -340,6 +341,9 @@
           "policy": "derived-catalog"
         },
         "kind": {
+          "policy": "derived-catalog"
+        },
+        "chapter": {
           "policy": "derived-catalog"
         },
         "number": {
@@ -4114,7 +4118,8 @@
           "middle_name",
           "last_name",
           "initials",
-          "email"
+          "email",
+          "location"
         ],
         "variants": {}
       },
@@ -4142,6 +4147,10 @@
         "email": {
           "policy": "direct-property",
           "upstream": "#/$defs/author/properties/address"
+        },
+        "location": {
+          "policy": "use-authored-endpoint-coordinates-omit-an-unavailable",
+          "upstream": "#/$defs/location"
         }
       },
       "strict_export_group": "core"
@@ -4974,6 +4983,32 @@
       },
       "strict_export_group": "blocks"
     },
+    "src/model/section.rs::ClosingOrder": {
+      "shape": {
+        "kind": "struct",
+        "fields": [
+          "numbers",
+          "slots",
+          "closed"
+        ],
+        "variants": {}
+      },
+      "representation": {
+        "policy": "derived-catalog"
+      },
+      "properties": {
+        "numbers": {
+          "policy": "derived-catalog"
+        },
+        "slots": {
+          "policy": "derived-catalog"
+        },
+        "closed": {
+          "policy": "derived-catalog"
+        }
+      },
+      "strict_export_group": "decorations"
+    },
     "src/model/section.rs::HeadingId": {
       "shape": {
         "kind": "enum",
@@ -5018,7 +5053,9 @@
           "part_counter",
           "appendix_counter",
           "appendix_letter",
-          "base_level"
+          "base_level",
+          "closing",
+          "closed"
         ],
         "variants": {}
       },
@@ -5039,6 +5076,12 @@
           "policy": "derived-catalog"
         },
         "base_level": {
+          "policy": "derived-catalog"
+        },
+        "closing": {
+          "policy": "derived-catalog"
+        },
+        "closed": {
           "policy": "derived-catalog"
         }
       },
@@ -5067,6 +5110,8 @@
           "level",
           "content",
           "kind",
+          "chapter",
+          "doctype",
           "numbering",
           "id",
           "id_generated",
@@ -5108,6 +5153,14 @@
           "policy": "no-direct-field-mapping-is-established-for",
           "upstream": "#/$defs/section"
         },
+        "chapter": {
+          "policy": "no-direct-field-mapping-is-established-for",
+          "upstream": "#/$defs/section"
+        },
+        "doctype": {
+          "policy": "no-direct-field-mapping-is-established-for",
+          "upstream": "#/$defs/section"
+        },
         "numbering": {
           "policy": "derived-catalog"
         },
@@ -5136,6 +5189,32 @@
         }
       },
       "strict_export_group": "core"
+    },
+    "src/model/section.rs::SectionClass": {
+      "shape": {
+        "kind": "struct",
+        "fields": [
+          "kind",
+          "chapter",
+          "doctype"
+        ],
+        "variants": {}
+      },
+      "representation": {
+        "policy": "source-state"
+      },
+      "properties": {
+        "kind": {
+          "policy": "source-state"
+        },
+        "chapter": {
+          "policy": "source-state"
+        },
+        "doctype": {
+          "policy": "source-state"
+        }
+      },
+      "strict_export_group": "source-state"
     },
     "src/model/section.rs::SectionIdSettings": {
       "shape": {
@@ -5177,7 +5256,8 @@
           "Index": [],
           "Normal": [],
           "Other": [],
-          "Preface": []
+          "Preface": [],
+          "Synopsis": []
         }
       },
       "representation": {
@@ -5222,6 +5302,10 @@
           "upstream": "#/$defs/blockMetadata/properties/attributes"
         },
         "variant:Preface": {
+          "policy": "candidate",
+          "upstream": "#/$defs/blockMetadata/properties/attributes"
+        },
+        "variant:Synopsis": {
           "policy": "candidate",
           "upstream": "#/$defs/blockMetadata/properties/attributes"
         }
@@ -5310,6 +5394,28 @@
           "policy": "derived-catalog"
         },
         "reference": {
+          "policy": "derived-catalog"
+        }
+      },
+      "strict_export_group": "decorations"
+    },
+    "src/model/section.rs::WideCounter": {
+      "shape": {
+        "kind": "enum",
+        "fields": [],
+        "variants": {
+          "Appendix": [],
+          "Chapter": []
+        }
+      },
+      "representation": {
+        "policy": "derived-catalog"
+      },
+      "properties": {
+        "variant:Appendix": {
+          "policy": "derived-catalog"
+        },
+        "variant:Chapter": {
           "policy": "derived-catalog"
         }
       },
