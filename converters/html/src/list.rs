@@ -32,16 +32,18 @@ fn numbering_class_and_type(
     }
 }
 
-/// Resolve an ordered list's CSS class and optional `<ol type>` value.
-fn resolve_ordered_list_style(style: Option<&str>, depth: u8) -> (&str, Option<&'static str>) {
+/// An ordered list's CSS class and optional `<ol type>` value, as asciidoctor's `convert_olist`
+/// writes them: an explicit style as written, else the style its `marker` names.
+#[must_use]
+pub fn ordered_list_class_and_type<'s>(style: Option<&'s str>, marker: &str) -> (&'s str, Option<&'static str>) {
     if let Some(style) = style {
         return match OrderedListNumbering::from_explicit_style(style) {
             Some(numbering) => numbering_class_and_type(numbering),
             None => (style, None),
         };
     }
-
-    numbering_class_and_type(OrderedListNumbering::for_depth(usize::from(depth)))
+    let (class, type_attr) = numbering_class_and_type(OrderedListNumbering::for_marker(marker));
+    (class, type_attr.filter(|_| OrderedListNumbering::marker_writes_type(marker)))
 }
 
 impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
@@ -127,15 +129,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         list: OrderedListRef<'a>,
     ) -> Result<(), Error> {
         let data = list;
-        let raw_depth = data.marker().matches('.').count().max(1);
-        if raw_depth > usize::from(u8::MAX) {
-            self.diagnostics.warn_with_advice(
-                format!("ordered list marker depth {raw_depth} exceeds 255, clamping"),
-                "Reduce the ordered-list nesting depth to 255 levels or fewer.",
-            );
-        }
-        let depth = u8::try_from(raw_depth).unwrap_or(u8::MAX);
-        let (style, type_attr) = resolve_ordered_list_style(data.style(), depth);
+        let (style, type_attr) = ordered_list_class_and_type(data.style(), data.marker());
 
         let semantic = self.converter.variant() == HtmlVariant::Semantic;
         let has_title = data.title().is_some();
@@ -617,9 +611,7 @@ fn render_bare_olist_semantic<'a, W: Write>(
     visitor: &mut HtmlVisitor<'a, '_, W>,
 ) -> Result<(), Error> {
     let data = list;
-    let raw_depth = data.marker().matches('.').count().max(1);
-    let depth = u8::try_from(raw_depth).unwrap_or(u8::MAX);
-    let (style, type_attr) = resolve_ordered_list_style(data.style(), depth);
+    let (style, type_attr) = ordered_list_class_and_type(data.style(), data.marker());
 
     if let Some(t) = type_attr {
         writeln!(visitor.writer, "<ol class=\"{style}\" type=\"{t}\">")?;
