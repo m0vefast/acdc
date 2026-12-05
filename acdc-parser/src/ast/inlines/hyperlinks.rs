@@ -98,6 +98,15 @@ macro_rules! hyperlink_reads {
                 LocationRef::new(&self.node.target_location.0)
             }
 
+            /// Where the target's fragment, after its first `#`, is written. `None` without
+            /// one, or when the target's bytes are not the target as read.
+            #[must_use]
+            pub fn fragment_location(self) -> Option<crate::Location> {
+                let target = self.node.target.to_string();
+                let (_, fragment) = target.split_once('#')?;
+                self.node.target_location.0.of_part(&target, fragment)
+            }
+
             /// Parsed label content. Empty content uses automatic display text.
             #[must_use]
             pub fn text(self) -> ContentRef<'doc> {

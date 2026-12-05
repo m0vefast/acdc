@@ -308,6 +308,26 @@ pub struct Location {
 }
 
 impl Location {
+    /// Where `part`, a slice of `text`, is written, when this one-line location holds
+    /// exactly the bytes of `text`; `None` otherwise (text a substitution produced).
+    pub(crate) fn of_part(&self, text: &str, part: &str) -> Option<Location> {
+        let from = (part.as_ptr() as usize).checked_sub(text.as_ptr() as usize)?;
+        let to = from.checked_add(part.len()).filter(|&to| to <= text.len() && !part.is_empty())?;
+        let last_at = self.absolute_end.checked_sub(self.absolute_start)?;
+        let written = last_at + text.get(last_at..)?.chars().next()?.len_utf8();
+        if written != text.len() || self.start.line != self.end.line {
+            return None;
+        }
+        let column = |bytes: usize| self.start.column + u32::try_from(text[..bytes].chars().count()).unwrap_or(u32::MAX);
+        let tail = text[from..to].chars().next_back()?.len_utf8();
+        Some(Location {
+            absolute_start: self.absolute_start + from,
+            absolute_end: self.absolute_start + to - tail,
+            start: Position { column: column(from), ..self.start.clone() },
+            end: Position { column: column(to - tail), ..self.end.clone() },
+        })
+    }
+
     /// Whether this is the default value with no recorded source coordinates.
     /// Partially supplied coordinates remain visible for validation.
     #[must_use]

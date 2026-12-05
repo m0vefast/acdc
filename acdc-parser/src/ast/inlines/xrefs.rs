@@ -49,6 +49,17 @@ impl<'doc> CrossReferenceRef<'doc> {
         crate::xref_target_kind(self.node.written_target, self.node.form)
     }
 
+    /// Where the id the target names is written: its fragment, or the whole target when it
+    /// is an id. `None` when it names no id, or the target's bytes are not the written target.
+    #[must_use]
+    pub fn id_location(self) -> Option<crate::Location> {
+        let id = match self.target_kind() {
+            crate::XrefTarget::Id { id } => id?,
+            crate::XrefTarget::Document { fragment, .. } | crate::XrefTarget::File { fragment, .. } => fragment?,
+        };
+        self.node.target_location.of_part(self.node.written_target, id)
+    }
+
     /// Explicit label content. Empty content uses the target's reference text or title.
     #[must_use]
     pub fn text(self) -> ContentRef<'doc> {
