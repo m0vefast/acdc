@@ -251,7 +251,7 @@ pub(super) enum InputOrigin {
 #[derive(Debug, Default)]
 pub(crate) struct ReferenceSpans {
     placed: Vec<Range<usize>>,
-    lost: Option<SourceLocation>,
+    lost: Option<Box<SourceLocation>>,
 }
 
 /// Why a counter reference has no place in the preprocessed buffer.
@@ -1380,7 +1380,7 @@ impl<'a> ParserState<'a> {
             Err(Unplaced::Substituted) => {}
             Err(Unplaced::Lost) => {
                 if recorded.lost.is_none() {
-                    recorded.lost = Some(self.create_error_source_location(self.create_location(span.start, last)));
+                    recorded.lost = Some(Box::new(self.create_error_source_location(self.create_location(span.start, last))));
                 }
             }
         }
@@ -1394,7 +1394,7 @@ impl<'a> ParserState<'a> {
         let mut counters = self.counters.borrow_mut();
         let recorded = &mut counters.references;
         if let Some(lost) = recorded.lost.take() {
-            return Err(Error::Parse(Box::new(lost), "attribute reference lost its place in the source".to_string()));
+            return Err(Error::Parse(lost, "attribute reference lost its place in the source".to_string()));
         }
         let mut spans = std::mem::take(&mut recorded.placed);
         spans.sort_unstable_by_key(|span| (span.start, span.end));

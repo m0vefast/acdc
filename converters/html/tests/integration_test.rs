@@ -134,7 +134,7 @@ fn image_text_preserves_curved_quotation_punctuation() -> Result<(), Error> {
             )?;
             let output = String::from_utf8(output)?;
             for expected in [
-                r#"alt="“alt”""#,
+                r#"alt="&ldquo;alt&rdquo;""#,
                 r#"title="“tooltip”""#,
                 r#"alt="&quot;`block alt`&quot;""#,
             ] {
