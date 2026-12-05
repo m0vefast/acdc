@@ -982,9 +982,16 @@ impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVi
         doc: DocumentRef<'a>,
     ) -> Result<(), Self::Error> {
         if self.render_options.embedded {
-            // When there's no header, the TOC hasn't been rendered yet
+            // When there's no header, the TOC hasn't been rendered yet; Glyph takes it as the
+            // header's.
             if doc.header().is_none() {
+                if self.glyph_markers {
+                    write!(self.writer, "<!--H-->")?;
+                }
                 self.render_toc(traversal, None, "auto")?;
+                if self.glyph_markers {
+                    write!(self.writer, "<!--/H-->")?;
+                }
             }
             return Ok(());
         }

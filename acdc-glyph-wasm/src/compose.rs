@@ -430,7 +430,9 @@ fn split_units(html: &str, document: &mut Value) -> Result<(Option<String>, Vec<
     let blocks = taken_array(document, "blocks");
     let mut units = Vec::new();
     units_of(&marked, blocks, html, &mut units, &mut 0)?;
-    Ok((header.map(|range| html[range].to_string()), units))
+    // A header that draws nothing (no title, no contents) is none.
+    let header = header.map(|range| html[range].to_string()).filter(|h| h.trim() != "<!--H--><!--/H-->");
+    Ok((header, units))
 }
 
 /// A unit's comparison key: its HTML with main-file marker positions relative

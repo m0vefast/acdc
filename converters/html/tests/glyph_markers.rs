@@ -489,6 +489,18 @@ fn standard_output_has_no_markers() -> Result<(), Error> {
 }
 
 #[test]
+fn a_headerless_documents_contents_is_drawn_in_the_header_markers() -> Result<(), Error> {
+    let source = ":toc:\n\n== One\n\nBody.\n";
+    let parsed = parse(source, &ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?)?;
+    let html = render(parsed.document(), true)?;
+    let start = html.find("<!--H-->").ok_or_else(|| format!("no header marker: {html}"))?;
+    let end = html.find("<!--/H-->").ok_or_else(|| format!("no header closer: {html}"))?;
+    assert!(html[start..end].contains("<div id=\"toc\" class=\"toc\">"), "{html}");
+    assert!(html[start..end].contains("<a href=\"#_one\">One</a>"), "{html}");
+    Ok(())
+}
+
+#[test]
 fn checklists_interactive_and_no_footnote_list_in_glyph_export() -> Result<(), Error> {
     let source = "= Title\nAuthor Name\n\n* [x] Done\n* [ ] Open\n\nText.footnote:[A note.]\n";
     let parsed = parse(source, &ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?)?;
