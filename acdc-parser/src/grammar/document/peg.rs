@@ -237,6 +237,7 @@ peg::parser! {
                 references: references.entries,
                 manname_from_section: false,
                 attribute_references: Vec::new(),
+                header_definitions: std::mem::take(&mut state.header_definitions),
             };
             register_document_references(state, &mut document, &xrefs, &mut references.natural_targets)?;
             let reference_ids = document.references.keys().copied().collect::<HashSet<_>>();
@@ -432,12 +433,23 @@ peg::parser! {
                     location,
                 };
 
+                let before = state.header_assignments();
                 derive_author_attrs(
                     state.arena,
                     &mut header,
                     Rc::make_mut(&mut state.document_attributes),
                     &state.options,
                 );
+                // What it derives comes from the `author` and `email` entries it reads.
+                let source = state
+                    .header_definitions
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| matches!(*name, "author" | "email"))
+                    .map(|(_, at)| at.clone());
+                if let Some(source) = source {
+                    state.define_changed_in_header(&before, &source);
+                }
 
                 // Derive manpage attributes from header if doctype=manpage
                 // This must happen during parsing so {mantitle} etc. work in body
@@ -720,7 +732,10 @@ peg::parser! {
                     .collect();
                 // Following entries may reference author metadata, but cannot
                 // change the substitutions already applied to this author line.
+                let before = state.header_assignments();
                 register_author_attrs(&authors, Rc::make_mut(&mut state.document_attributes));
+                let line = state.create_block_location(start, end, 0);
+                state.define_changed_in_header(&before, &line);
                 Ok(authors)
             }
 
@@ -834,6 +849,7 @@ peg::parser! {
 
                 match document_parser::revision(substituted, &mut temp_state) {
                     Ok(spans) => {
+                        let before = state.header_assignments();
                         for key in ["revnumber", "revdate", "revremark"] {
                             if let Some(value) = temp_state.document_attributes.text(key) {
                                 let value = state.intern_str(value);
@@ -841,6 +857,8 @@ peg::parser! {
                                     .insert_text(key.into(), value.into());
                             }
                         }
+                        let line = state.create_block_location(line_start, line_start + rev_line.len(), 0);
+                        state.define_changed_in_header(&before, &line);
                         tracing::debug!("Parsed revision from line");
                         Ok(written_at.map(|base| {
                             let at = |span: Option<(usize, usize)>| span.map(|(s, e)| state.create_block_location(s, e, base));

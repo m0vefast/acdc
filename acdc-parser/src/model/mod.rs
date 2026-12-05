@@ -105,6 +105,9 @@ pub struct Document<'a> {
     /// Where each attribute or counter reference the parse substituted stands, in
     /// document order. Not serialized.
     pub(crate) attribute_references: Vec<Location>,
+    /// Each attribute the header defines and the line that defines it, in source order.
+    /// Not serialized.
+    pub(crate) header_definitions: Vec<(&'a str, Location)>,
 }
 
 impl<'a> Document<'a> {
