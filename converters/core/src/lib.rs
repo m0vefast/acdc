@@ -60,6 +60,7 @@ pub mod table;
 pub mod toc;
 pub mod video;
 pub mod visitor;
+pub mod walk;
 mod warning;
 pub mod xref;
 

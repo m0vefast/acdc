@@ -4,11 +4,15 @@ use std::{borrow::Cow, path::Path};
 
 use acdc_parser::{
     ContentAttribute, Source,
-    ast::{AttributeValueRef, AttributesRef, ContentRef, SourceRef},
+    ast::{
+        AttributeValueRef, AttributesRef, AudioRef, BlockKind, ContentRef, DocumentRef, ImageRef, InlineImageRef, InlineKind,
+        LocationRef, SourceRef, VideoRef,
+    },
 };
 use relative_path::RelativePath;
 
 use crate::TraversalContext;
+use crate::walk::Visit;
 
 fn uri_prefix_end(target: &str) -> Option<usize> {
     let scheme_end = target.find(':')?;
@@ -141,6 +145,70 @@ pub fn with_time_range_from_attributes(target: &str, attributes: AttributesRef<'
         _ => None,
     };
     append_time_range(target, time("start"), time("end"))
+}
+
+/// What a media node is.
+#[derive(Clone, Copy)]
+pub enum MediaKind<'doc> {
+    /// `image::target[]`.
+    BlockImage(ImageRef<'doc>),
+    /// `image:target[]`.
+    InlineImage(InlineImageRef<'doc>),
+    /// `audio::target[]`.
+    Audio(AudioRef<'doc>),
+    /// `video::target[]`.
+    Video(VideoRef<'doc>),
+}
+
+/// A media node and where it points, as the converter writes it.
+pub struct MediaTarget<'doc> {
+    /// What the node is.
+    pub kind: MediaKind<'doc>,
+    /// Where the node stands.
+    pub location: LocationRef<'doc>,
+    /// The target as written.
+    pub source: SourceRef<'doc>,
+    /// `resolve_target` with the attributes in effect where the node stands.
+    pub uri: String,
+    /// A video's poster image, resolved the same way; a `youtube` or `vimeo` poster names none.
+    pub poster_uri: Option<String>,
+}
+
+/// Every image, audio and video of `document` in reading order, with the attributes in effect
+/// where it stands (`walk::walk_with_attributes`).
+///
+/// # Errors
+///
+/// Returns the first error `each` returns.
+pub fn media_targets<'doc, E>(
+    document: DocumentRef<'doc>,
+    mut each: impl FnMut(&mut TraversalContext<'doc>, MediaTarget<'doc>) -> Result<(), E>,
+) -> Result<(), E> {
+    crate::walk::walk_with_attributes(document, |context, node| {
+        let (kind, location, source) = match node {
+            Visit::Block(block) => match block.kind() {
+                BlockKind::Image(image) => (MediaKind::BlockImage(image), block.location(), image.source()),
+                BlockKind::Audio(audio) => (MediaKind::Audio(audio), block.location(), audio.source()),
+                BlockKind::Video(video) => (MediaKind::Video(video), block.location(), video.source()),
+                _ => return Ok(()),
+            },
+            Visit::Inline(inline) => match inline.kind() {
+                InlineKind::Image(image) => (MediaKind::InlineImage(image), inline.location(), image.source()),
+                _ => return Ok(()),
+            },
+        };
+        let poster_uri = match kind {
+            MediaKind::Video(video) => video
+                .attributes()
+                .get("poster")
+                .and_then(AttributeValueRef::as_str)
+                .filter(|poster| !poster.is_empty() && !matches!(*poster, "youtube" | "vimeo"))
+                .map(|poster| resolve_target(poster, context)),
+            _ => None,
+        };
+        let uri = resolve_target(&source.to_string(), context);
+        each(context, MediaTarget { kind, location, source, uri, poster_uri })
+    })
 }
 
 fn append_time_range(target: &str, start: Option<&str>, end: Option<&str>) -> String {

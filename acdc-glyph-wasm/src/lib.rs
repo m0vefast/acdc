@@ -240,18 +240,16 @@ fn caption_prefixes(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
 /// from its end. Icons are read where each block stands, as the converter reads them.
 fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)> {
     let mut out = HashMap::new();
-    let mut attributes = acdc_converters_core::TraversalContext::new(document.attributes());
     let mut icons_on = HashSet::new();
-    for node in StructuralRef::Document(document).descendants() {
-        let StructuralRef::Block(block) = node else { continue };
-        match block.kind() {
-            BlockKind::DocumentAttribute(entry) => attributes.apply(entry),
-            _ if attributes.get("icons").is_some() => {
-                icons_on.insert(span_key(block.location()));
-            }
-            _ => {}
+    let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_with_attributes(document, |attributes, node| {
+        if let acdc_converters_core::walk::Visit::Block(block) = node
+            && !matches!(block.kind(), BlockKind::DocumentAttribute(_))
+            && attributes.get("icons").is_some()
+        {
+            icons_on.insert(span_key(block.location()));
         }
-    }
+        Ok(())
+    });
     if icons_on.is_empty() {
         return out;
     }
@@ -320,24 +318,13 @@ fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String
 /// are encoded), by where the node stands: the attributes are read where it stands, an
 /// `AsciiDoc` cell in its own scope.
 fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_json::Value>, String> {
-    use acdc_converters_core::media::resolve_target;
-    use acdc_parser::ast::AttributeValueRef;
+    use acdc_converters_core::media::MediaKind;
 
-    /// The converter's alt texts, set up at the first image.
-    struct Alts<'doc> {
-        document: DocumentRef<'doc>,
-        alts: Option<acdc_converters_html::ImageAlts<'doc>>,
-    }
-
-    impl<'doc> Alts<'doc> {
-        fn alt(
-            &mut self,
-            attributes: &mut acdc_converters_core::TraversalContext<'doc>,
-            source: acdc_parser::ast::SourceRef<'_>,
-            alt: Option<ContentRef<'_>>,
-            block: bool,
-        ) -> Result<String, String> {
-            let alts = match &mut self.alts {
+    let mut out = HashMap::new();
+    let mut alts = None;
+    acdc_converters_core::media::media_targets(document, |attributes, media| {
+        let mut alt = |source, alt, block| -> Result<String, String> {
+            let alts = match &mut alts {
                 Some(alts) => alts,
                 slot @ None => {
                     let converter = acdc_converters_html::Converter::new(
@@ -345,90 +332,20 @@ fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_jso
                         options_builder(None),
                     )
                     .map_err(|e| e.to_string())?;
-                    slot.insert(converter.image_alts(self.document))
+                    slot.insert(converter.image_alts(document))
                 }
             };
             alts.alt(attributes, source, alt, block).map_err(|e| e.to_string())
-        }
-    }
-
-    fn inlines<'doc>(
-        attributes: &mut acdc_converters_core::TraversalContext<'doc>,
-        content: ContentRef<'doc>,
-        alts: &mut Alts<'doc>,
-        out: &mut HashMap<SpanKey, serde_json::Value>,
-    ) -> Result<(), String> {
-        for inline in content.inlines() {
-            if let InlineKind::Image(image) = inline.kind() {
-                out.insert(
-                    span_key(inline.location()),
-                    serde_json::json!({
-                        "uri": resolve_target(&image.source().to_string(), attributes),
-                        "alt": alts.alt(attributes, image.source(), image.alt(), false)?,
-                    }),
-                );
-            }
-            for field in inline.content_fields() {
-                inlines(attributes, field.content(), alts, out)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn structural<'doc>(
-        attributes: &mut acdc_converters_core::TraversalContext<'doc>,
-        node: StructuralRef<'doc>,
-        alts: &mut Alts<'doc>,
-        out: &mut HashMap<SpanKey, serde_json::Value>,
-    ) -> Result<(), String> {
-        for field in node.content_fields() {
-            inlines(attributes, field.content(), alts, out)?;
-        }
-        for child in node.children() {
-            match child {
-                StructuralRef::Block(block) => {
-                    let media = match block.kind() {
-                        BlockKind::DocumentAttribute(entry) => {
-                            attributes.apply(entry);
-                            None
-                        }
-                        BlockKind::Image(image) => Some(serde_json::json!({
-                            "uri": resolve_target(&image.source().to_string(), attributes),
-                            "alt": alts.alt(attributes, image.source(), image.alt(), true)?,
-                        })),
-                        BlockKind::Audio(audio) => Some(serde_json::json!({
-                            "uri": resolve_target(&audio.source().to_string(), attributes),
-                        })),
-                        BlockKind::Video(video) => {
-                            let poster = video.attributes().get("poster").and_then(AttributeValueRef::as_str);
-                            let poster = poster
-                                .filter(|poster| !poster.is_empty() && !matches!(*poster, "youtube" | "vimeo"))
-                                .map(|poster| resolve_target(poster, attributes));
-                            Some(serde_json::json!({
-                                "uri": resolve_target(&video.source().to_string(), attributes),
-                                "posterUri": poster,
-                            }))
-                        }
-                        _ => None,
-                    };
-                    if let Some(media) = media {
-                        out.insert(span_key(block.location()), media);
-                    }
-                    structural(attributes, child, alts, out)?;
-                }
-                StructuralRef::TableCell(cell) => {
-                    attributes.with_table_cell(cell, |attributes| structural(attributes, child, alts, out))?;
-                }
-                _ => structural(attributes, child, alts, out)?,
-            }
-        }
-        Ok(())
-    }
-
-    let mut out = HashMap::new();
-    let mut attributes = acdc_converters_core::TraversalContext::new(document.attributes());
-    let mut alts = Alts { document, alts: None };
-    structural(&mut attributes, StructuralRef::Document(document), &mut alts, &mut out)?;
+        };
+        let value = match media.kind {
+            MediaKind::BlockImage(image) => serde_json::json!({ "uri": media.uri, "alt": alt(image.source(), image.alt(), true)? }),
+            MediaKind::InlineImage(image) => serde_json::json!({ "uri": media.uri, "alt": alt(image.source(), image.alt(), false)? }),
+            MediaKind::Audio(_) => serde_json::json!({ "uri": media.uri }),
+            MediaKind::Video(_) => serde_json::json!({ "uri": media.uri, "posterUri": media.poster_uri }),
+        };
+        out.insert(span_key(media.location), value);
+        Ok::<(), String>(())
+    })?;
     Ok(out)
 }
 
