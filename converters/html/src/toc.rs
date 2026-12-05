@@ -49,7 +49,7 @@ fn render_entries<'a, 'doc, W: Write>(
             .get(range.clone())
             .unwrap_or_default()
             .iter()
-            .position(|entry| entry.level() == 0 && entry.kind() == SectionKind::Normal)
+            .position(|entry| entry.effective_level() == 0 && entry.kind() == SectionKind::Normal)
             .map(|index| range.start + index)
     } else {
         None
@@ -128,7 +128,7 @@ fn render_entries<'a, 'doc, W: Write>(
 
         // A source level-0 special section is presented at the chapter tier, so
         // its valid children start at source level 2.
-        let child_level = if entry.level() == 0 && entry.kind().is_special() {
+        let child_level = if entry.level() == 0 && entry.effective_level() == 1 {
             2
         } else {
             entry_level(*entry, config.has_real_parts) + 1

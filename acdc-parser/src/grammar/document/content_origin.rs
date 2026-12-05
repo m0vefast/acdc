@@ -13,6 +13,13 @@ use crate::{
     preprocessor::LeveloffsetScope,
 };
 
+/// The sorted `gaps` strictly after `start` and before `end`.
+fn gaps_between(gaps: &[usize], start: usize, end: usize) -> &[usize] {
+    let first = gaps.partition_point(|&gap| gap <= start);
+    gaps.get(first..gaps.partition_point(|&gap| gap < end).max(first))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::grammar) struct ContentOrigin {
     /// Source byte of content offset 0, before any bytes removed there.
@@ -20,6 +27,10 @@ pub(in crate::grammar) struct ContentOrigin {
     /// Per removal: the content offset it precedes, bytes removed up to and
     /// including it, and its own length.
     removals: Vec<(usize, usize, usize)>,
+    /// Content offsets whose character is written with the escape byte removed
+    /// just before it (`\|` in a table cell, `""` in a CSV field): what starts
+    /// there starts at the escape.
+    escaped: Vec<usize>,
 }
 
 impl ContentOrigin {
@@ -33,7 +44,13 @@ impl ContentOrigin {
                 (at, total, len)
             })
             .collect();
-        Self { base, removals }
+        Self { base, removals, escaped: Vec::new() }
+    }
+
+    /// As [`Self::new`], with `escaped` the content offsets (each also among the
+    /// removals) whose removed byte is an escape of the character there.
+    pub(super) fn with_escapes(removals: impl IntoIterator<Item = (usize, usize)>, escaped: Vec<usize>, base: usize) -> Self {
+        Self { escaped, ..Self::new(removals, base) }
     }
 
     /// A quote's lines, each with its prefix length and content.
@@ -50,11 +67,10 @@ impl ContentOrigin {
     }
 
     pub(in crate::grammar) fn to_source(&self, local: usize) -> usize {
-        let removed = self
-            .removals
-            .iter()
-            .take_while(|(at, ..)| *at <= local)
-            .last()
+        let n = self.removals.partition_point(|(at, ..)| *at <= local);
+        let removed = n
+            .checked_sub(1)
+            .and_then(|i| self.removals.get(i))
             .map_or(0, |(_, removed, _)| *removed);
         self.base + local + removed
     }
@@ -62,19 +78,24 @@ impl ContentOrigin {
     /// The content offset of source byte `source`; a removed byte belongs to
     /// the content offset it precedes.
     fn to_local(&self, source: usize) -> usize {
-        let before = self
+        let n = self
             .removals
-            .iter()
-            .take_while(|(at, removed, len)| self.base + at + removed - len <= source)
-            .last();
+            .partition_point(|(at, removed, len)| self.base + at + removed - len <= source);
+        let before = n.checked_sub(1).and_then(|i| self.removals.get(i));
         match before {
             Some((at, removed, _)) => source.saturating_sub(self.base + removed).max(*at),
             None => source.saturating_sub(self.base),
         }
     }
 
+    /// Where what starts at content offset `local` starts in the source: at the
+    /// escape written before its character, else as [`Self::to_source`].
+    fn start_to_source(&self, local: usize) -> usize {
+        self.to_source(local) - usize::from(self.escaped.binary_search(&local).is_ok())
+    }
+
     fn restore(&self, location: &mut Location, state: &ParserState<'_>) {
-        location.absolute_start = self.to_source(location.absolute_start);
+        location.absolute_start = self.start_to_source(location.absolute_start);
         location.absolute_end = self.to_source(location.absolute_end);
         location.start = state
             .line_map
@@ -137,17 +158,12 @@ impl ContentOrigin {
             })
             .collect();
         let source_end = self.to_source(content.len());
+        let inside = gaps_between(state.text_gaps(), self.base, source_end);
         let mut local_gaps: Vec<usize> = self
             .removals
             .iter()
             .map(|(at, ..)| *at)
-            .chain(
-                state
-                    .text_gaps()
-                    .iter()
-                    .filter(|&&gap| gap > self.base && gap < source_end)
-                    .map(|&gap| self.to_local(gap)),
-            )
+            .chain(inside.iter().map(|&gap| self.to_local(gap)))
             .filter(|&gap| gap > 0 && gap < content.len())
             .collect();
         local_gaps.sort_unstable();

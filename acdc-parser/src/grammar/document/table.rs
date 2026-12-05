@@ -441,19 +441,19 @@ pub(super) fn parse_table_block_impl<'input>(
                             && format == TableFormat::Psv
                             && state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
                     });
-                let (cell_content, content_start, removed) = match lead {
-                    Some(lead) => (
-                        state.intern_fmt(format_args!("{lead}{cell_content}")),
-                        cell.content_start - lead.len(),
-                        cell.removed.iter().map(|at| at + lead.len()).collect(),
-                    ),
-                    None => (cell_content, cell.content_start, cell.removed.clone()),
+                let shift = lead.map_or(0, str::len);
+                let removed: Vec<usize> = cell.removed.iter().map(|at| at + shift).collect();
+                let escaped: Vec<usize> = cell.escaped.iter().map(|at| at + shift).collect();
+                let (cell_content, content_start) = match lead {
+                    Some(lead) => (state.intern_fmt(format_args!("{lead}{cell_content}")), cell.content_start - lead.len()),
+                    None => (cell_content, cell.content_start),
                 };
                 let mut parsed = parse_table_cell(
                     cell_content,
                     state,
                     content_start,
                     &removed,
+                    escaped,
                     &spec,
                     is_header_row,
                     &mut prepared,
@@ -912,6 +912,7 @@ fn parse_table_cell<'a>(
     state: &mut ParserState<'a>,
     cell_start_offset: usize,
     removed: &[usize],
+    escaped: Vec<usize>,
     spec: &CellSpecifier,
     head: bool,
     prepared: &mut Option<Vec<PreparedTableCellParagraph<'a>>>,
@@ -919,7 +920,7 @@ fn parse_table_cell<'a>(
     if removed.is_empty() {
         return parse_table_cell_at(content, state, cell_start_offset, spec, head, prepared);
     }
-    let origin = ContentOrigin::new(removed.iter().map(|&at| (at, 1)), cell_start_offset);
+    let origin = ContentOrigin::with_escapes(removed.iter().map(|&at| (at, 1)), escaped, cell_start_offset);
     origin.parse(
         content,
         state,

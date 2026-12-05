@@ -24,7 +24,17 @@
         "firstname": "Jane",
         "lastname": "Doe",
         "initials": "JD",
-        "address": "jane@example.org"
+        "address": "jane@example.org",
+        "location": [
+          {
+            "line": 4,
+            "col": 1
+          },
+          {
+            "line": 4,
+            "col": 27
+          }
+        ]
       }
     ],
     "location": [

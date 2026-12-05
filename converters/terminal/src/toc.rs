@@ -37,7 +37,7 @@ impl<'a, W: Write> TerminalVisitor<'a, '_, W> {
         let first_real_part = if parts_at_current_level {
             entries
                 .iter()
-                .position(|entry| entry.level() == 0 && entry.kind() == SectionKind::Normal)
+                .position(|entry| entry.effective_level() == 0 && entry.kind() == SectionKind::Normal)
         } else {
             None
         };
@@ -70,7 +70,7 @@ impl<'a, W: Write> TerminalVisitor<'a, '_, W> {
             let end = current_entries
                 .get(position + 1)
                 .map_or(entries.len(), |next| next.0);
-            let child_level = if entry.level() == 0 && entry.kind().is_special() {
+            let child_level = if entry.level() == 0 && entry.effective_level() == 1 {
                 2
             } else {
                 entry_level(*entry, config.has_real_parts) + 1

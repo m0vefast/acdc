@@ -48,8 +48,8 @@ use crate::{
             },
             revision::{IgnoredRevisionFields, RevisionInfo, RevisionSpans, process_revision_info},
             sections::{
-                DocumentTitleParts, apply_leveloffset, document_title_parts, expected_child_level,
-                heading_title, without_closing_marker,
+                DocumentTitleParts, apply_leveloffset, document_title_parts, header_child_level,
+                header_kind, heading_title, without_closing_marker,
             },
             table::{
                 PreparedTableCellParagraph, TableClosing, TableParseParams, parse_table_block_impl,
@@ -204,6 +204,13 @@ peg::parser! {
             }
             collect_references(state, &mut blocks, &mut references, &mut xrefs);
             let is_book = is_book_doctype(&header_attributes);
+            // A manual page's Name section is its name, never a numbered section
+            // (Asciidoctor `parse_manpage_header` consumes it).
+            if state.manname_from_section {
+                if let Some(Block::Section(name)) = blocks.iter_mut().find(|block| matches!(block, Block::Section(_))) {
+                    name.set_numbering(false);
+                }
+            }
             section::number_parsed_sections(
                 &mut blocks,
                 &mut state.toc_entries,
@@ -302,6 +309,7 @@ peg::parser! {
                 None
             } else {
                 crate::document_attribute::normalize_toc_attributes(Rc::make_mut(&mut state.document_attributes));
+                state.header_attributes = Some(Rc::clone(&state.document_attributes));
                 Some(DocumentAttributes::clone(&state.document_attributes))
             }
         }
@@ -672,6 +680,9 @@ peg::parser! {
             = !document_attribute_match() !comment()
               start:position!() author_line:$([^'\n']+) end:position!() {?
                 let substituted_cow = apply_attribute_substitutions(author_line.trim(), HEADER, &state.document_attributes);
+                // The authors sit in the source only when no reference was replaced.
+                let written_at = matches!(substituted_cow, Cow::Borrowed(_))
+                    .then(|| start + author_line.len() - author_line.trim_start().len());
                 // Intern any owned substitution result so the downstream
                 // `authors()` parse can yield `Author<'input>` that outlives
                 // this action block.
@@ -688,7 +699,7 @@ peg::parser! {
                 // line; when it doesn't parse as structured "firstname [middle] [last]
                 // [<email>]" authors (e.g. it contains parentheses, commas, or an
                 // "Author:" prefix), the whole line becomes a single author's full name.
-                let authors = if let Ok(authors) = document_parser::authors(substituted, &mut temp_state) {
+                let located = if let Ok(authors) = document_parser::located_authors(substituted, &mut temp_state) {
                     tracing::debug!("Parsed authors from line");
                     authors
                 } else {
@@ -698,8 +709,15 @@ peg::parser! {
                         WarningKind::NonStandardAuthorLine { line: substituted.to_string() },
                         Some(location),
                     ));
-                    vec![Author::new(state.arena, substituted, None, None)]
+                    vec![(Author::new(state.arena, substituted, None, None), (0, substituted.len()))]
                 };
+                let authors: Vec<Author<'input>> = located
+                    .into_iter()
+                    .map(|(mut author, (s, e))| {
+                        author.location = written_at.map(|base| state.create_block_location(s, e, base));
+                        author
+                    })
+                    .collect();
                 // Following entries may reference author metadata, but cannot
                 // change the substitutions already applied to this author line.
                 register_author_attrs(&authors, Rc::make_mut(&mut state.document_attributes));
@@ -707,8 +725,19 @@ peg::parser! {
             }
 
         pub(in crate::grammar::document) rule authors() -> Vec<Author<'input>>
-            = authors:(author() ++ (";" whitespace()*)) {
+            = authors:located_authors() {
+                authors.into_iter().map(|(author, _)| author).collect()
+            }
+
+        /// Each author with where it is written in the line: its name through its address.
+        pub(in crate::grammar::document) rule located_authors() -> Vec<(Author<'input>, (usize, usize))>
+            = authors:(located_author() ++ (";" whitespace()*)) {
                 authors
+            }
+
+        rule located_author() -> (Author<'input>, (usize, usize))
+            = start:position!() author:author() end:position!() {
+                (author, (start, end))
             }
 
         /// Parse an author in various formats:
@@ -1024,7 +1053,7 @@ peg::parser! {
             let level = setext::char_to_level(underline_char).ok_or("invalid setext char")?;
 
             // Level 0 (=) is document title, not section — unless doctype is book (parts)
-            if level == 0 && !is_book_doctype(&state.document_attributes) {
+            if level == 0 && state.header_doctype() != Some("book") {
                 return Err("not a section, seems like you're trying to define a document title");
             }
 
@@ -1160,12 +1189,9 @@ peg::parser! {
             header.trailing_anchor = trailing_anchor;
             Ok::<ParsedSectionHeader<'input>, Error>(header)
         })
-        content:section_content(offset, Some(expected_child_level(
-            section_level.1,
-            SectionKind::from_style(block_metadata.metadata.style),
-        )), Some(SectionKind::from_style(block_metadata.metadata.style)))?
+        content:section_content(offset, header_child_level(&section_header), header_kind(&section_header))?
         {
-            let ParsedSectionHeader { title, numbering, reference_text, id_settings, heading_location, trailing_anchor } = section_header?;
+            let ParsedSectionHeader { class, title, numbering, reference_text, id_settings, heading_location, trailing_anchor, .. } = section_header?;
             tracing::debug!(offset, "parsing section block");
 
             if let Some(parent_level) = parent_section_level {
@@ -1197,9 +1223,6 @@ peg::parser! {
             let location = state.create_block_location(span_start, state.end_before_line_breaks(span_start, span_end, offset), offset);
             let carried_title = block_metadata.title;
 
-            // Classify the section before the post-parse numbering pass applies
-            // special-section rules to the complete section tree.
-            let kind = SectionKind::from_style(block_metadata.metadata.style);
             let level = section_level.1;
             let mut metadata = block_metadata.metadata;
             metadata.anchors.extend(trailing_anchor);
@@ -1209,7 +1232,7 @@ peg::parser! {
                 title,
                 level,
                 blocks,
-                kind,
+                class,
                 numbering,
                 location,
             );
@@ -1254,7 +1277,7 @@ peg::parser! {
             let level = setext::char_to_level(underline_char).ok_or("invalid setext underline character")?;
 
             // Document title (level 0) uses =, not allowed here — unless doctype is book (parts)
-            if level == 0 && !is_book_doctype(&state.document_attributes) {
+            if level == 0 && state.header_doctype() != Some("book") {
                 return Err("use = underline for document title, not section");
             }
 
@@ -1302,18 +1325,13 @@ peg::parser! {
             header.trailing_anchor = trailing_anchor;
             Ok::<ParsedSectionHeader<'input>, Error>(header)
         })
-        content:section_content(offset, Some(expected_child_level(
-            setext_level,
-            SectionKind::from_style(block_metadata.metadata.style),
-        )), Some(SectionKind::from_style(block_metadata.metadata.style)))?
+        content:section_content(offset, header_child_level(&section_header), header_kind(&section_header))?
         {
-            let ParsedSectionHeader { title, numbering, reference_text, id_settings, heading_location, trailing_anchor } = section_header?;
+            let ParsedSectionHeader { class, title, numbering, reference_text, id_settings, heading_location, trailing_anchor, .. } = section_header?;
             let blocks = content.unwrap_or(Ok(Vec::new()))?;
             let location = state.create_block_location(span_start, state.end_before_line_breaks(span_start, span_end, offset), offset);
             let carried_title = block_metadata.title;
 
-            // Classify the section by its style (see the ATX section rule).
-            let kind = SectionKind::from_style(block_metadata.metadata.style);
             let mut metadata = block_metadata.metadata;
             metadata.anchors.extend(trailing_anchor);
 
@@ -1322,7 +1340,7 @@ peg::parser! {
                 title,
                 setext_level,
                 blocks,
-                kind,
+                class,
                 numbering,
                 location,
             );

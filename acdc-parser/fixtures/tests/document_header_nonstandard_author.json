@@ -23,7 +23,17 @@
       {
         "firstname": "Author: Roberto Avanzi (Lead), Ruud Derwig",
         "lastname": "",
-        "initials": "A"
+        "initials": "A",
+        "location": [
+          {
+            "line": 2,
+            "col": 1
+          },
+          {
+            "line": 2,
+            "col": 42
+          }
+        ]
       }
     ],
     "location": [

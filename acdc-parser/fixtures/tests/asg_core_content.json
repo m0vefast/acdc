@@ -42,7 +42,17 @@
         "firstname": "Ada",
         "lastname": "Lovelace",
         "initials": "AL",
-        "address": "ada@example.org"
+        "address": "ada@example.org",
+        "location": [
+          {
+            "line": 2,
+            "col": 1
+          },
+          {
+            "line": 2,
+            "col": 30
+          }
+        ]
       }
     ],
     "location": [

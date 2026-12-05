@@ -464,11 +464,31 @@ fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanK
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
 /// `sectnumlevels`), by where the section stands.
 fn section_numbers(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
+    section_facts(document, |section| Some(section.number()?.to_string()))
+}
+
+/// A special section's name, as Asciidoctor gives its `sectname`: the kind's, or its style.
+fn section_kinds(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
+    section_facts(document, |section| {
+        let kind = section.kind();
+        kind.is_special().then(|| kind.as_style().or(section.style()).map(str::to_string)).flatten()
+    })
+}
+
+/// The level each section stands at, as Asciidoctor gives it.
+fn section_levels(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
+    section_facts(document, |section| Some(section.effective_level().to_string()))
+}
+
+fn section_facts(
+    document: DocumentRef<'_>,
+    fact: impl Fn(acdc_parser::ast::SectionRef<'_>) -> Option<String>,
+) -> HashMap<SpanKey, String> {
     StructuralRef::Document(document)
         .descendants()
         .filter_map(|node| match node {
             StructuralRef::Block(block) => match block.kind() {
-                BlockKind::Section(section) => Some((span_key(block.location()), section.number()?.to_string())),
+                BlockKind::Section(section) => Some((span_key(block.location()), fact(section)?)),
                 _ => None,
             },
             _ => None,
@@ -866,6 +886,8 @@ fn document_envelope(
                     ("sectionNumber", &section_numbers(result.document())),
                     ("numberingClass", &numbering_classes),
                     ("numberingType", &numbering_types),
+                    ("sectionKind", &section_kinds(result.document())),
+                    ("sectionLevel", &section_levels(result.document())),
                 ],
             );
             annotate_unset_attributes(&mut json, result.document());
