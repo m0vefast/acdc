@@ -381,8 +381,8 @@ impl Includes<'_> {
     }
 
     /// The byte of a line and column (characters, 1-based). A place's line and column are where
-    /// it is written; its absolute offset lags by a byte past each table cell written with
-    /// blanks after it.
+    /// it is written; its absolute offset counts the text as the parser read it
+    /// (`SourcePositions::input_byte`).
     fn byte_at(&self, line: u32, column: u32) -> usize {
         let from = self.line_starts[line as usize - 1];
         from + self.source[from..].chars().take(column as usize - 1).map(char::len_utf8).sum::<usize>()

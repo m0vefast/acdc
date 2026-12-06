@@ -32,7 +32,9 @@ impl<'doc> LocationRef<'doc> {
         PositionRef::new(&self.location.end)
     }
 
-    /// The start byte offset, normally in the original source file.
+    /// The start byte offset in the text as the parser read it: each line's `\r` and
+    /// trailing blanks dropped. It is no source byte past such a line; read it back with
+    /// [`crate::SourcePositions::input_byte`].
     ///
     /// Reindented includes can retain offsets in transformed text. Do not treat
     /// these offsets as indices into [`crate::ParseResult::preprocessed_source`].
