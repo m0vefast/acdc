@@ -3,8 +3,8 @@
 //! `source_blocks::BlockKind`, as serialized.
 
 use crate::InlineTextTransform;
-use acdc_parser::WarningKind;
-use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, IdOrigin, ListItemRef, LocationRef, ReferencesRef};
+use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, ElementIdRef, IdOrigin, InlineKind, ListItemRef, LocationRef, ReferencesRef};
+use acdc_parser::{ColumnStyle, WarningKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -18,8 +18,9 @@ pub struct PageRow {
     pub open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<PageHeading>,
-    /// Every id the block is reached by: its anchors, then its explicit id when no anchor
-    /// already names it (glyph-core's index, `push_block_anchors`).
+    /// The ids asciidoctor catalogs on the row's lines (`catalog[:refs]`): the one its attribute
+    /// lines give the element (a section's and the document title's on their heading row),
+    /// then the inline anchors of a paragraph's text in document order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_ids: Vec<String>,
 }
@@ -61,10 +62,11 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             let line = header.location().start().line();
             // asciidoctor gives the document title no id; only one written on the header.
             let id = header.id().filter(|id| id.origin() == IdOrigin::Explicit).map(|id| id.as_str().to_owned());
-            out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), ..PageRow::new(line, line, "heading") });
+            let block_ids = written_id(header.id()).into_iter().collect();
+            out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, line, "heading") });
         }
     }
-    collect(doc.blocks(), &mut out, 0, refs);
+    collect(doc.blocks(), &mut out, 0, refs, true);
     // acdc warns at the opening delimiter of each block left unclosed; that block is the
     // innermost delimited row holding the delimiter's line (its ancestors start before it).
     for warning in parsed.warnings() {
@@ -145,7 +147,38 @@ fn kind_of(kind: &BlockKind<'_>) -> &'static str {
     }
 }
 
-fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>) {
+/// The id an element's attribute lines give it (`BlockMetadata::id_anchor`, the one written
+/// last); none for an id the parser generated.
+fn written_id(id: Option<ElementIdRef<'_>>) -> Option<String> {
+    id.filter(|id| id.location().is_some()).map(|id| id.as_str().to_owned())
+}
+
+/// The inline anchors of `content` in document order, inside formatting too.
+fn inline_anchors(content: ContentRef<'_>, out: &mut Vec<String>) {
+    for n in content.inlines() {
+        let inner = match n.kind() {
+            InlineKind::Anchor(a) => {
+                out.push(a.id().to_owned());
+                continue;
+            }
+            InlineKind::Bold(x) => x.content(),
+            InlineKind::Italic(x) => x.content(),
+            InlineKind::Monospace(x) => x.content(),
+            InlineKind::Highlight(x) => x.content(),
+            InlineKind::Subscript(x) => x.content(),
+            InlineKind::Superscript(x) => x.content(),
+            InlineKind::DoubleQuotedSpan(x) => x.content(),
+            InlineKind::SingleQuotedSpan(x) => x.content(),
+            _ => continue,
+        };
+        inline_anchors(inner, out);
+    }
+}
+
+/// `inline`: whether a paragraph here catalogs its inline anchors, as asciidoctor's does when
+/// it parses a block as a paragraph (`parser.rb:812`); a plain table cell's text is no such
+/// block, an AsciiDoc cell's is a document of its own.
+fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
     for b in blocks {
         // A block an include brought in stands on no line of this file; a section it opens
         // still holds the file's own blocks after the include.
@@ -161,13 +194,17 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         text: b.title().map(|t| text_of(t, refs)).unwrap_or_default(),
                         id: d.resolve_id().map(|id| id.into_owned()),
                     });
+                    row.block_ids = written_id(b.id()).into_iter().collect();
                 }
                 _ => {
-                    row.block_ids = b.anchors().map(|a| a.id().to_owned()).collect();
-                    if let Some(id) = b.id().filter(|id| id.origin() == IdOrigin::Explicit)
-                        && !row.block_ids.iter().any(|a| a == id.as_str())
+                    row.block_ids = written_id(b.id()).into_iter().collect();
+                    // Only a paragraph with no style line catalogs its inline anchors (a styled one,
+                    // `[verse]` or `[NOTE]`, is built by another branch of asciidoctor's parser).
+                    if let BlockKind::Paragraph(p) = kind
+                        && inline
+                        && p.style().is_none()
                     {
-                        row.block_ids.push(id.as_str().to_owned());
+                        inline_anchors(p.content(), &mut row.block_ids);
                     }
                 }
             }
@@ -186,33 +223,38 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         text: s.title().map(|t| text_of(t, refs)).unwrap_or_default(),
                         id: s.id().map(|id| id.as_str().to_owned()),
                     };
-                    out.push(PageRow { heading: Some(heading), ..PageRow::new(line, line, "heading") });
+                    let block_ids = written_id(b.id()).into_iter().collect();
+                    out.push(PageRow { heading: Some(heading), block_ids, ..PageRow::new(line, line, "heading") });
                 }
-                collect(s.blocks(), out, depth, refs);
+                collect(s.blocks(), out, depth, refs, inline);
             }
-            BlockKind::Admonition(d) => collect(d.blocks(), out, depth, refs),
-            BlockKind::Example(d) => collect(d.blocks(), out, depth, refs),
-            BlockKind::Open(d) => collect(d.blocks(), out, depth, refs),
-            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs),
-            BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs),
+            // `[NOTE]` over a paragraph is a styled paragraph; `NOTE: text` is a paragraph.
+            BlockKind::Admonition(d) => {
+                let styled = d.simple_paragraph().is_some() && d.style().is_some();
+                collect(d.blocks(), out, depth, refs, inline && !styled);
+            }
+            BlockKind::Example(d) => collect(d.blocks(), out, depth, refs, inline),
+            BlockKind::Open(d) => collect(d.blocks(), out, depth, refs, inline),
+            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs, inline),
+            BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, inline),
             BlockKind::Table(t) => {
                 for cell in t.header().into_iter().chain(t.rows()).chain(t.footer()).flat_map(|r| r.cells()) {
-                    collect(cell.blocks(), out, depth, refs);
+                    collect(cell.blocks(), out, depth, refs, cell.style() == Some(ColumnStyle::AsciiDoc));
                 }
             }
-            BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs),
-            BlockKind::OrderedList(l) => items(l.items(), out, depth, refs),
+            BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs, inline),
+            BlockKind::OrderedList(l) => items(l.items(), out, depth, refs, inline),
             BlockKind::CalloutList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "list");
-                    collect(item.blocks(), out, depth, refs);
+                    collect(item.blocks(), out, depth, refs, inline);
                 }
             }
             BlockKind::DescriptionList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "list");
                     if let Some(definition) = item.definition() {
-                        collect(definition.blocks(), out, depth, refs);
+                        collect(definition.blocks(), out, depth, refs, inline);
                     }
                 }
             }
@@ -221,10 +263,10 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
     }
 }
 
-fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>) {
+fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
     for item in items {
         push(out, item.location(), "list");
-        collect(item.blocks(), out, depth, refs);
+        collect(item.blocks(), out, depth, refs, inline);
     }
 }
 
@@ -324,10 +366,62 @@ mod tests {
         assert!(unlisted.is_empty() && unseen.is_empty(), "not in KINDS (first row): {unlisted:?}\nin KINDS, on no row: {unseen:?}");
     }
 
+    /// The ids the rows carry are the ids asciidoctor catalogs (`Asciidoctor.load(s).catalog[:refs]`,
+    /// 2.0.26): an element's attribute lines give it the one written last, `[[x]]` or `[#x]`;
+    /// an inline anchor counts in a paragraph's text only (asciidoctor `parser.rb:812`
+    /// `catalog_inline_anchors`), never in a list item's text, a term, a title or a plain cell.
+    #[test]
+    fn the_ids_the_rows_carry_are_the_ids_asciidoctor_catalogs() {
+        let cases: &[(&str, &[&str])] = &[
+            ("= Doc\n\nSome [[inline]]words here.\n", &["inline"]),
+            ("= Doc\n\nfirst line\nsecond [[deep]]line\n", &["deep"]),
+            ("= Doc\n\n[[a1]]\n[[a2]]\ntext\n", &["a2"]),
+            ("= Doc\n\n[#y1]\n[[y2]]\ntext\n", &["y2"]),
+            ("= Doc\n\n[[y2]]\n[#y1]\ntext\n", &["y1"]),
+            ("= Doc\n\n[#b1]\nSome [[b2]]words and [[b3]]more.\n", &["b1", "b2", "b3"]),
+            ("= Doc\n\n[#sec]\n== Section\n\n[[c1]]\n[[c2]]\ntext\n", &["c2", "sec"]),
+            ("= Doc\n\n[#s1]\n[[s2]]\n== Section\n\ntext\n", &["s2"]),
+            ("[[h1]]\n[[h2]]\n= Title\n\ntext\n", &["h2"]),
+            ("= Doc\n\n[[x1]]\n[[x2]]\n----\ncode\n----\n", &["x2"]),
+            ("= Doc\n\n****\nin [[n1]]side\n****\n", &["n1"]),
+            ("= Doc\n\nterm [[t1]]:: def\n", &[]),
+            ("= Doc\n\nterm:: def [[dd1]]x\n", &[]),
+            ("= Doc\n\n* item [[l1]]x\n", &[]),
+            ("= Doc\n\n* item\n+\npara [[lp1]]x\n", &["lp1"]),
+            ("= Doc\n\nNOTE: note [[ad1]]x\n", &["ad1"]),
+            ("= Doc\n\n|===\n|cell [[k1]]x\n|===\n", &[]),
+            ("= Doc\n\n[cols=\"1a\"]\n|===\n|cell [[k2]]x\n|===\n", &["k2"]),
+            ("= Doc\n\n----\ncode [[co1]]x\n----\n", &[]),
+            ("= Doc\n\n.Title [[ti1]]x\ntext\n", &[]),
+            ("= Doc\n\n== Sec [[st1]]x\n\ntext\n", &["_sec_x"]),
+            ("= Doc\n\n[#p1]\n[#p2]\npara\n", &["p2"]),
+            ("[verse]\nv [[v1]]x\n", &[]),
+            ("[quote]\nq [[q2]]x\n", &[]),
+            ("[literal]\nl [[li1]]x\n", &[]),
+            ("[sidebar]\nsb [[sb1]]x\n", &[]),
+            ("[NOTE]\nan [[an1]]x\n", &[]),
+            ("[[d1]]\n[[d2]]\n[discrete]\n== Free\n", &["d2"]),
+        ];
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().unwrap_or_else(|e| panic!("{e}"));
+        let mut failed = Vec::new();
+        for (source, want) in cases {
+            let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+            let mut got: Vec<String> = page_rows(&parsed, source, None)
+                .into_iter()
+                .flat_map(|r| r.block_ids.into_iter().chain(r.heading.filter(|h| h.level > 0).and_then(|h| h.id)))
+                .collect();
+            got.sort();
+            got.dedup();
+            if got != *want {
+                failed.push(format!("{source:?}\n  want {want:?}\n  got  {got:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
     /// Each heading row's level, text and id, as asciidoctor gives them (`asciidoctor -s`
-    /// 2.0.26: `_details`, `s2`, `_free`), and every id a block row is reached by: its anchors,
-    /// then its explicit id when no anchor already names it (glyph-core's index,
-    /// `push_block_anchors`).
+    /// 2.0.26: `_details`, `s2`, `_free`), and the id a row's attribute lines give it, the one
+    /// written last (`Asciidoctor.load(s).catalog[:refs]`).
     #[test]
     fn a_heading_row_carries_its_heading_and_a_block_row_its_id() {
         let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().unwrap_or_else(|e| panic!("{e}"));
@@ -343,10 +437,10 @@ mod tests {
             r#"{"start":3,"end":3,"kind":"heading","heading":{"level":1,"text":"Details","id":"_details"}}"#,
             r#"{"start":5,"end":6,"kind":"paragraph","blockIds":["a1"]}"#,
             r#"{"start":8,"end":11,"kind":"code","blockIds":["b1"]}"#,
-            r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
+            r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"},"blockIds":["s2"]}"#,
             r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
-            r#"{"start":19,"end":21,"kind":"paragraph","blockIds":["x1","x2"]}"#,
-            r#"{"start":23,"end":25,"kind":"paragraph","blockIds":["y1","y2"]}"#,
+            r#"{"start":19,"end":21,"kind":"paragraph","blockIds":["x2"]}"#,
+            r#"{"start":23,"end":25,"kind":"paragraph","blockIds":["y2"]}"#,
         ];
         assert_eq!(got, want);
     }
