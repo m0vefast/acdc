@@ -227,8 +227,10 @@ fn is_escaped_directive(line: &str) -> bool {
         if rest.starts_with("include::") {
             has_include_directive_shape(rest)
         } else {
+            // asciidoctor `ConditionalDirectiveRx`: ifdef, ifndef, ifeval and endif.
             DIRECTIVE_PREFIXES[1..]
                 .iter()
+                .chain(&["endif::"])
                 .any(|prefix| rest.starts_with(prefix))
         }
     })
@@ -694,6 +696,7 @@ impl<'input> PreprocessorState<'input> {
             start_line: origin.line,
             source_start_offset: origin.offset,
             column_shift: origin.column_shift,
+            linear_bytes: false,
             stands_for: None,
         });
     }
@@ -1639,11 +1642,23 @@ impl Preprocessor {
         scanner: &mut CommentScanner,
     ) -> Result<(), Error> {
         if is_escaped_directive(line) {
-            out.note_source_line(ctx.input_line);
-            out.push_line(Cow::Borrowed(&line[1..]));
-            // The line is read one byte shorter than it is written: the run mapping it ends
-            // here, so the next line's offsets start a run of their own.
+            // The line is read from after its backslash: a range of its own, its columns one
+            // to the right of where they are read; the next line starts a run of its own.
             out.flush_run();
+            let start = out.byte_offset;
+            let origin = out.origin_of_line(ctx.input_line);
+            out.push_line(Cow::Borrowed(&line[1..]));
+            out.source_ranges.push(SourceRange {
+                start_offset: start,
+                end_offset: out.byte_offset,
+                file: out.source_file.as_deref().cloned(),
+                file_chain: Vec::new(),
+                start_line: origin.line,
+                source_start_offset: origin.offset + 1,
+                column_shift: origin.column_shift - 1,
+                linear_bytes: origin.column_shift == 0,
+                stands_for: None,
+            });
             scanner.record(&line[1..], &options.document_attributes);
         } else if has_include_directive_shape(line) {
             // Disabled loading preserves the directive, except in Secure mode,
@@ -1747,6 +1762,7 @@ impl Preprocessor {
             start_line: 1,
             source_start_offset: mark,
             column_shift: 0,
+            linear_bytes: false,
             stands_for: None,
         });
         result.origin = Some(Cow::Borrowed(input));

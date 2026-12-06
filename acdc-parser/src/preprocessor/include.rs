@@ -1136,6 +1136,7 @@ impl<'a> Include<'a> {
                     start_line: origin.line,
                     source_start_offset: origin.offset,
                     column_shift: origin.column_shift,
+                    linear_bytes: false,
                     stands_for: None,
                 });
             }

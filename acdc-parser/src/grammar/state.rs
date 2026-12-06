@@ -1741,6 +1741,7 @@ mod tests {
             start_line: 1,
             source_start_offset: 0,
             column_shift: 0,
+            linear_bytes: false,
             stands_for: None,
         });
 
@@ -1784,6 +1785,7 @@ mod tests {
                 start_line: 4,
                 source_start_offset: 0,
                 column_shift: shift,
+                linear_bytes: false,
                 stands_for: None,
             });
             let start = input.find("<<").ok_or("missing reference")?;
@@ -1814,6 +1816,7 @@ mod tests {
                 start_line: 4,
                 source_start_offset: 100,
                 column_shift: 0,
+                linear_bytes: false,
                 stands_for: None,
             },
             SourceRange {
@@ -1824,6 +1827,7 @@ mod tests {
                 start_line: 2,
                 source_start_offset: 0,
                 column_shift: 0,
+                linear_bytes: false,
                 stands_for: None,
             },
         ];

@@ -39,3 +39,54 @@ fn a_block_after_an_escaped_directive_starts_where_it_is_written() -> Result<(),
     assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
     Ok(())
 }
+
+/// The source each text inline's location covers, by (line, column) — what the ASG reports.
+fn text_spans(source: &str) -> Result<Vec<String>, Error> {
+    let parsed = parse(source, &Options::default())?;
+    let lines: Vec<&str> = source.split('\n').collect();
+    let json = serde_json::to_value(parsed.document())?;
+    let mut out = Vec::new();
+    let mut stack = vec![&json];
+    while let Some(v) = stack.pop() {
+        match v {
+            serde_json::Value::Array(items) => stack.extend(items.iter().rev()),
+            serde_json::Value::Object(map) => {
+                if map.get("name").and_then(serde_json::Value::as_str) == Some("text")
+                    && let Some([start, end]) = map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice)
+                {
+                    let at = |p: &serde_json::Value| -> Option<(usize, usize)> { Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?)) };
+                    if let (Some((sl, sc)), Some((el, ec))) = (at(start), at(end))
+                        && sl == el
+                    {
+                        let line: Vec<char> = lines.get(sl - 1).copied().unwrap_or("").chars().collect();
+                        out.push(line.get(sc - 1..ec.min(line.len())).map(|c| c.iter().collect()).unwrap_or_default());
+                    }
+                }
+                stack.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The text an escaped directive leaves is read from after its backslash, as it is drawn.
+#[test]
+fn an_escaped_directives_text_reads_its_source_after_the_backslash() -> Result<(), Error> {
+    let cases: &[(&str, &str)] = &[
+        ("[,ruby]\n----\n\\include::app.rb[]\n----\n", "include::app.rb[]"),
+        ("....\n\\include::a.adoc[]\n....\n", "include::a.adoc[]"),
+        ("Intro.\n\n\\include::a.adoc[]\n", "include::a.adoc[]"),
+        ("Intro.\n\n\\ifdef::x[]\n", "ifdef::x[]"),
+        ("Intro.\n\n\\endif::[]\n", "endif::[]"),
+    ];
+    let mut failed = Vec::new();
+    for (source, want) in cases {
+        let got = text_spans(source)?;
+        if !got.iter().any(|s| s == want) {
+            failed.push(format!("{source:?}: text spans {got:?}, want one reading {want:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    Ok(())
+}

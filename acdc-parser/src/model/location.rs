@@ -100,6 +100,9 @@ pub(crate) struct SourceRange {
     /// preprocessed↔origin mapping is byte-for-byte (1:1); a non-zero shift marks the
     /// range as **not 1:1**, so its `source_offset` no longer recovers origin offsets.
     pub(crate) column_shift: isize,
+    /// The range's bytes still map one to one under its column shift: a backslash-escaped
+    /// directive's line, read from after the backslash (`source_start_offset` points there).
+    pub(crate) linear_bytes: bool,
     /// For text the preprocessor drew in place of a construct (an include not read,
     /// drawn as a link): the construct's line in the origin file and the drawn
     /// text. A drawn text that ends with the line as written (an include not read:
