@@ -26,6 +26,9 @@ pub struct PageRow {
     /// A table row's place, to the character: the page draws the row there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<PagePlace>,
+    /// A table row's table: the line its table starts on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<u32>,
     #[serde(skip)]
     span: Option<RowSpan>,
 }
@@ -69,7 +72,7 @@ pub struct PagePoint {
 
 impl PageRow {
     fn new(start: u32, end: u32, kind: &'static str) -> Self {
-        Self { start, end, kind, open: false, heading: None, block_ids: Vec::new(), place: None, span: None }
+        Self { start, end, kind, open: false, heading: None, block_ids: Vec::new(), place: None, table: None, span: None }
     }
 }
 
@@ -301,7 +304,7 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                             before.next = Some(span.start);
                         }
                         previous = Some(out.len());
-                        out.push(PageRow { span: Some(span), ..PageRow::new(start, end, "tableRow") });
+                        out.push(PageRow { span: Some(span), table: Some(b.location().start().line()), ..PageRow::new(start, end, "tableRow") });
                     }
                     for cell in row.cells() {
                         collect(cell.blocks(), out, depth, refs, includes, cell.style() == Some(ColumnStyle::AsciiDoc));
