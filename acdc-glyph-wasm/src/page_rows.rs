@@ -2,14 +2,34 @@
 //! the parse the page draws, lines of the file itself, 1-based and inclusive. Kinds are Glyph's
 //! `source_blocks::BlockKind`, as serialized.
 
-use acdc_parser::ast::{BlockKind, BlockRef, ListItemRef, LocationRef};
+use acdc_converters_core::InlineTextTransform;
+use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, IdOrigin, ListItemRef, LocationRef, ReferencesRef};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PageRow {
     pub start: u32,
     pub end: u32,
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading: Option<PageHeading>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageHeading {
+    pub level: u8,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+impl PageRow {
+    fn new(start: u32, end: u32, kind: &'static str) -> Self {
+        Self { start, end, kind, heading: None, block_id: None }
+    }
 }
 
 /// Deep enough for any authored nesting; a pathological document stops here.
@@ -22,17 +42,20 @@ const MAX_DEPTH: usize = 32;
 pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&str>) -> Vec<PageRow> {
     let mut out = Vec::new();
     let doc = parsed.document();
+    let refs = doc.references();
     if let Some(header) = doc.header() {
         push(&mut out, header.location(), "line");
-        if doc.title().is_some_and(|t| !t.is_empty()) {
+        if let Some(title) = doc.title().filter(|t| !t.is_empty()) {
             let line = header.location().start().line();
-            out.push(PageRow { start: line, end: line, kind: "heading" });
+            // asciidoctor gives the document title no id; only one written on the header.
+            let id = header.id().filter(|id| id.origin() == IdOrigin::Explicit).map(|id| id.as_str().to_owned());
+            out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), ..PageRow::new(line, line, "heading") });
         }
     }
-    collect(doc.blocks(), &mut out, 0);
+    collect(doc.blocks(), &mut out, 0, refs);
     for directive in parsed.include_directives() {
         let line = u32::try_from(directive.line).unwrap_or(u32::MAX);
-        out.push(PageRow { start: line, end: line, kind: "other" });
+        out.push(PageRow::new(line, line, "other"));
     }
     let last = u32::try_from(source.lines().count()).unwrap_or(u32::MAX);
     let mut inactive: Vec<(u32, u32)> = Vec::new();
@@ -45,10 +68,10 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             }
             continue;
         }
-        out.push(PageRow { start, end: start, kind: "line" });
+        out.push(PageRow::new(start, start, "line"));
         let end = c.end_line().map(|e| u32::try_from(e).unwrap_or(u32::MAX));
         if let Some(end) = end {
-            out.push(PageRow { start: end, end, kind: "line" });
+            out.push(PageRow::new(end, end, "line"));
         }
         if !c.is_active() {
             inactive.push((start + 1, end.map_or(last, |e| e - 1)));
@@ -57,16 +80,23 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     let within = |line: u32| inactive.iter().any(|&(from, to)| from <= line && line <= to);
     out.retain(|r| !within(r.start));
     for line in (1..=last).filter(|&line| within(line)) {
-        out.push(PageRow { start: line, end: line, kind: "inactive" });
+        out.push(PageRow::new(line, line, "inactive"));
     }
     out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
     out.dedup();
     out
 }
 
-fn push(out: &mut Vec<PageRow>, loc: LocationRef<'_>, kind: &'static str) {
+fn push<'o>(out: &'o mut Vec<PageRow>, loc: LocationRef<'_>, kind: &'static str) -> &'o mut PageRow {
     let start = loc.start().line();
-    out.push(PageRow { start, end: loc.end().line().max(start), kind });
+    out.push(PageRow::new(start, loc.end().line().max(start), kind));
+    let at = out.len() - 1;
+    &mut out[at]
+}
+
+/// A title's text as the converter draws it where no markup can stand (a table of contents).
+fn text_of(title: ContentRef<'_>, refs: ReferencesRef<'_>) -> String {
+    InlineTextTransform::default().references(refs).content_to_string(title)
 }
 
 fn kind_of(kind: &BlockKind<'_>) -> &'static str {
@@ -92,14 +122,25 @@ fn kind_of(kind: &BlockKind<'_>) -> &'static str {
     }
 }
 
-fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize) {
+fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>) {
     for b in blocks {
         // A block an include brought in stands on no line of this file; a section it opens
         // still holds the file's own blocks after the include.
         let own = b.location().start().include_chain().is_none();
         let kind = b.kind();
         if own {
-            push(out, b.location(), kind_of(&kind));
+            let row = push(out, b.location(), kind_of(&kind));
+            match kind {
+                BlockKind::Section(_) => {}
+                BlockKind::DiscreteHeading(d) => {
+                    row.heading = Some(PageHeading {
+                        level: d.level(),
+                        text: b.title().map(|t| text_of(t, refs)).unwrap_or_default(),
+                        id: d.resolve_id().map(|id| id.into_owned()),
+                    });
+                }
+                _ => row.block_id = b.id().map(|id| id.as_str().to_owned()),
+            }
         }
         if depth >= MAX_DEPTH {
             continue;
@@ -110,33 +151,38 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                 if own {
                     let line = s.location().start().line();
                     let line = s.title().and_then(|t| t.inlines().next()).map_or(line, |first| first.location().start().line().max(line));
-                    out.push(PageRow { start: line, end: line, kind: "heading" });
+                    let heading = PageHeading {
+                        level: s.level(),
+                        text: s.title().map(|t| text_of(t, refs)).unwrap_or_default(),
+                        id: s.id().map(|id| id.as_str().to_owned()),
+                    };
+                    out.push(PageRow { heading: Some(heading), ..PageRow::new(line, line, "heading") });
                 }
-                collect(s.blocks(), out, depth);
+                collect(s.blocks(), out, depth, refs);
             }
-            BlockKind::Admonition(d) => collect(d.blocks(), out, depth),
-            BlockKind::Example(d) => collect(d.blocks(), out, depth),
-            BlockKind::Open(d) => collect(d.blocks(), out, depth),
-            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth),
-            BlockKind::Quote(d) => collect(d.blocks(), out, depth),
+            BlockKind::Admonition(d) => collect(d.blocks(), out, depth, refs),
+            BlockKind::Example(d) => collect(d.blocks(), out, depth, refs),
+            BlockKind::Open(d) => collect(d.blocks(), out, depth, refs),
+            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs),
+            BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs),
             BlockKind::Table(t) => {
                 for cell in t.header().into_iter().chain(t.rows()).chain(t.footer()).flat_map(|r| r.cells()) {
-                    collect(cell.blocks(), out, depth);
+                    collect(cell.blocks(), out, depth, refs);
                 }
             }
-            BlockKind::UnorderedList(l) => items(l.items(), out, depth),
-            BlockKind::OrderedList(l) => items(l.items(), out, depth),
+            BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs),
+            BlockKind::OrderedList(l) => items(l.items(), out, depth, refs),
             BlockKind::CalloutList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "list");
-                    collect(item.blocks(), out, depth);
+                    collect(item.blocks(), out, depth, refs);
                 }
             }
             BlockKind::DescriptionList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "list");
                     if let Some(definition) = item.definition() {
-                        collect(definition.blocks(), out, depth);
+                        collect(definition.blocks(), out, depth, refs);
                     }
                 }
             }
@@ -145,10 +191,10 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
     }
 }
 
-fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize) {
+fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>) {
     for item in items {
         push(out, item.location(), "list");
-        collect(item.blocks(), out, depth);
+        collect(item.blocks(), out, depth, refs);
     }
 }
 
@@ -215,6 +261,30 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    /// Each heading row's level, text and id, and each block's id, as asciidoctor gives them
+    /// (`asciidoctor -s` 2.0.26: `_details`, `a1`, `b1`, `s2`, `_free`, `x2`).
+    #[test]
+    fn a_heading_row_carries_its_heading_and_a_block_row_its_id() {
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().unwrap_or_else(|e| panic!("{e}"));
+        let source = "= Doc *T*\n\n== Details\n\n[[a1]]\nPara one.\n\n[#b1]\n----\ncode\n----\n\n[#s2]\n== *Bold* and `code`\n\n[discrete]\n=== Free\n\n[[x1]]\n[[x2]]\nTwo anchors.\n";
+        let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("{e}"));
+        let got: Vec<String> = page_rows(&parsed, source, None)
+            .into_iter()
+            .filter(|r| r.heading.is_some() || r.block_id.is_some())
+            .map(|r| serde_json::to_string(&r).unwrap_or_default())
+            .collect();
+        let want = [
+            r#"{"start":1,"end":1,"kind":"heading","heading":{"level":0,"text":"Doc T"}}"#,
+            r#"{"start":3,"end":3,"kind":"heading","heading":{"level":1,"text":"Details","id":"_details"}}"#,
+            r#"{"start":5,"end":6,"kind":"paragraph","blockId":"a1"}"#,
+            r#"{"start":8,"end":11,"kind":"code","blockId":"b1"}"#,
+            r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
+            r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
+            r#"{"start":19,"end":21,"kind":"paragraph","blockId":"x2"}"#,
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]
