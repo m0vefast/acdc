@@ -1091,6 +1091,11 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 write!(self.writer, ": ")?;
                 self.visit_title(traversal, Some(subtitle))?;
             }
+            // asciidoctor `html5.rb` `convert_document`: `#{node.doctitle} Manual Page`.
+            let doctype = traversal.header().get("doctype").and_then(|value| value.as_str().map(str::to_owned));
+            if doctype.unwrap_or_else(|| self.converter.options.doctype().to_string()) == "manpage" {
+                write!(self.writer, " Manual Page")?;
+            }
             writeln!(self.writer, "</h1>")?;
             // Output details div if there are authors or revision info
             let attributes = traversal.header();
