@@ -750,6 +750,7 @@ impl<'a, W: Write> BlockVisitor<'a> for HtmlVisitor<'a, '_, W> {
         crate::glyph_markers::open_block(
             &mut self.writer,
             crate::glyph_block_kind(&block.kind()),
+            Some(&block.kind()),
             block.location(),
         )?;
         self.visit_block_unmarked(context, block)?;

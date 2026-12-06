@@ -162,7 +162,7 @@ fn render_admonition_body<'a, W: Write>(
     {
         let markers = visitor.glyph_markers;
         if markers {
-            crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", first.location())?;
+            crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", Some(&first.kind()), first.location())?;
         }
         if admon.simple_paragraph().is_some() && !semantic {
             visitor.visit_content(traversal, paragraph.content())?;

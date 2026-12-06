@@ -422,7 +422,8 @@ pub struct RenderOptions {
     /// Parsed hard breaks are already represented by inline line-break nodes.
     pub hardbreaks: bool,
     /// Glyph's export: every block, table cell, list item, text run and inline
-    /// node is wrapped in comment markers carrying its source span (`<!--B Kind s e-->`,
+    /// node is wrapped in comment markers carrying its source span (`<!--B Kind/page s e-->`,
+    /// `page` the block table's kind of a block, none on a table cell,
     /// `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`, then `@a>b` when the content came
     /// through includes); the header is drawn in embedded mode between `<!--H-->`
     /// markers; checklists are interactive; the footnotes list is left out.

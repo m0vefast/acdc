@@ -171,7 +171,10 @@ fn text_of(title: ContentRef<'_>, refs: ReferencesRef<'_>) -> String {
     InlineTextTransform::default().references(refs).content_to_string(title)
 }
 
-fn kind_of(kind: &BlockKind<'_>) -> &'static str {
+/// The block table's kind of a block: the one table, which Glyph's block markers carry too
+/// (DECISIONS 597).
+#[must_use]
+pub fn kind_of(kind: &BlockKind<'_>) -> &'static str {
     match kind {
         BlockKind::Paragraph(p) => match p.style() {
             Some("literal" | "listing" | "source") => "code",

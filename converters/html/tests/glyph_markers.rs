@@ -3,7 +3,7 @@
 //! targets is written on content that came from another file.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error as StdError,
     fs,
     path::{Path, PathBuf},
@@ -34,6 +34,8 @@ struct Mark {
 #[derive(Debug, Default)]
 struct Scan {
     blocks: Vec<Mark>,
+    /// Per block marker, the block table's kind it carries (`Kind/page`).
+    pages: Vec<Option<String>>,
     runs: Vec<Mark>,
     inlines: Vec<Mark>,
     headers: usize,
@@ -228,17 +230,21 @@ fn scan(html: &str) -> Scan {
                     if in_tag {
                         out.inside_tag += 1;
                     }
-                    let kind = match tag {
-                        "T" | "H" => String::new(),
-                        "L" => "Item".to_string(),
-                        _ => parts.next().unwrap_or("").to_string(),
+                    let token = match tag {
+                        "T" | "H" => "",
+                        "L" => "Item",
+                        _ => parts.next().unwrap_or(""),
                     };
+                    let (kind, page) = token.split_once('/').map_or((token.to_string(), None), |(k, p)| (k.to_string(), Some(p.to_string())));
                     let start = number(parts.next());
                     let end = number(parts.next());
                     let chain = parts.next().and_then(|c| c.strip_prefix('@')).unwrap_or("").to_string();
                     let found = Mark { kind, start, end, chain, depth };
                     match tag {
-                        "B" | "L" => out.blocks.push(found),
+                        "B" | "L" => {
+                            out.blocks.push(found);
+                            out.pages.push(page);
+                        }
                         "T" => out.runs.push(Mark { depth: 0, ..found }),
                         "I" => out.inlines.push(Mark { depth: 0, ..found }),
                         _ => out.headers += 1,
@@ -383,6 +389,82 @@ fn blocks_pair_one_to_one_in_order() -> Result<(), Error> {
     }
     assert!(total > 13_000, "blocks walked: {total}");
     assert!(bad.is_empty(), "{} files: {:#?}", bad.len(), &bad[..bad.len().min(20)]);
+    Ok(())
+}
+
+/// In `tree_blocks` order, the lines of this file a block stands on (a discrete heading on its
+/// title's line, as the block table puts it); None for a table cell, a list item and a block an
+/// include brought in.
+fn tree_block_lines(document: DocumentRef<'_>) -> Vec<Option<(u32, u32)>> {
+    fn walk(node: StructuralRef<'_>, out: &mut Vec<Option<(u32, u32)>>) {
+        for child in node.children() {
+            match child {
+                StructuralRef::Block(block) => {
+                    let at = block.location();
+                    let start = match block.kind() {
+                        BlockKind::DiscreteHeading(_) => block
+                            .title()
+                            .and_then(|t| t.inlines().next())
+                            .map_or(at.start().line(), |first| first.location().start().line().max(at.start().line())),
+                        _ => at.start().line(),
+                    };
+                    let own = at.start().include_chain().is_none();
+                    out.push(own.then(|| (start, at.end().line().max(start))));
+                    walk(child, out);
+                }
+                StructuralRef::TableCell(_)
+                | StructuralRef::ListItem(_)
+                | StructuralRef::DescriptionListItem(_)
+                | StructuralRef::CalloutListItem(_) => {
+                    out.push(None);
+                    walk(child, out);
+                }
+                _ => walk(child, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(StructuralRef::from(document), &mut out);
+    out
+}
+
+/// Every block marker carries the kind the block table gives its block (`page_rows`, DECISIONS
+/// 597): the reader of a marker and the block table never answer "what block is this" apart.
+#[test]
+fn block_markers_carry_the_block_tables_kind() -> Result<(), Error> {
+    let mut bad = Vec::new();
+    let mut checked = 0;
+    let mut kinds = BTreeSet::new();
+    for (path, parsed) in corpus()? {
+        let html = render(parsed.document(), true)?;
+        let found = scan(&html);
+        let lines = tree_block_lines(parsed.document());
+        // Pairing is `blocks_pair_one_to_one_in_order`'s.
+        if lines.len() != found.blocks.len() {
+            continue;
+        }
+        let source = fs::read_to_string(&path)?;
+        let rows = acdc_converters_core::page_rows::page_rows(&parsed, &source, None);
+        for (at, (mark, page)) in lines.iter().zip(found.blocks.iter().zip(&found.pages)) {
+            let Some((start, end)) = at else { continue };
+            let table: Vec<&str> = rows.iter().filter(|r| r.start == *start && r.end == *end).map(|r| r.kind).collect();
+            if table.is_empty() {
+                continue;
+            }
+            checked += 1;
+            match page {
+                Some(p) if table.contains(&p.as_str()) => {
+                    kinds.insert(p.clone());
+                }
+                _ => bad.push(format!("{}: {} at {start}-{end}: marker {page:?}, block table {table:?}", path.display(), mark.kind)),
+            }
+        }
+    }
+    assert!(checked > 10_000, "blocks checked: {checked}");
+    assert!(bad.is_empty(), "{} blocks of {checked}: {:#?}", bad.len(), &bad[..bad.len().min(20)]);
+    for kind in ["code", "comment", "container", "heading", "html", "line", "list", "math", "paragraph", "quote", "section", "table"] {
+        assert!(kinds.contains(kind), "no block of kind {kind} in the corpus");
+    }
     Ok(())
 }
 

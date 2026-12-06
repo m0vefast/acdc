@@ -170,7 +170,7 @@ fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> St
         if c.kind.is_empty() {
             out.push_str(&format!("<!--{} {} {}-->", c.tag, at(s), at(e)));
         } else {
-            out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind, at(s), at(e)));
+            out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind_token(), at(s), at(e)));
         }
     }
     out.push_str(&html[last..]);
@@ -223,14 +223,23 @@ fn align(old: &[String], new: &[String]) -> Vec<Option<usize>> {
 
 const LIST_KINDS: [&str; 4] = ["UnorderedList", "OrderedList", "DescriptionList", "CalloutList"];
 
-/// One marker comment of the Glyph export: `<!--B Kind s e @chain-->`, `<!--L s e-->`,
-/// `<!--T s e-->`, `<!--I Kind s e-->`, `<!--H-->` and their closers.
+/// One marker comment of the Glyph export: `<!--B Kind/page s e @chain-->` (`page`: the block
+/// table's kind, none on a table cell), `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`,
+/// `<!--H-->` and their closers.
 struct Comment<'h> {
     at: std::ops::Range<usize>,
     tag: &'h str,
     kind: &'h str,
+    page: Option<&'h str>,
     numbers: Option<(usize, usize)>,
     chain: Option<&'h str>,
+}
+
+impl Comment<'_> {
+    /// The kind as the marker writes it: `Kind/page`.
+    fn kind_token(&self) -> String {
+        self.page.map_or_else(|| self.kind.to_string(), |page| format!("{}/{page}", self.kind))
+    }
 }
 
 fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
@@ -246,13 +255,14 @@ fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
             if !matches!(tag, "B" | "L" | "T" | "I" | "H" | "/B" | "/L" | "/T" | "/I" | "/H") {
                 continue;
             }
-            let kind = if matches!(tag, "B" | "I") { parts.next().unwrap_or("") } else { "" };
+            let token = if matches!(tag, "B" | "I") { parts.next().unwrap_or("") } else { "" };
+            let (kind, page) = token.split_once('/').map_or((token, None), |(kind, page)| (kind, Some(page)));
             let numbers = match (parts.next().map(str::parse), parts.next().map(str::parse)) {
                 (Some(Ok(s)), Some(Ok(e))) => Some((s, e)),
                 _ => None,
             };
             let chain = parts.next().and_then(|c| c.strip_prefix('@'));
-            return Some(Comment { at: open..close, tag, kind, numbers, chain });
+            return Some(Comment { at: open..close, tag, kind, page, numbers, chain });
         }
     })
 }
@@ -404,7 +414,7 @@ fn units_of(
                     let (Some(s), Some(e)) = (number(&start), number(&end)) else {
                         return Err(format!("list item at {:?} without a place", item.open.numbers));
                     };
-                    open = format!("<!--B {} {s} {e}-->", node.open.kind);
+                    open = format!("<!--B {} {s} {e}-->", node.open.kind_token());
                     if let Some(object) = list.as_object_mut() {
                         object.insert("location".into(), Value::Array(vec![start, end]));
                     }
@@ -466,9 +476,9 @@ fn relative_key(html: &str) -> String {
         key.push_str(&html[last..c.at.start]);
         last = c.at.end;
         match (c.numbers, c.chain, container(c)) {
-            (Some(_), None, true) => key.push_str(&format!("<!--{} {}-->", c.tag, c.kind)),
+            (Some(_), None, true) => key.push_str(&format!("<!--{} {}-->", c.tag, c.kind_token())),
             (Some((s, e)), None, false) => {
-                key.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind, s.wrapping_sub(base), e.wrapping_sub(base)));
+                key.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind_token(), s.wrapping_sub(base), e.wrapping_sub(base)));
             }
             _ => key.push_str(&html[c.at.clone()]),
         }

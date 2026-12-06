@@ -110,7 +110,7 @@ fn render_cell_content<'a, W: Write>(
     if !visitor.glyph_markers {
         return render_cell_blocks(traversal, cell, visitor, wrap_paragraph, style, header);
     }
-    crate::glyph_markers::open_block(visitor.writer_mut(), "TableCell", cell.location())?;
+    crate::glyph_markers::open_block(visitor.writer_mut(), "TableCell", None, cell.location())?;
     render_cell_blocks(traversal, cell, visitor, wrap_paragraph, style, header)?;
     crate::glyph_markers::close_block(visitor.writer_mut())?;
     Ok(())
@@ -162,7 +162,7 @@ fn render_cell_blocks<'a, W: Write>(
             }
             let markers = visitor.glyph_markers;
             if markers {
-                crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", block.location())?;
+                crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", Some(&block.kind()), block.location())?;
             }
             if style == Some(ColumnStyle::Literal) {
                 let writer = visitor.writer_mut();
