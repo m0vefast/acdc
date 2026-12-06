@@ -63,7 +63,8 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             // asciidoctor gives the document title no id; only one written on the header.
             let id = header.id().filter(|id| id.origin() == IdOrigin::Explicit).map(|id| id.as_str().to_owned());
             let block_ids = written_id(header.id()).into_iter().collect();
-            out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, line, "heading") });
+            let end = header.heading_location().map_or(line, |at| at.end().line().max(line));
+            out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, end, "heading") });
         }
     }
     collect(doc.blocks(), &mut out, 0, refs, true);
@@ -201,7 +202,7 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                     });
                     row.block_ids = written_id(b.id()).into_iter().collect();
                     let line = title_line(row.start, b.title());
-                    (row.start, row.end) = (line, line);
+                    (row.start, row.end) = (line, row.end.max(line));
                 }
                 _ => {
                     row.block_ids = written_id(b.id()).into_iter().collect();
@@ -230,7 +231,8 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         id: s.id().map(|id| id.as_str().to_owned()),
                     };
                     let block_ids = written_id(b.id()).into_iter().collect();
-                    out.push(PageRow { heading: Some(heading), block_ids, ..PageRow::new(line, line, "heading") });
+                    let end = s.heading_location().end().line().max(line);
+                    out.push(PageRow { heading: Some(heading), block_ids, ..PageRow::new(line, end, "heading") });
                 }
                 collect(s.blocks(), out, depth, refs, inline);
             }
@@ -332,6 +334,18 @@ mod tests {
             ("a heading row is its title's line: document", "[[h1]]\n[[h2]]\n= Title\n\ntext\n", &[(1, 3, "line"), (3, 3, "heading"), (5, 5, "paragraph")]),
             ("a heading row is its title's line: section", "[[s1]]\n[[s2]]\n== S\n\npara\n", &[(1, 5, "container"), (3, 3, "heading"), (5, 5, "paragraph")]),
             ("a heading row is its title's line: discrete", "[[d1]]\n[discrete]\n== D\n\npara\n", &[(3, 3, "heading"), (5, 5, "paragraph")]),
+            // asciidoctor reads a two-line title as one title: its underline is the heading's.
+            ("a two-line heading row holds its underline: document", "Title\n=====\n\ntext\n", &[(1, 2, "heading"), (1, 2, "line"), (4, 4, "paragraph")]),
+            ("a two-line heading row holds its underline: document after an attribute entry", ":a: b\nTitle\n=====\nAuthor Name\n\nbody\n", &[(1, 4, "line"), (2, 3, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: section", "= Doc\n\n[#sec]\nSection\n-------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (4, 5, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: section opening with markup", "= Doc\n\n*Bold* title\n------------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 5, "container"), (3, 4, "heading"), (5, 5, "paragraph")]),
+            ("a two-line heading row holds its underline: discrete", "= Doc\n\n[discrete]\nFloat\n-----\n\nbody\n", &[(1, 1, "heading"), (1, 1, "line"), (4, 5, "heading"), (7, 7, "paragraph")]),
+            // asciidoctor takes an underline one character shorter or longer than the title.
+            ("a two-line heading row holds its underline: underline one shorter", "= Doc\n\nAbcd\n---\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (3, 4, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: underline one longer", "= Doc\n\nAbcd\n-----\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (3, 4, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: document, underline one longer", "Abcd\n=====\n\nx\n", &[(1, 2, "heading"), (1, 2, "line"), (4, 4, "paragraph")]),
+            ("a two-line heading row holds its underline: no newline at the end", "= Doc\n\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (3, 4, "container"), (3, 4, "heading")]),
+            ("a two-line heading row holds its underline: discrete, no newline at the end", "= Doc\n\n[discrete]\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (4, 5, "heading")]),
             ("a thematic break", "a\n\n'''\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "line"), (5, 5, "paragraph")]),
         ];
         let mut failed = Vec::new();

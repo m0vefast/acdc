@@ -534,6 +534,7 @@ impl<'doc> From<DocumentRef<'doc>> for Document<'doc> {
                     .collect(),
                 revision: header.revision.clone(),
                 location: header.location.clone(),
+                heading_location: header.heading_location.clone(),
             }),
             untitled_header_location: document.untitled_header_location.clone(),
             attributes: document.attributes.clone(),

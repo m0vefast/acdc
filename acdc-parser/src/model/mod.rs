@@ -274,6 +274,10 @@ pub struct Header<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision: Option<RevisionLocations>,
     pub(crate) location: Location,
+    /// The written title's lines, a two-line title's underline included. Absent when the
+    /// title came from a `doctitle` entry.
+    #[serde(skip)]
+    pub(crate) heading_location: Option<Location>,
 }
 
 /// Where the revision line writes each field it set (`revnumber`, `revdate`,
@@ -321,6 +325,7 @@ impl<'a> Header<'a> {
             authors: Vec::new(),
             revision: None,
             location,
+            heading_location: None,
         }
     }
 

@@ -412,9 +412,11 @@ peg::parser! {
             entries:untitled_header_entries(titled.is_none())
             (eol()*<,2> / ![_])
         {
-            if let Some((((title_start, title_text), (authors, revision)), end)) = titled {
+            if let Some((((title_start, title_text), title_end, (authors, revision)), end)) = titled {
                 let mut metadata = metadata?;
                 let has_id = Section::explicit_id(&metadata).is_some();
+                // asciidoctor reads a two-line title and its underline as one heading.
+                let heading_location = header_span(state, title_start, title_end);
                 let input = state.input;
                 let (title_start, title_text) = match state.doctitle_source(Some(title_start), end) {
                     Some((from, to)) => (from, &input[from..=to]),
@@ -431,6 +433,7 @@ peg::parser! {
                     authors,
                     revision,
                     location,
+                    heading_location: Some(heading_location),
                 };
 
                 let before = state.header_assignments();
@@ -487,6 +490,7 @@ peg::parser! {
                         authors: Vec::new(),
                         revision: None,
                         location: header_span(state, start, end),
+                        heading_location: None,
                     };
                     return Ok(ParsedHeader { header: Some(header), untitled_location });
                 }
@@ -604,18 +608,18 @@ peg::parser! {
             / comment_block_match() (eol() / ![_])
             / attribute_or_anchor_line_match()
 
-        rule title_authors() -> ((usize, &'input str), (Vec<Author<'input>>, Option<RevisionLocations>))
+        rule title_authors() -> ((usize, &'input str), usize, (Vec<Author<'input>>, Option<RevisionLocations>))
         // Attribute entries and comments keep each metadata slot open. Consume
         // them outside optional metadata parsing so backtracking cannot assign
         // an entry twice; a blank line still ends the header.
-        = title:document_title_raw()
+        = title:document_title_raw() title_end:position!()
           doctitle_attribute(title)
           (eol() (document_attribute() / header_comment()))*
           authors:(eol() authors:authors_and_revision() { authors })?
           &(eol() / ![_])
         {
             tracing::debug!("Found title and authors in the document header.");
-            (title, authors.unwrap_or_default())
+            (title, title_end, authors.unwrap_or_default())
         }
 
         // Asciidoctor sets `doctitle` from the title line before it reads the header's
@@ -1096,7 +1100,7 @@ peg::parser! {
         = block_metadata_sequence_match() atx_heading_prefix()
 
         rule discrete_header(offset: usize) -> Result<Block<'input>, Error>
-        = &atx_heading_match() block_metadata:(bm:heading_metadata(offset, None) {?
+        = &(atx_heading_match() / setext_section_match(None)) block_metadata:(bm:heading_metadata(offset, None) {?
             let bm = bm.map_err(|_| {
                 tracing::error!("error parsing block metadata in discrete_header");
                 "block metadata parse error"
@@ -1109,17 +1113,24 @@ peg::parser! {
             }
             Ok(bm)
         })
-        section_level:section_level(offset, None) whitespace()+
-        title_start:position!() title:section_title(offset, &block_metadata, section_level.0) title_end:position!() &(eol()*<1,2> / ![_])
+        head:(
+            section_level:section_level(offset, None) whitespace()+
+            title_start:position!() title:section_title(offset, &block_metadata, section_level.0) &(eol()*<1,2> / ![_])
+            { (section_level.1, title) }
+            // A two-line title: asciidoctor reads the title and its underline as one heading.
+            / title_start:position!() raw:setext_title_text() eol()
+            level:setext_section_level(raw.trim().chars().count(), None)
+            { (level, heading_title(state, &block_metadata, title_start, offset, raw, "")) }
+        )
         {
+            let (level, title) = head;
             let (title, _, trailing_anchor) = title?;
             let mut metadata = block_metadata.metadata;
             metadata.anchors.extend(trailing_anchor);
-            tracing::debug!(title_start, title_end, "parsing discrete header block");
+            tracing::debug!(span_start, span_end, "parsing discrete header block");
 
-            let level = section_level.1;
-            // `span_end` lands at title_end here because the trailing `&(...)` is a
-            // zero-width lookahead.
+            // `span_end` lands at the title's end (or its underline's) here because the
+            // trailing `&(...)` is a zero-width lookahead.
             let location = state.create_block_location(span_start, span_end, offset);
 
             // `float` is a legacy alias for the `discrete` block style (older
@@ -1325,12 +1336,13 @@ peg::parser! {
                 "block metadata parse error"
             })
         })
-        title_start:position!() title:setext_title_text() title_end:position!() eol()
-        setext_level:setext_section_level(title.trim().chars().count(), parent_section_level)
+        title_start:position!() title:setext_title_text() eol()
+        setext_level:setext_section_level(title.trim().chars().count(), parent_section_level) underline_end:position!()
         section_header:({
             let (title, natural_title, trailing_anchor) =
                 heading_title(state, &block_metadata, title_start, offset, title, "")?;
-            let location = state.create_block_location(title_start, title_end, offset);
+            // asciidoctor reads the title and its underline as one heading.
+            let location = state.create_block_location(title_start, underline_end, offset);
             let mut header = register_section_header(
                 state,
                 &block_metadata,

@@ -108,6 +108,13 @@ impl<'doc> DocumentRef<'doc> {
 }
 
 impl<'doc> HeaderRef<'doc> {
+    /// The written title's lines, a two-line title's underline included; none when the
+    /// title came from a `doctitle` entry.
+    #[must_use]
+    pub fn heading_location(self) -> Option<LocationRef<'doc>> {
+        self.node.heading_location.as_ref().map(LocationRef::new)
+    }
+
     /// The title, including an explicitly empty title.
     #[must_use]
     pub fn title(self) -> Option<ContentRef<'doc>> {
