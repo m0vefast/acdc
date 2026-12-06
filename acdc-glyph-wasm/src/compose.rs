@@ -78,7 +78,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
-    let keys: Vec<String> = raw.iter().map(|unit| relative_key(&unit.html)).collect();
+    let keys: Vec<String> = raw.iter().map(|unit| format!("{}\u{0}{}", relative_key(&unit.html), placeless(&unit.tree))).collect();
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
     for (index, unit) in raw.iter().enumerate() {
         let Some(list) = unit.list else { continue };
@@ -438,6 +438,17 @@ fn split_units(html: &str, document: &mut Value) -> Result<(Option<String>, Vec<
 /// A unit's comparison key: its HTML with main-file marker positions relative
 /// to the unit's start, so text typed before it leaves it equal. A section's or
 /// list's own marker carries no numbers: its end moves with any change inside.
+/// `tree` with its places taken out: an object with a numeric `offset` and `line` and no
+/// `file`, which moves with the unit (Glyph `movePlaces`).
+fn placeless(tree: &Value) -> Value {
+    match tree {
+        Value::Array(items) => Value::Array(items.iter().map(placeless).collect()),
+        Value::Object(map) if map.get("offset").is_some_and(Value::is_number) && map.get("line").is_some_and(Value::is_number) && !map.contains_key("file") => Value::Null,
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), placeless(v))).collect()),
+        other => other.clone(),
+    }
+}
+
 fn relative_key(html: &str) -> String {
     let all: Vec<Comment<'_>> = comments(html).collect();
     let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
@@ -596,6 +607,10 @@ mod tests {
                 if keys(&rebuilt) != keys(&full) {
                     return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame\n{text}"));
                 }
+                let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Vec<_>>();
+                if held(&rebuilt) != held(&full) {
+                    return Err(format!("doc {n} tick {tick}: a kept unit's tree holds what the full frame's does not\n{text}"));
+                }
                 for unit in &incremental.units {
                     if let Unit::Kept { index, start, .. } = unit
                         && *start != unit_start(&full[*index].tree)
@@ -609,6 +624,37 @@ mod tests {
             }
         }
         assert!(checked > 10_000, "steps checked: {checked}");
+        Ok(())
+    }
+
+    /// A unit is kept only when what it holds is unchanged, its places aside: what its html
+    /// does not draw (a note's text, drawn in the footnotes section; a value an attribute gives
+    /// it) counts as much as what it draws.
+    #[test]
+    fn a_unit_is_kept_only_when_its_tree_is_unchanged() -> TestResult {
+        let cases: &[(&str, &str, &str)] = &[
+            ("two notes trade places", "a footnote:[one] b footnote:[two]\n", "a footnote:[two] b footnote:[one]\n"),
+            ("a note's text, its length unmoved", "see footnote:[aaa]\n", "see footnote:[bbb]\n"),
+            ("an attribute a note reads", ":v: one\n\nfiller\n\nsee footnote:[value {v}]\n", ":v: two\n\nfiller\n\nsee footnote:[value {v}]\n"),
+            ("a named note's text", "a footnote:n[one] b footnote:n[]\n", "a footnote:n[two] b footnote:n[]\n"),
+            ("a concealed index term", "see (((alpha))) here\n", "see (((gamma))) here\n"),
+            ("an attribute a paragraph reads, drawn the same", ":v: x\n\nfiller\n\nsee {v}\n", ":v: y\n\nfiller\n\nsee {v}\n"),
+            ("an unmoved unit above an edit", "first footnote:[one]\n\nsecond\n", "first footnote:[one]\n\nsecond, longer\n"),
+        ];
+        let mut failed = Vec::new();
+        for (k, (name, before, after)) in cases.iter().enumerate() {
+            let key = format!("tree-kept-{k}");
+            let shown = full_units(&run(before, &key, None, 0)?)?;
+            let rebuilt = reconstruct(&shown, &run(after, &key, Some(0), 1)?)?;
+            let full = full_units(&run(after, &format!("tree-full-{k}"), None, 0)?)?;
+            if rebuilt.iter().map(|u| placeless(&u.tree)).ne(full.iter().map(|u| placeless(&u.tree))) {
+                failed.push(format!("{name}: a kept unit holds the old tree"));
+            }
+        }
+        let shown = full_units(&run("first footnote:[one]\n\nsecond\n", "tree-kept-control", None, 0)?)?;
+        let again = run("first footnote:[one]\n\nsecond, longer\n", "tree-kept-control", Some(0), 1)?;
+        assert!(matches!(again.units.first(), Some(Unit::Kept { .. })), "fixture control: an unchanged unit is kept ({} shown)", shown.len());
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
         Ok(())
     }
 
@@ -827,7 +873,16 @@ mod tests {
             for (index, unit) in composed.units.iter().enumerate() {
                 let Unit::Changed { tree, .. } = unit else { return Err(format!("doc {n}: a full frame has a kept unit")) };
                 let later_item = composed.lists.iter().any(|range| range.contains(&index) && range.start != index);
-                annotated_nodes(tree, later_item, &mut actual, &mut ignored);
+                // A section's unit copies its first block's title (`firstTitle`); the title stays
+                // in that block, the next unit.
+                let mut tree = tree.clone();
+                if let Some(copy) = tree.as_object_mut().and_then(|object| object.remove("firstTitle")) {
+                    let next = composed.units.get(index + 1).and_then(|u| match u { Unit::Changed { tree, .. } => tree.get("title"), Unit::Kept { .. } => None });
+                    if next != Some(&copy) {
+                        return Err(format!("doc {n}: unit {index}'s firstTitle is not the next unit's title"));
+                    }
+                }
+                annotated_nodes(&tree, later_item, &mut actual, &mut ignored);
             }
             expected.sort();
             actual.sort();
