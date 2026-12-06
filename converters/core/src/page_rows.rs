@@ -14,6 +14,7 @@ pub struct PageRow {
     pub end: u32,
     pub kind: &'static str,
     /// A delimited block never closed: it runs to the end of the file, or of the block holding it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<PageHeading>,
@@ -327,13 +328,13 @@ mod tests {
             .map(|r| serde_json::to_string(&r).unwrap_or_default())
             .collect();
         let want = [
-            r#"{"start":1,"end":1,"kind":"heading","open":false,"heading":{"level":0,"text":"Doc T"}}"#,
-            r#"{"start":3,"end":3,"kind":"heading","open":false,"heading":{"level":1,"text":"Details","id":"_details"}}"#,
-            r#"{"start":5,"end":6,"kind":"paragraph","open":false,"blockId":"a1"}"#,
-            r#"{"start":8,"end":11,"kind":"code","open":false,"blockId":"b1"}"#,
-            r#"{"start":14,"end":14,"kind":"heading","open":false,"heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
-            r#"{"start":16,"end":17,"kind":"heading","open":false,"heading":{"level":2,"text":"Free","id":"_free"}}"#,
-            r#"{"start":19,"end":21,"kind":"paragraph","open":false,"blockId":"x2"}"#,
+            r#"{"start":1,"end":1,"kind":"heading","heading":{"level":0,"text":"Doc T"}}"#,
+            r#"{"start":3,"end":3,"kind":"heading","heading":{"level":1,"text":"Details","id":"_details"}}"#,
+            r#"{"start":5,"end":6,"kind":"paragraph","blockId":"a1"}"#,
+            r#"{"start":8,"end":11,"kind":"code","blockId":"b1"}"#,
+            r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
+            r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
+            r#"{"start":19,"end":21,"kind":"paragraph","blockId":"x2"}"#,
         ];
         assert_eq!(got, want);
     }
@@ -372,6 +373,10 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+        // Only an open row writes the field (Glyph's `PageRow`: `open?: true`).
+        let parsed = acdc_parser::parse("----\ncode", &options).unwrap_or_else(|e| panic!("parse: {e}"));
+        let json: Vec<_> = page_rows(&parsed, "----\ncode", None).iter().map(|r| serde_json::to_string(r).unwrap_or_else(|e| panic!("{e}"))).collect();
+        assert_eq!(json, [r#"{"start":1,"end":2,"kind":"code","open":true}"#]);
     }
 
     #[test]
