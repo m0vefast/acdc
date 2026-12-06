@@ -36,6 +36,10 @@ pub struct ListItem<'a> {
     pub(crate) level: ListLevel,
     pub(crate) marker: &'a str,
     pub(crate) checked: Option<ListItemCheckedStatus>,
+    /// Where the marker (`*`, `-`, `.`, `1.`) is written; none for an item built without source.
+    pub(crate) marker_location: Option<Location>,
+    /// Where the checklist box is written; none when the item has no box.
+    pub(crate) checkbox_location: Option<Location>,
     /// Principal text - inline content that appears immediately after the list marker
     pub(crate) principal: Vec<InlineNode<'a>>,
     /// Attached blocks - blocks attached via continuation (+) or nesting
@@ -377,9 +381,23 @@ impl<'a> ListItem<'a> {
             level,
             marker,
             checked: None,
+            marker_location: None,
+            checkbox_location: None,
             blocks: Vec::new(),
             location,
         }
+    }
+
+    /// Where the marker is written in the source.
+    #[must_use]
+    pub fn marker_location(&self) -> Option<&Location> {
+        self.marker_location.as_ref()
+    }
+
+    /// Where the checklist box is written in the source.
+    #[must_use]
+    pub fn checkbox_location(&self) -> Option<&Location> {
+        self.checkbox_location.as_ref()
     }
 
     /// Replace the retained level without moving or renesting attached blocks.

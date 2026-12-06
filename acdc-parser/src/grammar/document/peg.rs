@@ -2288,14 +2288,14 @@ peg::parser! {
         // Asciidoctor folds into the item's text (`ListItem#fold_first`).
         pub(in crate::grammar::document) rule ordinary_item_head(offset: usize) -> ItemHead<'input>
         = whitespace()* marker_start:position!() marker:ordinary_list_marker() after_marker:position!() whitespace()
-          checked:(unordered_marker(marker) checked:checklist_item() { checked })?
+          check:(unordered_marker(marker) check_start:position!() checked:checklist_item() { (checked, check_start) })?
           first_start:position!()
           first:$((!(eol()) [_])*)
           rest:ordinary_list_principal_continuation(offset)*
           end:position!()
           [_]*
         {
-            ItemHead { checked, marker: marker.text(), marker_start, after_marker, first: (first_start, first), rest, end }
+            ItemHead { checked: check.as_ref().map(|(checked, _)| checked.clone()), check_start: check.map(|(_, at)| at), marker: marker.text(), marker_start, after_marker, first: (first_start, first), rest, end }
         }
 
         // Only a column-one marker with nonempty text starts a callout item.

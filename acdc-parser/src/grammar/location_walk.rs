@@ -398,6 +398,9 @@ where
                 self.inlines(l.title.inlines_mut())?;
                 for item in &mut l.items {
                     (self.visit_location)(&mut item.location)?;
+                    for place in [&mut item.marker_location, &mut item.checkbox_location].into_iter().flatten() {
+                        (self.visit_location)(place)?;
+                    }
                     self.inlines(&mut item.principal)?;
                     self.blocks(&mut item.blocks)?;
                 }
@@ -407,6 +410,9 @@ where
                 self.inlines(l.title.inlines_mut())?;
                 for item in &mut l.items {
                     (self.visit_location)(&mut item.location)?;
+                    for place in [&mut item.marker_location, &mut item.checkbox_location].into_iter().flatten() {
+                        (self.visit_location)(place)?;
+                    }
                     self.inlines(&mut item.principal)?;
                     self.blocks(&mut item.blocks)?;
                 }
