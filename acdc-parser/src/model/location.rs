@@ -474,10 +474,14 @@ thread_local! {
 /// Run `f` with each serialized position of included content carrying `includeLine`
 /// ([`Position::include_line`]), which the ASG itself does not have.
 pub fn with_include_lines<T>(f: impl FnOnce() -> T) -> T {
-    let before = INCLUDE_LINES.with(|on| on.replace(true));
-    let out = f();
-    INCLUDE_LINES.with(|on| on.set(before));
-    out
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INCLUDE_LINES.with(|on| on.set(self.0));
+        }
+    }
+    let _restore = Restore(INCLUDE_LINES.with(|on| on.replace(true)));
+    f()
 }
 
 impl Position {
