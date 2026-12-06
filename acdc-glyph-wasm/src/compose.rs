@@ -74,9 +74,10 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         None => acdc_parser::parse(input.source, &options),
     }
     .map_err(|e| e.to_string())?;
-    let html = utf16_markers(&glyph_html(&parsed, parser)?, &acdc_parser::SourcePositions::new(input.source));
+    let positions = acdc_parser::SourcePositions::new(input.source);
+    let html = utf16_markers(&glyph_html(&parsed, parser)?, &positions);
     let mut document = crate::document_json(&parsed, input.source)?;
-    let (header, raw) = split_units(&html, &mut document)?;
+    let (header, raw) = split_units(&html, &mut document, &Places { source: input.source, positions: &positions })?;
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
@@ -124,19 +125,13 @@ fn lint(source: &str, parsed: &acdc_parser::ParseResult) -> Vec<LintJson> {
     let mut out: Vec<LintJson> = Vec::new();
     for diagnostic in report.diagnostics() {
         let json = crate::lint_diag_to_json(diagnostic);
-        let outermost = diagnostic
-            .location()
-            .and_then(|at| at.location.start.file.as_ref())
-            .and_then(|chain| chain.first());
-        let Some(target) = outermost else {
-            out.push(json);
-            continue;
+        let at = diagnostic.location().and_then(|at| at.location.start.include_line);
+        let moved = match at {
+            Some(line) => LintJson { line: usize::try_from(line).ok(), column: Some(1), ..json },
+            None => json,
         };
-        for directive in parsed.include_directives().iter().filter(|directive| directive.target == *target) {
-            let moved = LintJson { line: Some(directive.line), column: Some(1), ..json.clone() };
-            if !out.contains(&moved) {
-                out.push(moved);
-            }
+        if !out.contains(&moved) {
+            out.push(moved);
         }
     }
     out
@@ -301,6 +296,25 @@ fn marked_tree(html: &str) -> Result<(Option<std::ops::Range<usize>>, Vec<Marked
     Ok((header, top))
 }
 
+/// Where a serialized position stands in the caller's text.
+struct Places<'a> {
+    source: &'a str,
+    positions: &'a acdc_parser::SourcePositions<'a>,
+}
+
+impl Places<'_> {
+    /// The UTF-16 offset of a position: its own, or for included content its include
+    /// line's first character (`end`: its last), where what the include brought in stands.
+    fn offset(&self, position: &Value, end: bool) -> Option<u64> {
+        if let Some(offset) = position.get("offset").and_then(Value::as_u64) {
+            return Some(offset);
+        }
+        let line = usize::try_from(position.get("includeLine")?.as_u64()?).ok()?;
+        let column = if end { self.source.lines().nth(line.checked_sub(1)?)?.trim_end().chars().count() } else { 1 };
+        self.positions.utf16(line, column).and_then(|n| u64::try_from(n).ok())
+    }
+}
+
 /// The UTF-16 offset a serialized location starts at, and its include chain.
 fn tree_start(tree: &Value) -> (Option<usize>, Vec<String>) {
     let start = tree.get("location").and_then(|l| l.get(0));
@@ -366,6 +380,7 @@ fn units_of(
     html: &str,
     out: &mut Vec<RawUnit>,
     lists: &mut usize,
+    places: &Places<'_>,
 ) -> Result<(), String> {
     if marked.len() != tree.len() {
         return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
@@ -382,7 +397,7 @@ fn units_of(
                 object.insert("firstTitle".to_string(), title);
             }
             out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: block, list: None });
-            units_of(&node.children, children, html, out, lists)?;
+            units_of(&node.children, children, html, out, lists, places)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
             let items = taken_array(&mut block, "items");
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
@@ -400,8 +415,7 @@ fn units_of(
                 if let (Some(place), Some(list_start)) = (item_place, &list_start) {
                     let start = if k == 0 { list_start.clone() } else { place.first().cloned().unwrap_or(Value::Null) };
                     let end = place.get(1).cloned().unwrap_or(Value::Null);
-                    let number = |v: &Value| v.get("offset").and_then(Value::as_u64);
-                    let (Some(s), Some(e)) = (number(&start), number(&end)) else {
+                    let (Some(s), Some(e)) = (places.offset(&start, false), places.offset(&end, true)) else {
                         return Err(format!("list item at {:?} without a place", item.open.numbers));
                     };
                     open = format!("<!--B {} {s} {e}-->", node.open.kind);
@@ -428,11 +442,11 @@ fn units_of(
 
 /// The header's marked HTML and the units, each paired with its tree node.
 /// The document's blocks are handed to the units: the document is left without them.
-fn split_units(html: &str, document: &mut Value) -> Result<(Option<String>, Vec<RawUnit>), String> {
+fn split_units(html: &str, document: &mut Value, places: &Places<'_>) -> Result<(Option<String>, Vec<RawUnit>), String> {
     let (header, marked) = marked_tree(html)?;
     let blocks = taken_array(document, "blocks");
     let mut units = Vec::new();
-    units_of(&marked, blocks, html, &mut units, &mut 0)?;
+    units_of(&marked, blocks, html, &mut units, &mut 0, places)?;
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| html[range].to_string()).filter(|h| h.trim() != "<!--H--><!--/H-->");
     Ok((header, units))
@@ -806,7 +820,9 @@ mod tests {
 
     #[test]
     fn markers_that_do_not_pair_are_an_error() {
-        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] })).is_err());
+        let positions = acdc_parser::SourcePositions::new("x");
+        let places = Places { source: "x", positions: &positions };
+        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] }), &places).is_err());
     }
 
     /// Every node with a place, as a whole parse annotates it (`document_json`), without the

@@ -686,6 +686,7 @@ impl<'input> PreprocessorState<'input> {
         end_offset: usize,
         file: Option<PathBuf>,
         file_chain: Vec<String>,
+        include_line: Option<usize>,
         origin: SourceLineOrigin,
     ) {
         self.source_ranges.push(SourceRange {
@@ -693,7 +694,7 @@ impl<'input> PreprocessorState<'input> {
             end_offset,
             file,
             file_chain,
-            include_line: None,
+            include_line,
             start_line: origin.line,
             source_start_offset: origin.offset,
             column_shift: origin.column_shift,
@@ -714,6 +715,7 @@ impl<'input> PreprocessorState<'input> {
                 // Own content: the include chain is empty here; an enclosing
                 // `include::` prepends its target when this file's ranges are merged.
                 Vec::new(),
+                None,
                 run.origin,
             );
         }
@@ -733,6 +735,7 @@ impl<'input> PreprocessorState<'input> {
             self.byte_offset,
             self.source_file.as_deref().cloned(),
             Vec::new(),
+            None,
             origin,
         );
         if let Some(range) = self.source_ranges.last_mut() {
@@ -1487,15 +1490,13 @@ impl Preprocessor {
                 source_range.end_offset + start_offset,
                 source_range.file,
                 file_chain,
+                Some(directive_line),
                 SourceLineOrigin {
                     line: source_range.start_line,
                     offset: source_range.source_start_offset,
                     column_shift: source_range.column_shift,
                 },
             );
-            if let Some(range) = state.source_ranges.last_mut() {
-                range.include_line = Some(directive_line);
-            }
         }
 
         state.byte_offset += content_len;

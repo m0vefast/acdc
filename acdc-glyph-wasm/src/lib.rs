@@ -966,7 +966,8 @@ fn document_envelope(
 /// media, markers, attribute references, table cell spans, unread includes) and
 /// UTF-16 offsets into `source`.
 pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> Result<serde_json::Value, String> {
-    let mut json = serde_json::to_value(result.document()).map_err(|e| format!("serialize document: {e}"))?;
+    let mut json = acdc_parser::with_include_lines(|| serde_json::to_value(result.document()))
+        .map_err(|e| format!("serialize document: {e}"))?;
     let provenance = provenance(
         result.document().content_occurrences().map(ContentFieldRef::content),
         Some(result.document().references()),
