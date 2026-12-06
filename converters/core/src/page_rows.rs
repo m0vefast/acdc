@@ -4,7 +4,7 @@
 
 use crate::InlineTextTransform;
 use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, ElementIdRef, IdOrigin, InlineKind, ListItemRef, LocationRef, ReferencesRef, TableRowRef};
-use acdc_parser::{ColumnStyle, WarningKind};
+use acdc_parser::{ColumnStyle, IncludeDirective, WarningKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -101,8 +101,9 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, end, "heading") });
         }
     }
-    collect(doc.blocks(), &mut out, 0, refs, true);
     let line_starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let includes = Includes { all: parsed.include_directives(), source, line_starts: &line_starts };
+    collect(doc.blocks(), &mut out, 0, refs, &includes, true);
     for row in &mut out {
         if let Some(span) = row.span.take() {
             row.place = Some(place_of(span, source, &line_starts));
@@ -225,7 +226,7 @@ fn inline_anchors(content: ContentRef<'_>, out: &mut Vec<String>) {
 /// `inline`: whether a paragraph here catalogs its inline anchors, as asciidoctor's does when
 /// it parses a block as a paragraph (`parser.rb:812`); a plain table cell's text is no such
 /// block, an AsciiDoc cell's is a document of its own.
-fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
+fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, includes: &Includes<'_>, inline: bool) {
     for b in blocks {
         // A block an include brought in stands on no line of this file; a section it opens
         // still holds the file's own blocks after the include.
@@ -275,21 +276,22 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                     let end = s.heading_location().end().line().max(line);
                     out.push(PageRow { heading: Some(heading), block_ids, ..PageRow::new(line, end, "heading") });
                 }
-                collect(s.blocks(), out, depth, refs, inline);
+                collect(s.blocks(), out, depth, refs, includes, inline);
             }
             // `[NOTE]` over a paragraph is a styled paragraph; `NOTE: text` is a paragraph.
             BlockKind::Admonition(d) => {
                 let styled = d.simple_paragraph().is_some() && d.style().is_some();
-                collect(d.blocks(), out, depth, refs, inline && !styled);
+                collect(d.blocks(), out, depth, refs, includes, inline && !styled);
             }
-            BlockKind::Example(d) => collect(d.blocks(), out, depth, refs, inline),
-            BlockKind::Open(d) => collect(d.blocks(), out, depth, refs, inline),
-            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs, inline),
-            BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, inline),
+            BlockKind::Example(d) => collect(d.blocks(), out, depth, refs, includes, inline),
+            BlockKind::Open(d) => collect(d.blocks(), out, depth, refs, includes, inline),
+            BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs, includes, inline),
+            BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, includes, inline),
             BlockKind::Table(t) => {
                 let mut previous: Option<usize> = None;
+                let mut after = b.location().start().line() as usize;
                 for row in t.header().into_iter().chain(t.rows()).chain(t.footer()) {
-                    if let Some((start, end, span)) = row_span(row).filter(|_| own) {
+                    if let Some((start, end, span)) = row_span(row, includes, &mut after).filter(|_| own) {
                         // A row stops where the next row of its table starts (`|a |b` in a
                         // one-column table writes two rows on one line).
                         if let Some(before) = previous.and_then(|at| out[at].span.as_mut()) {
@@ -299,23 +301,23 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         out.push(PageRow { span: Some(span), ..PageRow::new(start, end, "tableRow") });
                     }
                     for cell in row.cells() {
-                        collect(cell.blocks(), out, depth, refs, cell.style() == Some(ColumnStyle::AsciiDoc));
+                        collect(cell.blocks(), out, depth, refs, includes, cell.style() == Some(ColumnStyle::AsciiDoc));
                     }
                 }
             }
-            BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs, inline),
-            BlockKind::OrderedList(l) => items(l.items(), out, depth, refs, inline),
+            BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs, includes, inline),
+            BlockKind::OrderedList(l) => items(l.items(), out, depth, refs, includes, inline),
             BlockKind::CalloutList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "listItem");
-                    collect(item.blocks(), out, depth, refs, inline);
+                    collect(item.blocks(), out, depth, refs, includes, inline);
                 }
             }
             BlockKind::DescriptionList(l) => {
                 for item in l.items() {
                     push(out, item.location(), "listItem");
                     if let Some(definition) = item.definition() {
-                        collect(definition.blocks(), out, depth, refs, inline);
+                        collect(definition.blocks(), out, depth, refs, includes, inline);
                     }
                 }
             }
@@ -327,17 +329,28 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
 /// A table row's lines and bytes: from its first cell's opener to the end of the last cell
 /// content written (an empty cell's content stands just past its separator). None for a row
 /// with no cell, which the table does not draw.
-fn row_span(row: TableRowRef<'_>) -> Option<(u32, u32, RowSpan)> {
+fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>, after: &mut usize) -> Option<(u32, u32, RowSpan)> {
     let mut found: Option<(u32, u32, RowSpan)> = None;
     for cell in row.cells() {
         let (content, spec) = (cell.location(), cell.spec_location());
-        // Cells an include brought in stand on no line of this file.
-        if content.start().include_chain().is_some() || spec.start().include_chain().is_some() {
-            continue;
+        let opener = spec.start().include_chain().is_none().then(|| (spec.start().line(), spec.absolute_start()));
+        if let Some((line, _)) = opener {
+            *after = (*after).max(line as usize);
         }
-        let empty = content.absolute_end() < content.absolute_start();
-        let (last_line, end, inclusive) = if empty { (content.start().line(), content.absolute_start(), false) } else { (content.end().line(), content.absolute_end(), true) };
-        let (first_line, start) = if spec.absolute_start() <= content.absolute_start() { (spec.start().line(), spec.absolute_start()) } else { (content.start().line(), content.absolute_start()) };
+        // Content an include brought in stands on its `include::` line, the whole line.
+        let (first, (last_line, end, inclusive)) = match content.start().include_chain().map(|mut chain| chain.next()) {
+            Some(target) => {
+                let Some(line) = target.and_then(|target| includes.directive_line(target, after)) else { continue };
+                let (from, to) = includes.line_span(line);
+                ((line as u32, from), (line as u32, to, false))
+            }
+            None => {
+                let empty = content.absolute_end() < content.absolute_start();
+                let last = if empty { (content.start().line(), content.absolute_start(), false) } else { (content.end().line(), content.absolute_end(), true) };
+                ((content.start().line(), content.absolute_start()), last)
+            }
+        };
+        let (first_line, start) = opener.filter(|o| o.1 <= first.1).unwrap_or(first);
         found = Some(match found {
             None => (first_line, last_line, RowSpan { start, end, inclusive, next: None }),
             Some((s, e, span)) => {
@@ -348,6 +361,29 @@ fn row_span(row: TableRowRef<'_>) -> Option<(u32, u32, RowSpan)> {
         });
     }
     found
+}
+
+/// The file's include directives and lines, for the places of what they brought in.
+struct Includes<'a> {
+    all: &'a [IncludeDirective],
+    source: &'a str,
+    line_starts: &'a [usize],
+}
+
+impl Includes<'_> {
+    /// The line of the first directive naming `target` at or after line `after`, which moves
+    /// past it: a file included twice is read at each directive in turn.
+    fn directive_line(&self, target: &str, after: &mut usize) -> Option<usize> {
+        let line = self.all.iter().find(|d| d.target == target && d.line >= *after)?.line;
+        *after = line + 1;
+        Some(line)
+    }
+
+    /// A line's bytes, its end before its line feed.
+    fn line_span(&self, line: usize) -> (usize, usize) {
+        let from = self.line_starts[line - 1];
+        (from, self.source[from..].find('\n').map_or(self.source.len(), |at| from + at))
+    }
 }
 
 /// A table row's place: from its first cell's opener to the end of its last line, or to where
@@ -370,10 +406,10 @@ fn point_at(byte: usize, source: &str, line_starts: &[usize]) -> PagePoint {
     }
 }
 
-fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
+fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, includes: &Includes<'_>, inline: bool) {
     for item in items {
         push(out, item.location(), "listItem");
-        collect(item.blocks(), out, depth, refs, inline);
+        collect(item.blocks(), out, depth, refs, includes, inline);
     }
 }
 
@@ -698,6 +734,42 @@ mod tests {
                 failed.push(format!("{name}: {source:?}\n  want {want:?}\n  got  {got:?}"));
             }
         }
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    /// A cell whose content an include brings in stands on its `include::` line, as the page
+    /// collapses what an include brought in: the row runs to the end of that line.
+    #[test]
+    fn a_table_row_holds_the_include_line_of_its_cell() {
+        let dir = std::env::temp_dir().join(format!("acdc-page-rows-cell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(dir.join("cell.adoc"), "from the include\n").unwrap_or_else(|e| panic!("{e}"));
+        let main = dir.join("main.adoc");
+        type Row = (u32, u32, Point, Point);
+        let cases: &[(&str, &str, &[Row])] = &[
+            // "|\n" is 5..7; line 3 "include::cell.adoc[]" (20 characters) starts at 7, `\n` at 27.
+            ("a cell opened on its own line", "|===\n|\ninclude::cell.adoc[]\n|===\n", &[(2, 3, (2, 1, 5), (3, 21, 27))]),
+            // Line 1 is 21 characters; line 3 "a" is 27..28; line 4 starts at 29, its `\n` at 49.
+            ("a DSV row read from an include", "[cols=\"1\",format=dsv]\n:===\na\ninclude::cell.adoc[]\n:===\n", &[(3, 3, (3, 1, 27), (3, 2, 28)), (4, 4, (4, 1, 29), (4, 21, 49))]),
+        ];
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).with_include_loader(IncludeLoader::System).build();
+        let options = options.unwrap_or_else(|e| panic!("options: {e}"));
+        let mut failed = Vec::new();
+        for (name, source, want) in cases {
+            let parsed = acdc_parser::parse_file_text(source, &main, &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+            let got: Vec<Row> = page_rows(&parsed, source, main.to_str())
+                .into_iter()
+                .filter(|r| r.kind == "tableRow")
+                .map(|r| {
+                    let p = r.place.unwrap_or_else(|| panic!("{name}: a table row with no place"));
+                    (r.start, r.end, (p.start.line, p.start.column, p.start.offset), (p.end.line, p.end.column, p.end.offset))
+                })
+                .collect();
+            if got != *want {
+                failed.push(format!("{name}: {source:?}\n  want {want:?}\n  got  {got:?}"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
     }
 }
