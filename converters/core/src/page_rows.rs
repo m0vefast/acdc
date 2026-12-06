@@ -3,7 +3,7 @@
 //! `source_blocks::BlockKind`, as serialized.
 
 use crate::InlineTextTransform;
-use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, ElementIdRef, IdOrigin, InlineKind, ListItemRef, LocationRef, ReferencesRef};
+use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, ElementIdRef, IdOrigin, InlineKind, ListItemRef, LocationRef, ReferencesRef, TableRowRef};
 use acdc_parser::{ColumnStyle, WarningKind};
 use serde::Serialize;
 
@@ -40,7 +40,7 @@ impl PageRow {
 }
 
 /// Every kind a row carries.
-pub const KINDS: &[&str] = &["code", "comment", "container", "heading", "html", "inactive", "line", "list", "math", "other", "paragraph", "quote", "table"];
+pub const KINDS: &[&str] = &["code", "comment", "container", "heading", "html", "inactive", "line", "list", "listItem", "math", "other", "paragraph", "quote", "section", "table", "tableRow"];
 
 /// The kinds a delimited block's row carries.
 const DELIMITED: &[&str] = &["code", "comment", "container", "html", "math", "quote", "table"];
@@ -140,7 +140,8 @@ fn kind_of(kind: &BlockKind<'_>) -> &'static str {
             _ => "paragraph",
         },
         BlockKind::Comment(_) | BlockKind::DelimitedComment(_) => "comment",
-        BlockKind::Section(_) | BlockKind::Example(_) | BlockKind::Open(_) | BlockKind::Sidebar(_) | BlockKind::Admonition(_) => "container",
+        BlockKind::Section(_) => "section",
+        BlockKind::Example(_) | BlockKind::Open(_) | BlockKind::Sidebar(_) | BlockKind::Admonition(_) => "container",
         BlockKind::DiscreteHeading(_) => "heading",
         BlockKind::Table(_) => "table",
         BlockKind::Listing(_) | BlockKind::Literal(_) => "code",
@@ -246,21 +247,26 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
             BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs, inline),
             BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, inline),
             BlockKind::Table(t) => {
-                for cell in t.header().into_iter().chain(t.rows()).chain(t.footer()).flat_map(|r| r.cells()) {
-                    collect(cell.blocks(), out, depth, refs, cell.style() == Some(ColumnStyle::AsciiDoc));
+                for row in t.header().into_iter().chain(t.rows()).chain(t.footer()) {
+                    if let Some((start, end)) = row_lines(row) {
+                        out.push(PageRow::new(start, end, "tableRow"));
+                    }
+                    for cell in row.cells() {
+                        collect(cell.blocks(), out, depth, refs, cell.style() == Some(ColumnStyle::AsciiDoc));
+                    }
                 }
             }
             BlockKind::UnorderedList(l) => items(l.items(), out, depth, refs, inline),
             BlockKind::OrderedList(l) => items(l.items(), out, depth, refs, inline),
             BlockKind::CalloutList(l) => {
                 for item in l.items() {
-                    push(out, item.location(), "list");
+                    push(out, item.location(), "listItem");
                     collect(item.blocks(), out, depth, refs, inline);
                 }
             }
             BlockKind::DescriptionList(l) => {
                 for item in l.items() {
-                    push(out, item.location(), "list");
+                    push(out, item.location(), "listItem");
                     if let Some(definition) = item.definition() {
                         collect(definition.blocks(), out, depth, refs, inline);
                     }
@@ -271,9 +277,23 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
     }
 }
 
+/// A table row's lines: from its first cell's opener to the last line a cell's content is
+/// written on (an empty cell's content stands just past its separator). None for a row with
+/// no cell, which the table does not draw.
+fn row_lines(row: TableRowRef<'_>) -> Option<(u32, u32)> {
+    let mut lines: Option<(u32, u32)> = None;
+    for cell in row.cells() {
+        let content = cell.location();
+        let last = if content.absolute_end() < content.absolute_start() { content.start() } else { content.end() };
+        let first = cell.spec_location().start().line().min(content.start().line());
+        lines = Some(lines.map_or((first, last.line()), |(s, e)| (s.min(first), e.max(last.line()))));
+    }
+    lines
+}
+
 fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
     for item in items {
-        push(out, item.location(), "list");
+        push(out, item.location(), "listItem");
         collect(item.blocks(), out, depth, refs, inline);
     }
 }
@@ -328,23 +348,35 @@ mod tests {
             ("an example", "====\ne\n====\n", &[(1, 3, "container"), (2, 2, "paragraph")]),
             ("an open block", "--\no\n--\n", &[(1, 3, "container"), (2, 2, "paragraph")]),
             ("an admonition", "[NOTE]\n====\nn\n====\n", &[(1, 4, "container"), (3, 3, "paragraph")]),
-            ("a table: its cells' blocks", "|===\n|a |b\n\n|c |d\n|===\n", &[(1, 5, "table"), (2, 2, "paragraph"), (4, 4, "paragraph")]),
-            ("a list", "* a\n* b\n", &[(1, 2, "list"), (1, 1, "list"), (2, 2, "list")]),
-            ("a section", "== S\n\npara\n", &[(1, 3, "container"), (1, 1, "heading"), (3, 3, "paragraph")]),
             ("a heading row is its title's line: document", "[[h1]]\n[[h2]]\n= Title\n\ntext\n", &[(1, 3, "line"), (3, 3, "heading"), (5, 5, "paragraph")]),
-            ("a heading row is its title's line: section", "[[s1]]\n[[s2]]\n== S\n\npara\n", &[(1, 5, "container"), (3, 3, "heading"), (5, 5, "paragraph")]),
+            ("a heading row is its title's line: section", "[[s1]]\n[[s2]]\n== S\n\npara\n", &[(1, 5, "section"), (3, 3, "heading"), (5, 5, "paragraph")]),
             ("a heading row is its title's line: discrete", "[[d1]]\n[discrete]\n== D\n\npara\n", &[(3, 3, "heading"), (5, 5, "paragraph")]),
             // asciidoctor reads a two-line title as one title: its underline is the heading's.
             ("a two-line heading row holds its underline: document", "Title\n=====\n\ntext\n", &[(1, 2, "heading"), (1, 2, "line"), (4, 4, "paragraph")]),
             ("a two-line heading row holds its underline: document after an attribute entry", ":a: b\nTitle\n=====\nAuthor Name\n\nbody\n", &[(1, 4, "line"), (2, 3, "heading"), (6, 6, "paragraph")]),
-            ("a two-line heading row holds its underline: section", "= Doc\n\n[#sec]\nSection\n-------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (4, 5, "heading"), (6, 6, "paragraph")]),
-            ("a two-line heading row holds its underline: section opening with markup", "= Doc\n\n*Bold* title\n------------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 5, "container"), (3, 4, "heading"), (5, 5, "paragraph")]),
+            ("a two-line heading row holds its underline: section", "= Doc\n\n[#sec]\nSection\n-------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "section"), (4, 5, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: section opening with markup", "= Doc\n\n*Bold* title\n------------\nBody\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 5, "section"), (3, 4, "heading"), (5, 5, "paragraph")]),
             ("a two-line heading row holds its underline: discrete", "= Doc\n\n[discrete]\nFloat\n-----\n\nbody\n", &[(1, 1, "heading"), (1, 1, "line"), (4, 5, "heading"), (7, 7, "paragraph")]),
+            // DECISIONS 581: a section is not a container; each item of a list is a row of its own,
+            // over its item's lines and the blocks a continuation attaches; each table row is a row.
+            ("a section", "== S\n\npara\n", &[(1, 3, "section"), (1, 1, "heading"), (3, 3, "paragraph")]),
+            ("a section's container blocks stay containers", "== S\n\n====\nx\n====\n", &[(1, 5, "section"), (1, 1, "heading"), (3, 5, "container"), (4, 4, "paragraph")]),
+            ("list items", "* a\n* b\n", &[(1, 2, "list"), (1, 1, "listItem"), (2, 2, "listItem")]),
+            ("a loose list: the blank line between items is the list's", "* a\n\n* b\n", &[(1, 3, "list"), (1, 1, "listItem"), (3, 3, "listItem")]),
+            ("a nested list of another kind", ". a\n** b\n", &[(1, 2, "list"), (1, 2, "listItem"), (2, 2, "list"), (2, 2, "listItem")]),
+            ("an item's continuation is the item's", "* a\n+\n----\ncode\n----\n* b\n", &[(1, 6, "list"), (1, 5, "listItem"), (3, 5, "code"), (6, 6, "listItem")]),
+            ("description list items", "t:: d\nu:: e\n", &[(1, 2, "list"), (1, 1, "listItem"), (2, 2, "listItem")]),
+            ("callout list items", "----\na <1>\nb <2>\n----\n<1> x\n<2> y\n", &[(1, 4, "code"), (5, 6, "list"), (5, 5, "listItem"), (6, 6, "listItem")]),
+            ("table rows", "|===\n|a |b\n\n|c |d\n|===\n", &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")]),
+            ("table rows: header, body and footer", "[%header%footer]\n|===\n|h\n\n|b\n\n|f\n|===\n", &[(1, 8, "table"), (3, 3, "paragraph"), (3, 3, "tableRow"), (5, 5, "paragraph"), (5, 5, "tableRow"), (7, 7, "paragraph"), (7, 7, "tableRow")]),
+            ("table rows: a cell over two lines", "|===\n|a\nmore |b\n|===\n", &[(1, 4, "table"), (2, 3, "paragraph"), (2, 3, "tableRow"), (3, 3, "paragraph")]),
+            ("table rows: a row of empty cells", "|===\n|a |b\n\n| |\n|===\n", &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "tableRow")]),
+            ("table rows: a first row of empty cells", "|===\n| |\n\n|a |b\n|===\n", &[(1, 5, "table"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")]),
             // asciidoctor takes an underline one character shorter or longer than the title.
-            ("a two-line heading row holds its underline: underline one shorter", "= Doc\n\nAbcd\n---\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (3, 4, "heading"), (6, 6, "paragraph")]),
-            ("a two-line heading row holds its underline: underline one longer", "= Doc\n\nAbcd\n-----\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "container"), (3, 4, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: underline one shorter", "= Doc\n\nAbcd\n---\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "section"), (3, 4, "heading"), (6, 6, "paragraph")]),
+            ("a two-line heading row holds its underline: underline one longer", "= Doc\n\nAbcd\n-----\n\nx\n", &[(1, 1, "heading"), (1, 1, "line"), (3, 6, "section"), (3, 4, "heading"), (6, 6, "paragraph")]),
             ("a two-line heading row holds its underline: document, underline one longer", "Abcd\n=====\n\nx\n", &[(1, 2, "heading"), (1, 2, "line"), (4, 4, "paragraph")]),
-            ("a two-line heading row holds its underline: no newline at the end", "= Doc\n\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (3, 4, "container"), (3, 4, "heading")]),
+            ("a two-line heading row holds its underline: no newline at the end", "= Doc\n\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (3, 4, "heading"), (3, 4, "section")]),
             ("a two-line heading row holds its underline: discrete, no newline at the end", "= Doc\n\n[discrete]\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (4, 5, "heading")]),
             ("a thematic break", "a\n\n'''\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "line"), (5, 5, "paragraph")]),
         ];
