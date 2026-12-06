@@ -427,7 +427,7 @@ fn annotate_unread_includes(
     match value {
         serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions)),
         serde_json::Value::Object(map) => {
-            if map.get("name").and_then(serde_json::Value::as_str) == Some("text")
+            if matches!(map.get("name").and_then(serde_json::Value::as_str), Some("text" | "raw"))
                 && let (Some(text), Some([start, end])) = (
                     map.get("value").and_then(serde_json::Value::as_str),
                     map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
