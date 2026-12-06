@@ -316,10 +316,10 @@ impl Places<'_> {
     /// The UTF-16 offset of a position: its own, or for included content its include
     /// line's first character (`end`: its last), where what the include brought in stands.
     fn offset(&self, position: &Value, end: bool) -> Option<u64> {
-        if let Some(offset) = position.get("offset").and_then(Value::as_u64) {
-            return Some(offset);
-        }
-        let line = usize::try_from(position.get("includeLine")?.as_u64()?).ok()?;
+        let Some(line) = position.get("includeLine").and_then(Value::as_u64) else {
+            return position.get("offset").and_then(Value::as_u64);
+        };
+        let line = usize::try_from(line).ok()?;
         let column = if end { self.source.lines().nth(line.checked_sub(1)?)?.trim_end().chars().count() } else { 1 };
         self.positions.utf16(line, column).and_then(|n| u64::try_from(n).ok())
     }
