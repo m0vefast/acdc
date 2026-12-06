@@ -1133,6 +1133,7 @@ impl<'a> Include<'a> {
                     end_offset,
                     file: source_origin.as_path().map(Path::to_path_buf),
                     file_chain: Vec::new(),
+                    include_line: None,
                     start_line: origin.line,
                     source_start_offset: origin.offset,
                     column_shift: origin.column_shift,

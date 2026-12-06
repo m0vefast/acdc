@@ -211,6 +211,7 @@ pub use model::{
     Video, XrefCaptionLabel, XrefSignifier, XrefStyle, apply_attribute_substitutions,
 };
 pub use model::XrefForm;
+pub use model::with_include_lines;
 pub use xref_target::{ASCIIDOC_EXTENSIONS, XrefTarget, xref_target_kind};
 pub use options::{CompatibilityMode, Options, OptionsBuilder, SafeMode};
 pub use parsed::{
