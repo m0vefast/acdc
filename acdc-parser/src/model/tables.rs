@@ -56,13 +56,15 @@ pub enum TableStripes {
     Hover,
 }
 
-/// Table decoration resolved from the attributes at the table's source position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Table decoration resolved from the attributes at the table's source position, with each
+/// value as it was written (asciidoctor writes an unknown value into the class as it stands).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TablePresentation {
     frame: TableFrame,
     grid: TableGrid,
     stripes: TableStripes,
+    written: [Option<Box<str>>; 3],
 }
 
 impl TablePresentation {
@@ -82,38 +84,41 @@ impl TablePresentation {
         mut local: impl FnMut(&str) -> Option<AttributeValueRef<'value>>,
         mut lookup: impl FnMut(&str) -> Option<&'value crate::DocumentAttributeValue<'value>>,
     ) -> Self {
+        let frame = resolve_table_attribute(local("frame"), &mut lookup, "table-frame");
+        let grid = resolve_table_attribute(local("grid"), &mut lookup, "table-grid");
+        let stripes = resolve_table_attribute(local("stripes"), &mut lookup, "table-stripes");
         Self {
-            frame: resolve_table_attribute(local("frame"), &mut lookup, "table-frame").map_or(
-                TableFrame::All,
-                |value| match value {
-                    "all" => TableFrame::All,
-                    "ends" | "topbot" => TableFrame::Ends,
-                    "sides" => TableFrame::Sides,
-                    _ => TableFrame::None,
-                },
-            ),
-            grid: resolve_table_attribute(local("grid"), &mut lookup, "table-grid").map_or(
-                TableGrid::All,
-                |value| match value {
-                    "all" => TableGrid::All,
-                    "rows" => TableGrid::Rows,
-                    "cols" => TableGrid::Columns,
-                    _ => TableGrid::None,
-                },
-            ),
-            stripes: resolve_table_attribute(local("stripes"), &mut lookup, "table-stripes")
-                .map_or(TableStripes::None, |value| match value {
-                    "all" => TableStripes::All,
-                    "odd" => TableStripes::Odd,
-                    "even" => TableStripes::Even,
-                    "hover" => TableStripes::Hover,
-                    _ => TableStripes::None,
-                }),
+            frame: frame.map_or(TableFrame::All, |value| match value {
+                "all" => TableFrame::All,
+                "ends" | "topbot" => TableFrame::Ends,
+                "sides" => TableFrame::Sides,
+                _ => TableFrame::None,
+            }),
+            grid: grid.map_or(TableGrid::All, |value| match value {
+                "all" => TableGrid::All,
+                "rows" => TableGrid::Rows,
+                "cols" => TableGrid::Columns,
+                _ => TableGrid::None,
+            }),
+            stripes: stripes.map_or(TableStripes::None, |value| match value {
+                "all" => TableStripes::All,
+                "odd" => TableStripes::Odd,
+                "even" => TableStripes::Even,
+                "hover" => TableStripes::Hover,
+                _ => TableStripes::None,
+            }),
+            written: [frame, grid, stripes].map(|value| value.map(Box::from)),
         }
     }
 
-    fn with_local_attributes(self, metadata: &BlockMetadata<'_>) -> Self {
+    fn with_local_attributes(&self, metadata: &BlockMetadata<'_>) -> Self {
         let local = Self::from_attributes(metadata, |_| None);
+        let mut written = self.written.clone();
+        for (slot, name) in ["frame", "grid", "stripes"].into_iter().enumerate() {
+            if metadata.attributes.contains_key(name) {
+                written[slot] = local.written[slot].clone();
+            }
+        }
         Self {
             frame: if metadata.attributes.contains_key("frame") {
                 local.frame
@@ -130,24 +135,43 @@ impl TablePresentation {
             } else {
                 self.stripes
             },
+            written,
         }
     }
 
     /// The outer border applied to the table.
     #[must_use]
-    pub const fn frame(self) -> TableFrame {
+    pub const fn frame(&self) -> TableFrame {
         self.frame
     }
 
     /// The rules drawn between table cells.
     #[must_use]
-    pub const fn grid(self) -> TableGrid {
+    pub const fn grid(&self) -> TableGrid {
         self.grid
+    }
+
+    /// The `frame` value as written, locally or by `table-frame`; absent when neither is.
+    #[must_use]
+    pub fn written_frame(&self) -> Option<&str> {
+        self.written[0].as_deref()
+    }
+
+    /// The `grid` value as written, locally or by `table-grid`; absent when neither is.
+    #[must_use]
+    pub fn written_grid(&self) -> Option<&str> {
+        self.written[1].as_deref()
+    }
+
+    /// The `stripes` value as written, locally or by `table-stripes`; absent when neither is.
+    #[must_use]
+    pub fn written_stripes(&self) -> Option<&str> {
+        self.written[2].as_deref()
     }
 
     /// The body rows that receive a background fill.
     #[must_use]
-    pub const fn stripes(self) -> TableStripes {
+    pub const fn stripes(&self) -> TableStripes {
         self.stripes
     }
 }
@@ -394,7 +418,7 @@ impl PartialEq for ColumnSources {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ResolvedTablePresentation {
     defaults: TablePresentation,
     value: TablePresentation,
@@ -498,10 +522,8 @@ impl<'a> Table<'a> {
         metadata: &BlockMetadata<'_>,
         defaults: TablePresentation,
     ) -> Self {
-        self.presentation = Some(ResolvedTablePresentation {
-            defaults,
-            value: defaults.with_local_attributes(metadata),
-        });
+        let value = defaults.with_local_attributes(metadata);
+        self.presentation = Some(ResolvedTablePresentation { defaults, value });
         self
     }
 
@@ -513,11 +535,8 @@ impl<'a> Table<'a> {
 
     /// Table decoration that overrides converter defaults, if present.
     #[must_use]
-    pub const fn presentation(&self) -> Option<TablePresentation> {
-        match &self.presentation {
-            Some(presentation) => Some(presentation.value),
-            None => None,
-        }
+    pub fn presentation(&self) -> Option<TablePresentation> {
+        self.presentation.as_ref().map(|presentation| presentation.value.clone())
     }
 }
 

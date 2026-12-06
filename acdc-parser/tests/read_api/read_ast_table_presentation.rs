@@ -209,7 +209,7 @@ fn lookup_resolution_uses_body_assignments_and_unsets_without_updating_tables(
             };
             let stored = table.presentation();
             let resolved = TablePresentation::resolve_with(Some(constructed.attributes()), lookup);
-            assert_eq!(Some(resolved), stored);
+            assert_eq!(Some(resolved.clone()), stored);
             assert_eq!(
                 resolved,
                 TablePresentation::from_attributes(&unresolved.clone_metadata(), lookup)

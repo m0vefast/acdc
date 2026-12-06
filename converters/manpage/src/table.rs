@@ -109,7 +109,7 @@ fn format_row(
     row_index: usize,
     table: TableRef<'_>,
     width_modifiers: &[String],
-    presentation: TablePresentation,
+    presentation: &TablePresentation,
     allbox: bool,
 ) -> String {
     let Some(row) = grid.get(row_index) else {
@@ -394,7 +394,7 @@ pub(crate) fn visit_table<'a, W: Write>(
                 row_index,
                 table,
                 &width_plan.modifiers,
-                presentation,
+                &presentation,
                 allbox,
             )
         })

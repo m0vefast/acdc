@@ -8,7 +8,7 @@ use crate::{
 type Error = Box<dyn std::error::Error>;
 type Decoration = (TableFrame, TableGrid, TableStripes);
 
-fn decoration(value: TablePresentation) -> Decoration {
+fn decoration(value: &TablePresentation) -> Decoration {
     (value.frame(), value.grid(), value.stripes())
 }
 
@@ -61,9 +61,9 @@ fn explicit_resolution_preserves_stored_source_position_and_unresolved_tables(
             return Err("expected table".into());
         };
         let stored = table.presentation().ok_or("missing stored presentation")?;
-        assert_eq!(decoration(stored), expected);
+        assert_eq!(decoration(&stored), expected);
         assert_eq!(
-            decoration(resolve(block, &parsed.document_storage().attributes)),
+            decoration(&resolve(block, &parsed.document_storage().attributes)),
             (TableFrame::Sides, TableGrid::Rows, TableStripes::Odd)
         );
         assert_eq!(table.presentation(), Some(stored));
@@ -74,7 +74,7 @@ fn explicit_resolution_preserves_stored_source_position_and_unresolved_tables(
     };
     assert_eq!(table.presentation(), None);
     assert_eq!(
-        decoration(resolve(&constructed, &parsed.document_storage().attributes)),
+        decoration(&resolve(&constructed, &parsed.document_storage().attributes)),
         (TableFrame::Sides, TableGrid::Rows, TableStripes::Odd)
     );
     assert_eq!(table.presentation(), None);

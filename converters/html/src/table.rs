@@ -2,8 +2,7 @@ use std::io::Write;
 
 use acdc_converters_core::{TraversalContext, table::column_widths};
 use acdc_parser::{
-    CaptionKind, ColumnStyle, HorizontalAlignment, TableFrame, TableGrid, TablePresentation,
-    TableStripes, VerticalAlignment,
+    CaptionKind, ColumnStyle, HorizontalAlignment, TablePresentation, VerticalAlignment,
     ast::{
         AttributeValueRef, AttributesRef, BlockKind, ColumnFormatRef, ContentRef, InlineKind,
         TableCellRef, TableRef,
@@ -318,32 +317,23 @@ fn render_colgroup<W: Write + ?Sized>(writer: &mut W, table: TableRef<'_>) -> Re
     Ok(())
 }
 
-fn frame_class(frame: TableFrame) -> &'static str {
-    match frame {
-        TableFrame::Ends => "frame-ends",
-        TableFrame::Sides => "frame-sides",
-        TableFrame::None => "frame-none",
-        TableFrame::All | _ => "frame-all",
-    }
+/// asciidoctor's `frame-` class (html5.rb:864): `topbot` is the old name of `ends`; any other
+/// written value stands as written.
+fn frame_class(presentation: &TablePresentation) -> String {
+    let frame = match presentation.written_frame() {
+        None => "all",
+        Some("topbot") => "ends",
+        Some(written) => written,
+    };
+    format!("frame-{}", escape_attribute(frame))
 }
 
-fn grid_class(grid: TableGrid) -> &'static str {
-    match grid {
-        TableGrid::Rows => "grid-rows",
-        TableGrid::Columns => "grid-cols",
-        TableGrid::None => "grid-none",
-        TableGrid::All | _ => "grid-all",
-    }
+fn grid_class(presentation: &TablePresentation) -> String {
+    format!("grid-{}", escape_attribute(presentation.written_grid().unwrap_or("all")))
 }
 
-fn stripes_class(stripes: TableStripes) -> Option<&'static str> {
-    match stripes {
-        TableStripes::All => Some("stripes-all"),
-        TableStripes::Odd => Some("stripes-odd"),
-        TableStripes::Even => Some("stripes-even"),
-        TableStripes::Hover => Some("stripes-hover"),
-        TableStripes::None | _ => None,
-    }
+fn stripes_class(presentation: &TablePresentation) -> Option<String> {
+    presentation.written_stripes().map(|stripes| format!("stripes-{}", escape_attribute(stripes)))
 }
 
 /// Compute the table sizing class and inline width style, matching asciidoctor:
@@ -420,8 +410,8 @@ pub(crate) fn render_table<'a, W: Write>(
     let presentation = table.presentation().unwrap_or_else(|| {
         TablePresentation::resolve(attributes, converter.document_attributes().into())
     });
-    let frame = frame_class(presentation.frame());
-    let grid = grid_class(presentation.grid());
+    let frame = frame_class(&presentation);
+    let grid = grid_class(&presentation);
     let (sizing, width_style) = table_sizing(table.attributes());
 
     // Semantic mode: wrap in <div class="table-block">, no "tableblock" prefix on table
@@ -433,9 +423,9 @@ pub(crate) fn render_table<'a, W: Write>(
     };
 
     // Add stripes class if specified
-    if let Some(stripes) = stripes_class(presentation.stripes()) {
+    if let Some(stripes) = stripes_class(&presentation) {
         class_parts.push(' ');
-        class_parts.push_str(stripes);
+        class_parts.push_str(&stripes);
     }
 
     // Add sizing class (absent when an explicit non-100% width is used)

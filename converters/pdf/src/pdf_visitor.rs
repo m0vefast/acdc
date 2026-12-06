@@ -3575,7 +3575,7 @@ impl<'a, 'd, 'm> PdfVisitor<'a, 'd, 'm> {
         cell_ref: TableCellRef<'_>,
         position: TableCellPosition,
     ) {
-        let presentation = context.presentation;
+        let presentation = &context.presentation;
         let column_count = context.column_count;
         let row_count = context.row_count;
         let header_rows = context.header_rows;

@@ -3752,7 +3752,8 @@ fn checked_table_metadata_edits_reach_rendered_decoration(
     ));
     document.set_blocks(parsed.document().blocks().map(acdc_parser::Block::from));
     for (declarations, classes) in [
-        (Some(("none", "none", "none")), "frame-none grid-none"),
+        // asciidoctor 2.0.26 writes a written `stripes=none` as `stripes-none`.
+        (Some(("none", "none", "none")), "frame-none grid-none stripes-none"),
         (
             Some(("all", "cols", "odd")),
             "frame-all grid-cols stripes-odd",

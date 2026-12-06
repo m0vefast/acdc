@@ -68,7 +68,7 @@ fn block_copies_keep_source_position_table_defaults_and_edit_isolation(
         let BlockKind::Table(copied) = BlockRef::from(&copy).kind() else {
             return Err("copied table".into());
         };
-        assert_eq!(copied.presentation(), Some(stored));
+        assert_eq!(copied.presentation(), Some(stored.clone()));
         assert_eq!(
             Location::from(copied.location()),
             Location::from(original.location())
@@ -91,8 +91,8 @@ fn block_copies_keep_source_position_table_defaults_and_edit_isolation(
             copied.presentation().ok_or("edited presentation")?.frame(),
             TableFrame::None
         );
-        assert_eq!(original.presentation(), Some(stored));
         frames.push(stored.frame());
+        assert_eq!(original.presentation(), Some(stored));
     }
     assert_eq!(frames, [TableFrame::Sides, TableFrame::Ends]);
     Ok(())
