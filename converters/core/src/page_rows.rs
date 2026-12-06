@@ -3,6 +3,7 @@
 //! `source_blocks::BlockKind`, as serialized.
 
 use crate::InlineTextTransform;
+use acdc_parser::WarningKind;
 use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, IdOrigin, ListItemRef, LocationRef, ReferencesRef};
 use serde::Serialize;
 
@@ -12,6 +13,8 @@ pub struct PageRow {
     pub start: u32,
     pub end: u32,
     pub kind: &'static str,
+    /// A delimited block never closed: it runs to the end of the file, or of the block holding it.
+    pub open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<PageHeading>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -28,12 +31,15 @@ pub struct PageHeading {
 
 impl PageRow {
     fn new(start: u32, end: u32, kind: &'static str) -> Self {
-        Self { start, end, kind, heading: None, block_id: None }
+        Self { start, end, kind, open: false, heading: None, block_id: None }
     }
 }
 
 /// Every kind a row carries.
 pub const KINDS: &[&str] = &["code", "comment", "container", "heading", "html", "inactive", "line", "list", "math", "other", "paragraph", "quote", "table"];
+
+/// The kinds a delimited block's row carries.
+const DELIMITED: &[&str] = &["code", "comment", "container", "html", "math", "quote", "table"];
 
 /// Deep enough for any authored nesting; a pathological document stops here.
 const MAX_DEPTH: usize = 32;
@@ -56,6 +62,17 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
         }
     }
     collect(doc.blocks(), &mut out, 0, refs);
+    // acdc warns at the opening delimiter of each block left unclosed; that block is the
+    // innermost delimited row holding the delimiter's line (its ancestors start before it).
+    for warning in parsed.warnings() {
+        let (WarningKind::UnterminatedTable { .. } | WarningKind::UnterminatedDelimitedBlock { .. }) = warning.kind else { continue };
+        let Some(at) = warning.location.as_ref().filter(|l| l.location.start.file.is_none()) else { continue };
+        let line = at.location.start.line;
+        let delimited = |r: &&mut PageRow| DELIMITED.contains(&r.kind) && r.start <= line && line <= r.end;
+        if let Some(row) = out.iter_mut().filter(delimited).max_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end))) {
+            row.open = true;
+        }
+    }
     for directive in parsed.include_directives() {
         let line = u32::try_from(directive.line).unwrap_or(u32::MAX);
         out.push(PageRow::new(line, line, "other"));
@@ -310,15 +327,51 @@ mod tests {
             .map(|r| serde_json::to_string(&r).unwrap_or_default())
             .collect();
         let want = [
-            r#"{"start":1,"end":1,"kind":"heading","heading":{"level":0,"text":"Doc T"}}"#,
-            r#"{"start":3,"end":3,"kind":"heading","heading":{"level":1,"text":"Details","id":"_details"}}"#,
-            r#"{"start":5,"end":6,"kind":"paragraph","blockId":"a1"}"#,
-            r#"{"start":8,"end":11,"kind":"code","blockId":"b1"}"#,
-            r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
-            r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
-            r#"{"start":19,"end":21,"kind":"paragraph","blockId":"x2"}"#,
+            r#"{"start":1,"end":1,"kind":"heading","open":false,"heading":{"level":0,"text":"Doc T"}}"#,
+            r#"{"start":3,"end":3,"kind":"heading","open":false,"heading":{"level":1,"text":"Details","id":"_details"}}"#,
+            r#"{"start":5,"end":6,"kind":"paragraph","open":false,"blockId":"a1"}"#,
+            r#"{"start":8,"end":11,"kind":"code","open":false,"blockId":"b1"}"#,
+            r#"{"start":14,"end":14,"kind":"heading","open":false,"heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
+            r#"{"start":16,"end":17,"kind":"heading","open":false,"heading":{"level":2,"text":"Free","id":"_free"}}"#,
+            r#"{"start":19,"end":21,"kind":"paragraph","open":false,"blockId":"x2"}"#,
         ];
         assert_eq!(got, want);
+    }
+
+    /// A delimited block whose closing delimiter never comes runs to the end of the file, or of
+    /// the block holding it, and is open (asciidoctor's "unterminated … block"); no other row is.
+    #[test]
+    fn a_block_left_unclosed_is_open() {
+        let cases: &[(&str, &str, &[(u32, u32, &str)])] = &[
+            ("a table whose closer carries text", "|===\n| a | b\n\n| 1 | 2\n|=== ext\n\nafter", &[(1, 7, "table")]),
+            ("a closed table", "|===\n| a\n|===", &[]),
+            ("a listing", "----\ncode", &[(1, 2, "code")]),
+            ("a closed listing", "----\ncode\n----", &[]),
+            ("a literal", "....\nx", &[(1, 2, "code")]),
+            ("a passthrough", "++++\nx", &[(1, 2, "html")]),
+            ("a stem block", "[stem]\n++++\nx", &[(1, 3, "math")]),
+            ("an example", "====\nx", &[(1, 2, "container")]),
+            ("an admonition block", "[NOTE]\n====\nx", &[(1, 3, "container")]),
+            ("a sidebar", "****\nx", &[(1, 2, "container")]),
+            ("a quote", "____\nx", &[(1, 2, "quote")]),
+            ("an open block", "--\nx", &[(1, 2, "container")]),
+            ("a comment block", "////\nx", &[(1, 2, "comment")]),
+            ("a titled source block", ".T\n[source]\n----\nx", &[(1, 4, "code")]),
+            // asciidoctor closes the example first; the listing runs to the example's end.
+            ("a closed example holding an unclosed listing", "====\n----\nx\n====", &[(2, 3, "code")]),
+            ("an unclosed listing after closed blocks", "== S\n\n----\na\n----\n\n----\nb", &[(7, 8, "code")]),
+            ("paragraphs, headings, lists", "= T\n\n== S\n\npara\n\n* a\n", &[]),
+        ];
+        let options = Options::builder().build().unwrap_or_else(|e| panic!("options: {e}"));
+        let mut failed = Vec::new();
+        for (name, source, want) in cases {
+            let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+            let got: Vec<_> = page_rows(&parsed, source, None).into_iter().filter(|r| r.open).map(|r| (r.start, r.end, r.kind)).collect();
+            if got != *want {
+                failed.push(format!("{name}: {source:?}\n  want {want:?}\n  got  {got:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
     }
 
     #[test]
