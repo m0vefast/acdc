@@ -18,8 +18,10 @@ pub struct PageRow {
     pub open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<PageHeading>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_id: Option<String>,
+    /// Every id the block is reached by: its anchors, then its explicit id when no anchor
+    /// already names it (glyph-core's index, `push_block_anchors`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,7 +34,7 @@ pub struct PageHeading {
 
 impl PageRow {
     fn new(start: u32, end: u32, kind: &'static str) -> Self {
-        Self { start, end, kind, open: false, heading: None, block_id: None }
+        Self { start, end, kind, open: false, heading: None, block_ids: Vec::new() }
     }
 }
 
@@ -160,7 +162,14 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         id: d.resolve_id().map(|id| id.into_owned()),
                     });
                 }
-                _ => row.block_id = b.id().map(|id| id.as_str().to_owned()),
+                _ => {
+                    row.block_ids = b.anchors().map(|a| a.id().to_owned()).collect();
+                    if let Some(id) = b.id().filter(|id| id.origin() == IdOrigin::Explicit)
+                        && !row.block_ids.iter().any(|a| a == id.as_str())
+                    {
+                        row.block_ids.push(id.as_str().to_owned());
+                    }
+                }
             }
         }
         if depth >= MAX_DEPTH {
@@ -315,26 +324,29 @@ mod tests {
         assert!(unlisted.is_empty() && unseen.is_empty(), "not in KINDS (first row): {unlisted:?}\nin KINDS, on no row: {unseen:?}");
     }
 
-    /// Each heading row's level, text and id, and each block's id, as asciidoctor gives them
-    /// (`asciidoctor -s` 2.0.26: `_details`, `a1`, `b1`, `s2`, `_free`, `x2`).
+    /// Each heading row's level, text and id, as asciidoctor gives them (`asciidoctor -s`
+    /// 2.0.26: `_details`, `s2`, `_free`), and every id a block row is reached by: its anchors,
+    /// then its explicit id when no anchor already names it (glyph-core's index,
+    /// `push_block_anchors`).
     #[test]
     fn a_heading_row_carries_its_heading_and_a_block_row_its_id() {
         let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().unwrap_or_else(|e| panic!("{e}"));
-        let source = "= Doc *T*\n\n== Details\n\n[[a1]]\nPara one.\n\n[#b1]\n----\ncode\n----\n\n[#s2]\n== *Bold* and `code`\n\n[discrete]\n=== Free\n\n[[x1]]\n[[x2]]\nTwo anchors.\n";
+        let source = "= Doc *T*\n\n== Details\n\n[[a1]]\nPara one.\n\n[#b1]\n----\ncode\n----\n\n[#s2]\n== *Bold* and `code`\n\n[discrete]\n=== Free\n\n[[x1]]\n[[x2]]\nTwo anchors.\n\n[#y1]\n[[y2]]\nAn id and an anchor.\n";
         let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("{e}"));
         let got: Vec<String> = page_rows(&parsed, source, None)
             .into_iter()
-            .filter(|r| r.heading.is_some() || r.block_id.is_some())
+            .filter(|r| r.heading.is_some() || !r.block_ids.is_empty())
             .map(|r| serde_json::to_string(&r).unwrap_or_default())
             .collect();
         let want = [
             r#"{"start":1,"end":1,"kind":"heading","heading":{"level":0,"text":"Doc T"}}"#,
             r#"{"start":3,"end":3,"kind":"heading","heading":{"level":1,"text":"Details","id":"_details"}}"#,
-            r#"{"start":5,"end":6,"kind":"paragraph","blockId":"a1"}"#,
-            r#"{"start":8,"end":11,"kind":"code","blockId":"b1"}"#,
+            r#"{"start":5,"end":6,"kind":"paragraph","blockIds":["a1"]}"#,
+            r#"{"start":8,"end":11,"kind":"code","blockIds":["b1"]}"#,
             r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"}}"#,
             r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
-            r#"{"start":19,"end":21,"kind":"paragraph","blockId":"x2"}"#,
+            r#"{"start":19,"end":21,"kind":"paragraph","blockIds":["x1","x2"]}"#,
+            r#"{"start":23,"end":25,"kind":"paragraph","blockIds":["y1","y2"]}"#,
         ];
         assert_eq!(got, want);
     }
