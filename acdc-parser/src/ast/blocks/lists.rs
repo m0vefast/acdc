@@ -158,6 +158,18 @@ impl<'doc> ListItemRef<'doc> {
     pub fn checked(self) -> Option<ListItemCheckedStatus> {
         self.node.checked.clone()
     }
+
+    /// Where the marker is written in the source.
+    #[must_use]
+    pub fn marker_location(self) -> Option<LocationRef<'doc>> {
+        self.node.marker_location.as_ref().map(LocationRef::from)
+    }
+
+    /// Where the checklist box is written in the source; `None` for an item without one.
+    #[must_use]
+    pub fn checkbox_location(self) -> Option<LocationRef<'doc>> {
+        self.node.checkbox_location.as_ref().map(LocationRef::from)
+    }
 }
 
 impl<'doc> DescriptionListItemRef<'doc> {

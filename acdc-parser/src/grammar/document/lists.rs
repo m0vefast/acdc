@@ -56,6 +56,9 @@ pub(super) fn ordinary_list<'a>(
         |items, visit| {
             for item in items {
                 visit(&mut item.location);
+                for place in [&mut item.marker_location, &mut item.checkbox_location].into_iter().flatten() {
+                    visit(place);
+                }
                 for node in &mut item.principal {
                     location_walk::walk_inline_locations_mut(node, visit);
                 }
@@ -335,7 +338,7 @@ fn list_item<'a>(
     let head = document_parser::ordinary_item_head(text, state, from)?;
     let rest: Vec<(usize, &str)> = head.rest.iter().map(|&(at, line)| (from + at, line)).collect();
     let principal = folded_principal(state, (from + head.first.0, head.first.1), &rest, false, metadata)?;
-    let ItemHead { checked, marker, marker_start, after_marker, end: first_line_end, .. } = head;
+    let ItemHead { checked, check_start, marker, marker_start, after_marker, end: first_line_end, .. } = head;
     let empty = head.first.1.is_empty() && head.rest.is_empty();
     let rest_start = from + first_line_end + content[from + first_line_end..to].len()
         - content[from + first_line_end..to].trim_start_matches('\n').len();
@@ -361,6 +364,8 @@ fn list_item<'a>(
         level,
         marker,
         checked,
+        marker_location: Some(state.create_location(from + marker_start, from + after_marker - 1)),
+        checkbox_location: check_start.map(|at| state.create_location(from + at, from + at + 2)),
         location: state.create_location(from + marker_start, end),
     })
 }
@@ -369,6 +374,8 @@ fn list_item<'a>(
 /// text, positions local to the item's span.
 pub(in crate::grammar) struct ItemHead<'a> {
     pub(super) checked: Option<ListItemCheckedStatus>,
+    /// Where the checklist box (`[ ]`, `[x]`, `[*]`) is written.
+    pub(super) check_start: Option<usize>,
     pub(super) marker: &'a str,
     pub(super) marker_start: usize,
     pub(super) after_marker: usize,
