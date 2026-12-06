@@ -4,7 +4,7 @@
 
 use crate::InlineTextTransform;
 use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, ElementIdRef, IdOrigin, InlineKind, ListItemRef, LocationRef, ReferencesRef, TableRowRef};
-use acdc_parser::{ColumnStyle, IncludeDirective, WarningKind};
+use acdc_parser::{ColumnStyle, WarningKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -105,7 +105,7 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
         }
     }
     let line_starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
-    let includes = Includes { all: parsed.include_directives(), source, line_starts: &line_starts };
+    let includes = Includes { source, line_starts: &line_starts };
     collect(doc.blocks(), &mut out, 0, refs, &includes, true);
     for row in &mut out {
         if let Some(span) = row.span.take() {
@@ -295,9 +295,8 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
             BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, includes, inline),
             BlockKind::Table(t) => {
                 let mut previous: Option<usize> = None;
-                let mut after = b.location().start().line() as usize;
                 for row in t.header().into_iter().chain(t.rows()).chain(t.footer()) {
-                    if let Some((start, end, span)) = row_span(row, includes, &mut after).filter(|_| own) {
+                    if let Some((start, end, span)) = row_span(row, includes).filter(|_| own) {
                         // A row stops where the next row of its table starts (`|a |b` in a
                         // one-column table writes two rows on one line).
                         if let Some(before) = previous.and_then(|at| out[at].span.as_mut()) {
@@ -335,29 +334,23 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
 /// A table row's lines and bytes: from its first cell's opener to the end of the last cell
 /// content written (an empty cell's content stands just past its separator). None for a row
 /// with no cell, which the table does not draw.
-fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>, after: &mut usize) -> Option<(u32, u32, RowSpan)> {
+fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>) -> Option<(u32, u32, RowSpan)> {
     let mut found: Option<(u32, u32, RowSpan)> = None;
     for cell in row.cells() {
         let (content, spec) = (cell.location(), cell.spec_location());
-        let at = |p: acdc_parser::ast::PositionRef<'_>| (p.line(), includes.byte_at(p.line(), p.column()));
-        let opener = spec.start().include_chain().is_none().then(|| at(spec.start()));
-        if let Some((line, _)) = opener {
-            *after = (*after).max(line as usize);
-        }
         // Content an include brought in stands on its `include::` line, the whole line.
-        let (first, (last_line, end, inclusive)) = match content.start().include_chain().map(|mut chain| chain.next()) {
-            Some(target) => {
-                let Some(line) = target.and_then(|target| includes.directive_line(target, after)) else { continue };
-                let (from, to) = includes.line_span(line);
-                ((line as u32, from), (line as u32, to, false))
-            }
-            None => {
-                let empty = content.absolute_end() < content.absolute_start();
-                let last = if empty { (content.start().line(), at(content.start()).1, false) } else { (content.end().line(), at(content.end()).1, true) };
-                (at(content.start()), last)
-            }
+        let start_of = |p: acdc_parser::ast::PositionRef<'_>| match p.include_line() {
+            Some(line) => (line, includes.line_span(line as usize).0),
+            None => (p.line(), includes.byte_at(p.line(), p.column())),
         };
-        let (first_line, start) = opener.filter(|o| o.1 <= first.1).unwrap_or(first);
+        let opener = start_of(spec.start());
+        let first = start_of(content.start());
+        let (last_line, end, inclusive) = match content.end().include_line() {
+            _ if content.absolute_end() < content.absolute_start() => (first.0, first.1, false),
+            Some(line) => (line, includes.line_span(line as usize).1, false),
+            None => (content.end().line(), includes.byte_at(content.end().line(), content.end().column()), true),
+        };
+        let (first_line, start) = if opener.1 <= first.1 { opener } else { first };
         found = Some(match found {
             None => (first_line, last_line, RowSpan { start, end, inclusive, next: None }),
             Some((s, e, span)) => {
@@ -370,22 +363,13 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>, after: &mut usize) ->
     found
 }
 
-/// The file's include directives and lines, for the places of what they brought in.
+/// The file's lines, for the places of what is written in it and what its includes brought in.
 struct Includes<'a> {
-    all: &'a [IncludeDirective],
     source: &'a str,
     line_starts: &'a [usize],
 }
 
 impl Includes<'_> {
-    /// The line of the first directive naming `target` at or after line `after`, which moves
-    /// past it: a file included twice is read at each directive in turn.
-    fn directive_line(&self, target: &str, after: &mut usize) -> Option<usize> {
-        let line = self.all.iter().find(|d| d.target == target && d.line >= *after)?.line;
-        *after = line + 1;
-        Some(line)
-    }
-
     /// The byte of a line and column (characters, 1-based). A place's line and column are where
     /// it is written; its absolute offset counts the text as the parser read it
     /// (`SourcePositions::input_byte`).

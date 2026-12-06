@@ -2,7 +2,7 @@ use crate::{Location, Position};
 
 /// A source span with inclusive endpoints.
 ///
-/// Equality compares byte offsets, endpoint positions, and include chains.
+/// Equality compares byte offsets, endpoint positions, include chains, and include lines.
 ///
 /// Positions use the original source coordinates. Resolve the original
 /// file through [`crate::ParseResult::resolve_location`] for a parsed node.
@@ -52,7 +52,7 @@ impl<'doc> LocationRef<'doc> {
 
 /// A position in its original source context.
 ///
-/// Equality compares line, column, and the complete include chain by value.
+/// Equality compares line, column, the complete include chain by value, and the include line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PositionRef<'doc> {
     position: &'doc Position,
