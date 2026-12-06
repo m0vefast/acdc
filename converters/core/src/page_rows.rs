@@ -23,6 +23,24 @@ pub struct PageRow {
     /// then the inline anchors of a paragraph's text in document order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_ids: Vec<String>,
+    /// A table row's place, to the character: the page draws the row there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<PagePlace>,
+    #[serde(skip)]
+    span: Option<RowSpan>,
+}
+
+/// A table row's bytes while the rows are collected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowSpan {
+    /// Its first cell's opener.
+    start: usize,
+    /// Its cells' content ends here: past the byte at `end` when `inclusive`, else at `end`
+    /// (an empty cell's content stands just past its separator).
+    end: usize,
+    inclusive: bool,
+    /// Where the next row of its table starts.
+    next: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,9 +51,25 @@ pub struct PageHeading {
     pub id: Option<String>,
 }
 
+/// From `start` to `end` (exclusive), as the page counts them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PagePlace {
+    pub start: PagePoint,
+    pub end: PagePoint,
+}
+
+/// A point of the file: its line (1-based), its column in characters (1-based) and its offset
+/// in UTF-16 code units, the units of a JavaScript string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PagePoint {
+    pub line: u32,
+    pub column: u32,
+    pub offset: u32,
+}
+
 impl PageRow {
     fn new(start: u32, end: u32, kind: &'static str) -> Self {
-        Self { start, end, kind, open: false, heading: None, block_ids: Vec::new() }
+        Self { start, end, kind, open: false, heading: None, block_ids: Vec::new(), place: None, span: None }
     }
 }
 
@@ -68,6 +102,12 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
         }
     }
     collect(doc.blocks(), &mut out, 0, refs, true);
+    let line_starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    for row in &mut out {
+        if let Some(span) = row.span.take() {
+            row.place = Some(place_of(span, source, &line_starts));
+        }
+    }
     // acdc warns at the opening delimiter of each block left unclosed; that block is the
     // innermost delimited row holding the delimiter's line (its ancestors start before it).
     for warning in parsed.warnings() {
@@ -247,9 +287,16 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
             BlockKind::Sidebar(d) => collect(d.blocks(), out, depth, refs, inline),
             BlockKind::Quote(d) => collect(d.blocks(), out, depth, refs, inline),
             BlockKind::Table(t) => {
+                let mut previous: Option<usize> = None;
                 for row in t.header().into_iter().chain(t.rows()).chain(t.footer()) {
-                    if let Some((start, end)) = row_lines(row) {
-                        out.push(PageRow::new(start, end, "tableRow"));
+                    if let Some((start, end, span)) = row_span(row).filter(|_| own) {
+                        // A row stops where the next row of its table starts (`|a |b` in a
+                        // one-column table writes two rows on one line).
+                        if let Some(before) = previous.and_then(|at| out[at].span.as_mut()) {
+                            before.next = Some(span.start);
+                        }
+                        previous = Some(out.len());
+                        out.push(PageRow { span: Some(span), ..PageRow::new(start, end, "tableRow") });
                     }
                     for cell in row.cells() {
                         collect(cell.blocks(), out, depth, refs, cell.style() == Some(ColumnStyle::AsciiDoc));
@@ -277,18 +324,50 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
     }
 }
 
-/// A table row's lines: from its first cell's opener to the last line a cell's content is
-/// written on (an empty cell's content stands just past its separator). None for a row with
-/// no cell, which the table does not draw.
-fn row_lines(row: TableRowRef<'_>) -> Option<(u32, u32)> {
-    let mut lines: Option<(u32, u32)> = None;
+/// A table row's lines and bytes: from its first cell's opener to the end of the last cell
+/// content written (an empty cell's content stands just past its separator). None for a row
+/// with no cell, which the table does not draw.
+fn row_span(row: TableRowRef<'_>) -> Option<(u32, u32, RowSpan)> {
+    let mut found: Option<(u32, u32, RowSpan)> = None;
     for cell in row.cells() {
-        let content = cell.location();
-        let last = if content.absolute_end() < content.absolute_start() { content.start() } else { content.end() };
-        let first = cell.spec_location().start().line().min(content.start().line());
-        lines = Some(lines.map_or((first, last.line()), |(s, e)| (s.min(first), e.max(last.line()))));
+        let (content, spec) = (cell.location(), cell.spec_location());
+        // Cells an include brought in stand on no line of this file.
+        if content.start().include_chain().is_some() || spec.start().include_chain().is_some() {
+            continue;
+        }
+        let empty = content.absolute_end() < content.absolute_start();
+        let (last_line, end, inclusive) = if empty { (content.start().line(), content.absolute_start(), false) } else { (content.end().line(), content.absolute_end(), true) };
+        let (first_line, start) = if spec.absolute_start() <= content.absolute_start() { (spec.start().line(), spec.absolute_start()) } else { (content.start().line(), content.absolute_start()) };
+        found = Some(match found {
+            None => (first_line, last_line, RowSpan { start, end, inclusive, next: None }),
+            Some((s, e, span)) => {
+                let later = (end, inclusive) > (span.end, span.inclusive);
+                let span = RowSpan { start: span.start.min(start), end: if later { end } else { span.end }, inclusive: if later { inclusive } else { span.inclusive }, next: None };
+                (s.min(first_line), e.max(last_line), span)
+            }
+        });
     }
-    lines
+    found
+}
+
+/// A table row's place: from its first cell's opener to the end of its last line, or to where
+/// the next row of its table starts when that is sooner.
+fn place_of(span: RowSpan, source: &str, line_starts: &[usize]) -> PagePlace {
+    let content_end = if span.inclusive { source[span.end..].chars().next().map_or(span.end, |c| span.end + c.len_utf8()) } else { span.end };
+    let line_end = source[content_end..].find('\n').map_or(source.len(), |at| content_end + at);
+    let end = span.next.map_or(line_end, |next| line_end.min(next));
+    PagePlace { start: point_at(span.start, source, line_starts), end: point_at(end, source, line_starts) }
+}
+
+fn point_at(byte: usize, source: &str, line_starts: &[usize]) -> PagePoint {
+    let line = line_starts.partition_point(|&s| s <= byte);
+    let from = line_starts[line - 1];
+    let units = |s: &str| u32::try_from(s.encode_utf16().count()).unwrap_or(u32::MAX);
+    PagePoint {
+        line: u32::try_from(line).unwrap_or(u32::MAX),
+        column: u32::try_from(source[from..byte].chars().count() + 1).unwrap_or(u32::MAX),
+        offset: units(&source[..byte]),
+    }
 }
 
 fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, inline: bool) {
@@ -569,6 +648,56 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    type Point = (u32, u32, u32);
+
+    /// Each table row's place, as (line, column, UTF-16 offset) from and to (exclusive). Every
+    /// number is counted by hand from the source: offsets are UTF-16 code units from the start
+    /// of the file, columns are characters from the start of the line, both before the point.
+    #[test]
+    fn a_table_rows_place_runs_from_its_first_opener_to_the_end_of_its_last_line() {
+        let cases: &[(&str, &str, &[(Point, Point)])] = &[
+            // Line 2 starts at 5 ("|===\n"); its `\n` is at 10; line 4 starts at 12, its `\n` at 17.
+            ("two rows", "|===\n|a |b\n\n|c |d\n|===\n", &[((2, 1, 5), (2, 6, 10)), ((4, 1, 12), (4, 6, 17))]),
+            // "|中文 |😀x" is 7 characters, 8 UTF-16 units (😀 is 2): its `\n` is at 5 + 8 = 13, column 8.
+            ("CJK and an emoji", "|===\n|中文 |😀x\n|===\n", &[((2, 1, 5), (2, 8, 13))]),
+            // One column: "|a |b" on line 3 (starts at 14) is two rows; the second opens at 17,
+            // column 4, where the first stops; line 3's `\n` is at 19.
+            ("two rows on one line", "[cols=1]\n|===\n|a |b\n|===\n", &[((3, 1, 14), (3, 4, 17)), ((3, 4, 17), (3, 6, 19))]),
+            // `[cols="1,1"]` is 12 characters: line 3 starts at 18 with the `2+|` specifier, its
+            // `\n` at 25; line 4 starts at 26, its `\n` at 31.
+            ("a specifier opens the row", "[cols=\"1,1\"]\n|===\n2+|wide\n|a |b\n|===\n", &[((3, 1, 18), (3, 8, 25)), ((4, 1, 26), (4, 6, 31))]),
+            // Rows of empty cells stand on their openers' lines: 2 (5..8), 4 (10..15), 6 (17..20).
+            ("empty rows, first and in the middle", "|===\n| |\n\n|a |b\n\n| |\n|===\n", &[((2, 1, 5), (2, 4, 8)), ((4, 1, 10), (4, 6, 15)), ((6, 1, 17), (6, 4, 20))]),
+            // `[%header%footer]` is 16 characters: lines 3, 5 and 7 start at 22, 26 and 30.
+            ("a header and a footer", "[%header%footer]\n|===\n|h\n\n|b\n\n|f\n|===\n", &[((3, 1, 22), (3, 3, 24)), ((5, 1, 26), (5, 3, 28)), ((7, 1, 30), (7, 3, 32))]),
+            // An unclosed table at the end of a file with no newline: the row runs to its end, 10.
+            ("no newline at the end", "|===\n|a |b", &[((2, 1, 5), (2, 6, 10))]),
+            // The outer row opens at `a|` (line 3, 17) and runs to the end of the nested table's
+            // closing line 7 (its `\n` at 41); the nested row is line 6, 34..36.
+            ("a nested table", "[cols=\"1a\"]\n|===\na|\n[cols=1]\n!===\n!x\n!===\n|===\n", &[((3, 1, 17), (7, 5, 41)), ((6, 1, 34), (6, 3, 36))]),
+            // A cross reference to a place after the table does not reach past the row: line 2's
+            // "|see <<later>> |b" is 17 characters, its `\n` at 22.
+            ("a cross reference out of the table", "|===\n|see <<later>> |b\n|===\n\n[[later]]\nLater.\n", &[((2, 1, 5), (2, 18, 22))]),
+        ];
+        let options = Options::builder().build().unwrap_or_else(|e| panic!("options: {e}"));
+        let mut failed = Vec::new();
+        for (name, source, want) in cases {
+            let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+            let got: Vec<(Point, Point)> = page_rows(&parsed, source, None)
+                .into_iter()
+                .filter(|r| r.kind == "tableRow")
+                .map(|r| {
+                    let p = r.place.unwrap_or_else(|| panic!("{name}: a table row with no place"));
+                    ((p.start.line, p.start.column, p.start.offset), (p.end.line, p.end.column, p.end.offset))
+                })
+                .collect();
+            if got != *want {
+                failed.push(format!("{name}: {source:?}\n  want {want:?}\n  got  {got:?}"));
+            }
+        }
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
     }
 }
