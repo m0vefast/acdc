@@ -131,26 +131,11 @@
         {
           "name": "text",
           "type": "string",
-          "value": "C++ deprecated: ",
+          "value": "C++ deprecated: {cxx}",
           "location": [
             {
               "line": 7,
               "col": 1
-            },
-            {
-              "line": 7,
-              "col": 16
-            }
-          ]
-        },
-        {
-          "name": "raw",
-          "type": "string",
-          "value": "C++",
-          "location": [
-            {
-              "line": 7,
-              "col": 17
             },
             {
               "line": 7,

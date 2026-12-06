@@ -19,7 +19,7 @@ use acdc_parser::{
     Substitution, TocEntry,
     ast::{
         AttributeValueRef, AttributesRef, ContentRef, DocumentAttributesRef, DocumentRef,
-        ElementIdRef,
+        ElementIdRef, SourceRef,
     },
 };
 
@@ -58,6 +58,9 @@ mod toc;
 mod video;
 
 pub(crate) use csp::CspFeatures;
+pub use callouts::guard_cuts;
+pub use document::{doctitle, head_meta};
+pub use list::ordered_list_class_and_type;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
 pub use html_visitor::uses_stem;
@@ -280,8 +283,30 @@ impl<'a> Converter<'a> {
         options: &RenderOptions,
         diagnostics: &mut Diagnostics<'_>,
     ) -> Result<(), Error> {
-        let document = doc;
-        let converter = Converter {
+        let mut traversal = TraversalContext::new(doc.attributes());
+        let mut visitor = HtmlVisitor::new(
+            writer,
+            Rc::new(self.for_document(doc)),
+            options.clone(),
+            diagnostics.reborrow(),
+        );
+        acdc_converters_core::visitor::DocumentVisitor::visit_document(
+            &mut visitor,
+            &mut traversal,
+            doc,
+        )
+    }
+
+    /// The alt texts this converter writes for `doc`'s images, read one image at a time.
+    #[must_use]
+    pub fn image_alts<'d>(&self, doc: DocumentRef<'d>) -> ImageAlts<'d> {
+        ImageAlts {
+            converter: Rc::new(self.for_document(doc)),
+        }
+    }
+
+    fn for_document<'d>(&self, document: DocumentRef<'d>) -> Converter<'d> {
+        Converter {
             toc_entries: document.toc_entries().map(TocEntry::from).collect(),
             references: document.references().into(),
             xref_guard: XrefGuard::default(),
@@ -306,19 +331,7 @@ impl<'a> Converter<'a> {
             index_catalog_counter: self.index_catalog_counter.clone(),
             index_entries: Rc::new(RefCell::new(Vec::new())),
             variant: self.variant,
-        };
-        let mut traversal = TraversalContext::new(document.attributes());
-        let mut visitor = HtmlVisitor::new(
-            writer,
-            Rc::new(converter),
-            options.clone(),
-            diagnostics.reborrow(),
-        );
-        acdc_converters_core::visitor::DocumentVisitor::visit_document(
-            &mut visitor,
-            &mut traversal,
-            document,
-        )
+        }
     }
 
     /// Convert a document to an HTML string.
@@ -344,6 +357,38 @@ impl<'a> Converter<'a> {
         let mut diagnostics = Diagnostics::new(&source, &mut warnings);
         self.convert_to_writer(doc, &mut output, options, &mut diagnostics)?;
         Ok(String::from_utf8(output)?)
+    }
+}
+
+/// A document's image alt texts as the converter writes them (`Converter::image_alts`).
+pub struct ImageAlts<'d> {
+    converter: Rc<Converter<'d>>,
+}
+
+impl<'d> ImageAlts<'d> {
+    /// The alt text written for one image where `traversal` stands (a block image when
+    /// `block`), before the attribute's quotes are encoded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the alt content fails to convert.
+    pub fn alt(
+        &self,
+        traversal: &mut TraversalContext<'d>,
+        source: SourceRef<'_>,
+        alt: Option<ContentRef<'_>>,
+        block: bool,
+    ) -> Result<String, Error> {
+        let warning_source = WarningSource::new("html");
+        let mut warnings = Vec::new();
+        let mut diagnostics = Diagnostics::new(&warning_source, &mut warnings);
+        let mut visitor = HtmlVisitor::new(
+            Vec::new(),
+            Rc::clone(&self.converter),
+            RenderOptions::default(),
+            diagnostics.reborrow(),
+        );
+        visitor.image_alt(traversal, source, alt, block)
     }
 }
 
@@ -1020,7 +1065,7 @@ fn render_pre_code<'a, W: std::io::Write>(
     source::with_source_inlines(
         content,
         attributes,
-        callouts::font_icons(traversal),
+        callouts::icons(traversal),
         source_indent,
         |inlines| {
             #[cfg(feature = "highlighting")]

@@ -76,6 +76,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             image.options(),
             image.alt(),
             None,
+            true,
         )?;
         write!(self.writer, "{markup}")?;
 
@@ -195,6 +196,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             image.options(),
             image.alt(),
             None,
+            true,
         )?;
         write!(self.writer, "{markup}")?;
 

@@ -26,6 +26,8 @@ pub struct Admonition<'a> {
     pub(crate) title: Title<'a>,
     pub(crate) location: Location,
     pub(crate) form: AdmonitionForm<'a>,
+    /// Where a paragraph admonition's `NOTE:` label is written.
+    pub(crate) label: Option<Location>,
 }
 
 /// The authored form of an admonition, independent of its semantic category.
@@ -98,6 +100,7 @@ impl<'a> Admonition<'a> {
             title: Title::default(),
             location,
             form: AdmonitionForm::Unspecified,
+            label: None,
         }
     }
 

@@ -19,19 +19,22 @@ peg::parser! {
     pub(crate) grammar inline_preprocessing(document_attributes: &DocumentAttributes<'input>, state: &InlinePreprocessorParserState<'input>) for str {
 
         pub(in crate::grammar) rule run() -> ProcessedContent<'input>
-            = content:content() {
+            = content:content() {?
+                if let Some(fault) = state.fault.take() {
+                    return Err(fault);
+                }
                 let mut source_map = take(&mut *state.source_map.borrow_mut());
                 // Mapping is not read during preprocessing, so sort once after all
                 // actions finish.
                 source_map
                     .replacements
                     .sort_by_key(|replacement| replacement.absolute_start);
-                ProcessedContent {
+                Ok(ProcessedContent {
                     text: Cow::Owned(content),
                     passthroughs: take(&mut *state.passthroughs.borrow_mut()),
                     source_map,
                     attribute_substitutions: crate::model::substitution::SubstitutionPlan::default(),
-                }
+                })
             }
 
         pub(in crate::grammar::inline_preprocessor) rule content() -> String
@@ -101,6 +104,7 @@ peg::parser! {
             = text:$monospace_pattern() {?
                 tracing::debug!(input_len = text.len(), "monospace matched");
                 if state.defer_monospace {
+                    state.take_deferred_counters(text, document_attributes);
                     state.advance(text);
                     return Ok(text.into());
                 }

@@ -336,12 +336,16 @@ end
 
 $stdout.sync = true
 $stdin.each_line do |line|
-  src = JSON.parse(line)['src']
+  request = JSON.parse(line)
+  src = request['src']
   logger = CapturingLogger.new
   Asciidoctor::LoggerManager.logger = logger
   reply = begin
     doc = Asciidoctor.load(src, safe: :unsafe, sourcemap: true)
-    JSON.generate({ 'asg' => Blocks.document(doc), 'warnings' => logger.messages })
+    out = { 'asg' => Blocks.document(doc), 'warnings' => logger.messages }
+    # The value each named document attribute holds once the document is read; nil when unset.
+    out['attributes'] = request['attributes'].to_h { |name| [name, doc.attributes[name]] } if request['attributes']
+    JSON.generate(out)
   rescue StandardError => e
     JSON.generate({ 'error' => "#{e.class}: #{e.message}".scrub })
   end

@@ -689,6 +689,11 @@ fn map_inline_macro<'a>(
             if let Some(id) = &mut image.metadata.id {
                 id.location = ctx.map_location(&id.location)?;
             }
+            if let Some(positions) = &mut image.attribute_positions {
+                for location in positions.values.values_mut().chain(positions.macro_list.iter_mut()) {
+                    *location = ctx.map_location(location)?;
+                }
+            }
         }
         InlineMacro::MenuPath(menu) => menu.location = ctx.map_location(&menu.location)?,
         InlineMacro::KeyboardShortcut(keyboard) => {
@@ -1130,25 +1135,49 @@ fn reference_pieces<'a>(
         }
     }
     let in_placeholder = |index: usize| placeholders.iter().any(|span| span.contains(&index));
-    // Source positions only grow along the text: a character starts a piece
-    // when the source breaks between the previous character and it.
     let mut from = 0;
-    for index in (1..text.len()).filter(|&index| text.is_char_boundary(index) && !in_placeholder(index)) {
-        let at = map.map_token_position(base + start + processed_at(index))?;
-        if at <= reached {
-            continue;
-        }
-        if crosses(reached, at)? {
-            push(from, index)?;
-            from = index;
-        }
-        reached = at;
-    }
+    piece_cuts(
+        text,
+        reached,
+        in_placeholder,
+        |index| map.map_token_position(base + start + processed_at(index)),
+        |low, high| crosses(low, high),
+        |cut| {
+            push(from, cut)?;
+            from = cut;
+            Ok(())
+        },
+    )?;
     if from == 0 && !moved {
         return Ok(None);
     }
     push(from, text.len())?;
     Ok(Some(nodes))
+}
+
+/// Where a text is cut after its first piece, in order (`cut`): source positions only grow
+/// along the text, and a character starts a piece when the source breaks (`crosses`) between
+/// the place last reached and its own (`place`). A character `joined` to the one before it
+/// starts none.
+pub(super) fn piece_cuts(
+    text: &str,
+    mut reached: usize,
+    joined: impl Fn(usize) -> bool,
+    mut place: impl FnMut(usize) -> Result<usize, Error>,
+    mut crosses: impl FnMut(usize, usize) -> Result<bool, Error>,
+    mut cut: impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for index in (1..text.len()).filter(|&index| text.is_char_boundary(index) && !joined(index)) {
+        let at = place(index)?;
+        if at <= reached {
+            continue;
+        }
+        if crosses(reached, at)? {
+            cut(index)?;
+        }
+        reached = at;
+    }
+    Ok(())
 }
 
 /// Where each byte of a node's text stands in the processed text it was read

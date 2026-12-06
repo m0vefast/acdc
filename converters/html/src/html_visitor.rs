@@ -579,9 +579,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         }
 
         self.render_document_metadata()?;
-        if let Some(header) = document.header() {
-            self.render_header_metadata(header)?;
-        }
+        self.render_header_metadata(document)?;
 
         // Render stylesheet and webfonts (skipped when :!stylesheet: is set)
         self.render_stylesheet(dark_mode)?;

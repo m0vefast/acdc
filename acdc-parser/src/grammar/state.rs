@@ -13,7 +13,8 @@ use bitflags::bitflags;
 use bumpalo::Bump;
 
 use crate::{
-    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributeValue, DocumentAttributes, Error, Footnote,
+    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributeAssignment, DocumentAttributeValue,
+    DocumentAttributes, Error, Footnote,
     FootnoteDefinition, Location, Options, Passthrough, SourceLocation, TocEntry, Warning,
     WarningKind, XrefCaptionLabel, XrefSignifier,
     document_attribute::{
@@ -30,6 +31,17 @@ use crate::{
     },
     warning::WarningCollection,
 };
+
+fn assigned_text(assignment: &DocumentAttributeAssignment<'_>) -> Option<String> {
+    match assignment {
+        DocumentAttributeAssignment::Set(value) => {
+            let mut text = String::new();
+            let _ = value.write_text(&mut text);
+            Some(text)
+        }
+        DocumentAttributeAssignment::Unset => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct XrefCaptionLabelSnapshot<'a> {
@@ -97,6 +109,8 @@ pub(crate) struct ParserState<'a> {
     pub(super) untitled_header_entries: Option<UntitledHeaderEntries<'a>>,
     /// A titled document's header attributes, as the header left them.
     pub(super) header_attributes: Option<Rc<DocumentAttributes<'a>>>,
+    /// Each attribute the header defined and the line that defined it, in source order.
+    pub(super) header_definitions: Vec<(&'a str, Location)>,
     /// Every `doctitle` entry applied, in source order (DECISIONS 368).
     pub(super) doctitle_entries: Vec<DoctitleEntry>,
     /// The `doctitle` the title line set (parser.rb:157-160).
@@ -249,6 +263,14 @@ pub(super) enum InputOrigin {
     Derived,
 }
 
+/// The references a parse substituted: each one's buffer range, and the first that could not
+/// be read, with why.
+#[derive(Debug, Default)]
+pub(crate) struct ReferenceSpans {
+    placed: Vec<Range<usize>>,
+    lost: Option<(Box<SourceLocation>, &'static str)>,
+}
+
 /// Why a counter reference has no place in the preprocessed buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unplaced {
@@ -263,7 +285,9 @@ impl InputOrigin {
         match self {
             Self::Buffer => Ok(local),
             Self::Content(origin, outer) => outer.to_buffer(origin.to_source(local)),
-            Self::Mapped(map, outer) => outer.to_buffer(map.map_position(local).map_err(|_| Unplaced::Lost)?),
+            Self::Mapped(map, outer) => {
+                outer.to_buffer(map.place(local).map_err(|_| Unplaced::Lost)?.ok_or(Unplaced::Substituted)?)
+            }
             Self::Derived => Err(Unplaced::Substituted),
         }
     }
@@ -962,7 +986,37 @@ impl<'a> ParserState<'a> {
             });
             self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref(), in_header);
         }
+        if in_header {
+            self.define_in_header(key.as_ref(), &location);
+        }
         Some(DocumentAttribute::accepted(key, applied, location))
+    }
+
+    /// Record that the header line at `location` defines `name`.
+    pub(super) fn define_in_header(&mut self, name: &str, location: &Location) {
+        let name = self.intern_str(name);
+        let seen = self.header_definitions.iter().any(|(defined, at)| {
+            *defined == name && at.absolute_start == location.absolute_start
+        });
+        if !seen {
+            self.header_definitions.push((name, location.clone()));
+        }
+    }
+
+    /// The explicit assignments now (the value's text; `None` for an unset), for
+    /// [`Self::define_changed_in_header`].
+    pub(super) fn header_assignments(&self) -> Vec<(String, Option<String>)> {
+        self.document_attributes.assignments().map(|(name, assignment)| (name.to_string(), assigned_text(assignment))).collect()
+    }
+
+    /// Record every attribute whose assignment differs from `before` as defined at `location`.
+    pub(super) fn define_changed_in_header(&mut self, before: &[(String, Option<String>)], location: &Location) {
+        let now = self.header_assignments();
+        for (name, value) in now {
+            if !before.iter().any(|(was, prior)| *was == name && *prior == value) {
+                self.define_in_header(&name, location);
+            }
+        }
     }
 
     pub(crate) fn warn_unsupported_compat_mode(&self, location: Option<Location>) {
@@ -1016,6 +1070,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: None,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(options.document_attributes.clone()),
@@ -1084,6 +1139,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: None,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(DocumentAttributes::empty()),
@@ -1147,6 +1203,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: parent.body_reftext_source,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::clone(&parent.document_attributes),
@@ -1367,6 +1424,61 @@ impl<'a> ParserState<'a> {
                 None
             }
         }
+    }
+
+    /// Record where each reference `map` substituted stands in the preprocessed buffer. Text
+    /// already substituted has no place there: its references were recorded where they stood.
+    pub(super) fn record_references(&self, map: &super::inline_preprocessor::SourceMap) -> Result<(), Error> {
+        map.for_each_reference(&mut |start, end| self.record_reference(start..end))
+    }
+
+    /// Record a reference substituted at `span` of this state's input; one that lost its place
+    /// is kept to fail the parse (`reference_locations`).
+    pub(super) fn record_reference(&self, span: Range<usize>) {
+        let last = span.end.saturating_sub(1).max(span.start);
+        let placed = self.origin.to_buffer(span.start).and_then(|start| Ok(start..self.origin.to_buffer(last)? + 1));
+        let mut counters = self.counters.borrow_mut();
+        let recorded = &mut counters.references;
+        match placed {
+            Ok(buffer) => recorded.placed.push(buffer),
+            Err(Unplaced::Substituted) => {}
+            Err(Unplaced::Lost) => {
+                if recorded.lost.is_none() {
+                    recorded.lost = Some((
+                        Box::new(self.create_error_source_location(self.create_location(span.start, last))),
+                        "attribute reference lost its place in the source",
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Fail the parse (`reference_locations`) for references at `location` that could not be read.
+    pub(super) fn fail_references(&self, location: &Location, why: &'static str) {
+        let mut counters = self.counters.borrow_mut();
+        if counters.references.lost.is_none() {
+            counters.references.lost = Some((Box::new(self.create_error_source_location(location.clone())), why));
+        }
+    }
+
+    /// The references this parse substituted as locations in the preprocessed buffer, in
+    /// order, each once. Asked of the document's own state once its parse returned. A
+    /// reference that lost its place fails the parse: its text cannot be told from the
+    /// author's.
+    pub(crate) fn reference_locations(&self) -> Result<Vec<Location>, Error> {
+        let mut counters = self.counters.borrow_mut();
+        let recorded = &mut counters.references;
+        if let Some((lost, why)) = recorded.lost.take() {
+            return Err(Error::Parse(lost, why.to_string()));
+        }
+        let mut spans = std::mem::take(&mut recorded.placed);
+        spans.sort_unstable_by_key(|span| (span.start, span.end));
+        spans.dedup();
+        Ok(spans
+            .into_iter()
+            .filter(|span| span.start < span.end)
+            .map(|span| self.create_location(span.start, crate::grammar::utf8_utils::safe_decrement_offset(self.input, span.end)))
+            .collect())
     }
 
     pub(super) fn counter_source(&self) -> CounterSource {

@@ -195,7 +195,7 @@ pub(super) fn resolve_title<'a>(
             if state.options.compatibility_mode == CompatibilityMode::Draft
                 && source.quote != AttributeQuote::Single =>
         {
-            literal_attribute_inlines(state, &source)
+            literal_attribute_inlines(state, &source)?
         }
         TitleSource::Attribute(source) => process_attribute_inlines(state, &source)?,
     };
@@ -205,21 +205,60 @@ pub(super) fn resolve_title<'a>(
 fn literal_attribute_inlines<'a>(
     state: &ParserState<'a>,
     source: &ResolvedContentAttribute<'a>,
-) -> Vec<InlineNode<'a>> {
+) -> Result<Vec<InlineNode<'a>>, Error> {
     if source.text.is_empty() {
-        Vec::new()
-    } else {
-        vec![InlineNode::RawText(crate::Raw {
-            metadata: None,
-            content: source.text,
-            location: state.create_block_location(
-                source.source_range.start,
-                source.source_range.end,
-                0,
-            ),
-            subs: vec![Substitution::SpecialChars],
-        })]
+        return Ok(Vec::new());
     }
+    state.record_references(&source.source_map)?;
+    let raw = |content: &'a str, range: std::ops::Range<usize>| {
+        InlineNode::RawText(crate::Raw {
+            metadata: None,
+            content,
+            location: state.create_block_location(range.start, range.end, 0),
+            subs: vec![Substitution::SpecialChars],
+        })
+    };
+    Ok(match reference_pieces(source)? {
+        Some(pieces) => pieces.into_iter().map(|(text, range)| raw(&source.text[text], range)).collect(),
+        None => vec![raw(source.text, source.source_range.clone())],
+    })
+}
+
+/// A literal attribute value cut where the source breaks, as the inline text is
+/// (`location_mapping::piece_cuts`): each piece is the source's own bytes or the whole text one
+/// reference drew, with the source it stands for (`(value bytes, source bytes)`). `None` when
+/// the source does not break inside the value.
+fn reference_pieces(source: &ResolvedContentAttribute<'_>) -> Result<Option<Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>, Error> {
+    let map = &source.source_map;
+    let text = source.text;
+    let crosses = |low: usize, high: usize| -> Result<bool, Error> {
+        let mut found = false;
+        map.for_each_piece_boundary(&mut |cut| found |= cut > low && cut <= high)?;
+        Ok(found)
+    };
+    let piece = |from: usize, to: usize| -> Result<_, Error> {
+        let last = text[from..to].chars().next_back().map_or(1, char::len_utf8);
+        Ok((from..to, map.map_token_position(from)?..map.map_end_position(to - last)? + 1))
+    };
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    super::super::location_mapping::piece_cuts(
+        text,
+        map.map_token_position(0)?,
+        |_| false,
+        |index| map.map_token_position(index),
+        crosses,
+        |cut| {
+            pieces.push(piece(from, cut)?);
+            from = cut;
+            Ok(())
+        },
+    )?;
+    if from == 0 {
+        return Ok(None);
+    }
+    pieces.push(piece(from, text.len())?);
+    Ok(Some(pieces))
 }
 
 fn unique(values: &mut crate::TokenAssignment<'_>) {
@@ -360,6 +399,13 @@ fn merge_attribute_metadata<'input>(
         target.named.extend(positions.named);
         target.values.extend(positions.values);
         target.lists.extend(positions.lists);
+        if positions.macro_list.is_some() {
+            target.macro_list = positions.macro_list;
+        }
+        if positions.style_list.is_some() {
+            target.style_list = positions.style_list;
+        }
+        target.option_lists.extend(positions.option_lists);
     }
     metadata.anchors.extend(attribute_metadata.anchors);
     if attribute_metadata.reftext_source.is_some() {
@@ -636,6 +682,11 @@ pub(super) fn route_media_attributes<'a>(
         }) && positional_wins(metadata, attribute.position, name, mode, true)
         {
             metadata.attributes.set(name.into(), attribute.value.into());
+            let values = &mut metadata.attribute_positions.get_or_insert_with(Default::default).values;
+            match attribute.location {
+                Some(location) => values.insert(name, location),
+                None => values.remove(name),
+            };
         }
     }
     if video
@@ -859,17 +910,15 @@ pub(super) fn parse_block_attribute_list<'input>(
         )
     };
     let mut parsed = ParsedAttributeList::default();
-    if matches!(mode, BlockAttributeMode::Block) {
-        parsed
-            .metadata
-            .attribute_positions
-            .get_or_insert_with(Default::default)
-            .lists
-            .push(if source.is_empty() {
-                state.create_empty_location(content_start + offset)
-            } else {
-                state.create_block_location(content_start, content_start + source.len(), offset)
-            });
+    let content = if source.is_empty() {
+        state.create_empty_location(content_start + offset)
+    } else {
+        state.create_block_location(content_start, content_start + source.len(), offset)
+    };
+    let positions = parsed.metadata.attribute_positions.get_or_insert_with(Default::default);
+    match mode {
+        BlockAttributeMode::Block => positions.lists.push(content),
+        BlockAttributeMode::Macro => positions.macro_list = Some(content),
     }
     let scanned = scan_block_attribute_list(&expanded.text, state.options.compatibility_mode, mode);
     for (slot, attribute) in
@@ -967,6 +1016,19 @@ pub(super) fn parse_block_attribute_list<'input>(
             }
         }
         record_attribute_position(&mut parsed.metadata, name, position);
+    }
+    // The style and the options this list wrote stand on it, brackets included.
+    if matches!(mode, BlockAttributeMode::Block) {
+        let list = state.create_block_location(content_start - 1, content_start + source.len() + 1, offset);
+        let style = parsed.metadata.style.is_some();
+        let options = parsed.metadata.options.as_slice().to_vec();
+        let positions = parsed.metadata.attribute_positions.get_or_insert_with(Default::default);
+        if style {
+            positions.style_list = Some(list.clone());
+        }
+        for option in options {
+            positions.option_lists.insert(option, list.clone());
+        }
     }
 
     parsed.finish(state, mode)
@@ -1079,7 +1141,7 @@ fn resolve_quoted_content<'a>(
         if matches!(mode, BlockAttributeMode::Block) && source.quote == AttributeQuote::Single {
             process_attribute_inlines(state, source)?
         } else {
-            literal_attribute_inlines(state, source)
+            literal_attribute_inlines(state, source)?
         };
     Ok(ContentAttribute::new(inlines))
 }
@@ -1118,7 +1180,7 @@ fn resolve_image_alt<'a>(
     if state.options.compatibility_mode == CompatibilityMode::Draft {
         return Ok(ContentAttribute::new(literal_attribute_inlines(
             state, &value,
-        )));
+        )?));
     }
     let formatted =
         matches!(source.mode, BlockAttributeMode::Block) && value.quote == AttributeQuote::Single;

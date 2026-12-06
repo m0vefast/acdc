@@ -52,7 +52,7 @@ pub use lists::{
 pub use location::*;
 pub use media::{Audio, Image, InlineImage, Source, SourceUrl, Video};
 pub(crate) use metadata::{
-    AttributePosition, BlockPrefixEvents, MacroAttributes, PositionalAttribute,
+    AttributePosition, AttributePositions, BlockPrefixEvents, MacroAttributes, PositionalAttribute,
 };
 pub use metadata::{BlockMetadata, ElementId, InlineMetadata, ReservedAttribute, Role};
 pub use section::*;
@@ -102,6 +102,12 @@ pub struct Document<'a> {
     /// A manual page's name and purpose came from its first section (Asciidoctor
     /// `parse_manpage_header`), whether or not that section has an id. Not serialized.
     pub(crate) manname_from_section: bool,
+    /// Where each attribute or counter reference the parse substituted stands, in
+    /// document order. Not serialized.
+    pub(crate) attribute_references: Vec<Location>,
+    /// Each attribute the header defines and the line that defines it, in source order.
+    /// Not serialized.
+    pub(crate) header_definitions: Vec<(&'a str, Location)>,
 }
 
 impl<'a> Document<'a> {

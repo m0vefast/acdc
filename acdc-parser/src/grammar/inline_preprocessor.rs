@@ -70,6 +70,8 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     /// Whether `current_offset` counts in `full_input`: a counter takes no value where its
     /// place is unknown.
     positioned: Cell<bool>,
+    /// A step that could not finish; `run` fails with it.
+    pub(super) fault: Cell<Option<&'static str>>,
 }
 
 impl<'a> InlinePreprocessorParserState<'a> {
@@ -113,6 +115,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
             defer_monospace: true,
             attribute_value_ranges: Vec::new(),
             counters,
+            fault: Cell::new(None),
         }
     }
 
@@ -179,6 +182,41 @@ impl<'a> InlinePreprocessorParserState<'a> {
         result
             .map(|body| format!("kbd:[{body}]"))
             .map_err(|_| "could not preprocess keyboard content")
+    }
+
+    /// Take the counters a code span left for the inline parse, in source order with the text
+    /// around it: Asciidoctor substitutes attributes over the whole text after quotes
+    /// (substitutors.rb:110-113). The span's own parse later reads them by place
+    /// (`Counters::take`); everything else this pass produces is dropped.
+    fn take_deferred_counters(&self, code: &'a str, document_attributes: &DocumentAttributes<'a>) {
+        let width = if code.starts_with("``") { 2 } else { 1 };
+        let inner = &code[width..code.len() - width];
+        if !inner.contains('{') {
+            return;
+        }
+        let start = self.get_offset() + width;
+        let scratch = Self {
+            pass_found_count: Cell::new(0),
+            passthroughs: RefCell::default(),
+            current_offset: Cell::new(start),
+            line_map: self.line_map.clone(),
+            full_input: self.full_input,
+            arena: self.arena,
+            source_map: RefCell::default(),
+            input: RefCell::new(inner),
+            substring_start_offset: Cell::new(start),
+            warnings: RefCell::default(),
+            macros_enabled: self.macros_enabled,
+            attributes_enabled: Cell::new(self.attributes_enabled.get()),
+            defer_monospace: false,
+            attribute_value_ranges: self.attribute_value_ranges.clone(),
+            counters: self.counters.clone(),
+            positioned: Cell::new(self.positioned.get()),
+            fault: Cell::new(None),
+        };
+        if inline_preprocessing::content(inner, document_attributes, &scratch).is_err() || scratch.fault.get().is_some() {
+            self.fault.set(Some("could not take the counters of a code span"));
+        }
     }
 
     fn preprocess_stem(
@@ -494,7 +532,6 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 | "plus"
                 | "pp"
                 | "cpp"
-                | "cxx"
                 | "asterisk"
                 | "backtick"
                 | "caret"
@@ -533,7 +570,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 absolute_start,
                 absolute_end,
                 placeholder.len(),
-                ProcessedKind::Passthrough,
+                ProcessedKind::ReferencePassthrough,
             );
             self.pass_found_count.set(self.pass_found_count.get() + 1);
             return placeholder;
@@ -626,6 +663,8 @@ pub(super) enum ProcessedKind {
     /// Removed leading whitespace maps to the first retained byte.
     Indentation,
     Passthrough,
+    /// An attribute reference whose value is held back as a passthrough.
+    ReferencePassthrough,
 }
 
 impl ProcessedKind {
@@ -756,6 +795,24 @@ impl SourceMap {
         }
     }
 
+    /// Visit, in source coordinates and through every earlier transformation, the start and
+    /// end of each attribute or counter reference this map substituted.
+    pub(super) fn for_each_reference(&self, visit: &mut dyn FnMut(usize, usize)) -> Result<(), Error> {
+        let place = |at: usize| match &self.origin {
+            Some(origin) => origin.map.map_token_position(at + origin.offset),
+            None => Ok(at),
+        };
+        for replacement in &self.replacements {
+            if replacement.kind.is_attribute() || replacement.kind == ProcessedKind::ReferencePassthrough {
+                visit(place(replacement.absolute_start)?, place(replacement.absolute_end)?);
+            }
+        }
+        match &self.origin {
+            Some(origin) => origin.map.for_each_reference(visit),
+            None => Ok(()),
+        }
+    }
+
     /// Return attribute-produced spans so nested parsing preserves substitution order.
     pub(super) fn attribute_value_ranges(&self, original_start: usize) -> Vec<Range<usize>> {
         let mut original_cursor = original_start;
@@ -826,6 +883,30 @@ impl SourceMap {
         ranges
     }
 
+    /// Where `pos` stands in the original text; `None` inside text a reference substituted.
+    pub(super) fn place(&self, pos: usize) -> Result<Option<usize>, Error> {
+        let signed_pos = to_signed(pos, "pos")?;
+        let mut adjustment: i32 = 0;
+        for rep in &self.replacements {
+            let rep_processed_start = to_signed(rep.absolute_start, "rep.absolute_start")? + adjustment;
+            let replacement_length = to_signed(rep.byte_len, "rep.byte_len")?;
+            if signed_pos < rep_processed_start {
+                break;
+            }
+            if signed_pos < rep_processed_start + replacement_length
+                && (rep.kind.is_attribute() || rep.kind == ProcessedKind::ReferencePassthrough)
+            {
+                return Ok(None);
+            }
+            adjustment += replacement_length - to_signed(rep.absolute_end - rep.absolute_start, "rep.span")?;
+        }
+        let mapped = self.map_local_position(pos, false)?;
+        match &self.origin {
+            Some(origin) => origin.map.place(mapped + origin.offset),
+            None => Ok(Some(mapped)),
+        }
+    }
+
     fn map_position_with_bias(&self, pos: usize, end_bias: bool) -> Result<usize, Error> {
         let mapped = self.map_local_position(pos, end_bias)?;
         if let Some(origin) = &self.origin {
@@ -872,7 +953,7 @@ impl SourceMap {
                         Ok(rep.absolute_start)
                     }
                     ProcessedKind::Escape | ProcessedKind::Indentation => Ok(rep.absolute_start),
-                    ProcessedKind::Passthrough => {
+                    ProcessedKind::Passthrough | ProcessedKind::ReferencePassthrough => {
                         let mapped_pos = signed_pos - adjustment;
                         if mapped_pos >= rep_end {
                             // The marker can be longer than the original passthrough.

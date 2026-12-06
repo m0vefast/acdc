@@ -1343,6 +1343,7 @@ peg::parser! {
                     attributes: parsed.metadata.attributes,
                     options: parsed.metadata.options,
                 },
+                attribute_positions: parsed.metadata.attribute_positions,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
             }))))
         }

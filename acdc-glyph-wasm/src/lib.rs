@@ -21,7 +21,7 @@ use std::path::Path;
 use acdc_converters_core::Converter as _;
 use acdc_converters_core::xref::{XrefDisplay, XrefGuard, resolve_reference, with_caption_prefix};
 use acdc_parser::ast::{
-    BlockKind, CaptionRef, ContentFieldRef, ContentRef, DocumentRef, InlineKind, LocationRef, ReferencesRef, StructuralRef,
+    BlockKind, CaptionRef, ContentFieldRef, ContentOwnerRef, ContentRef, DocumentRef, InlineKind, LocationRef, ReferencesRef, StructuralRef,
 };
 use acdc_parser::{
     IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind,
@@ -231,6 +231,273 @@ fn caption_prefixes(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
             Some((span_key(block.location()), prefix))
         })
         .collect()
+}
+
+/// The comment guard acdc's converter drops from each text beside a callout
+/// (`acdc_converters_html::guard_cuts`), by where the text stands: bytes cut from its start and
+/// from its end. Icons are read where each block stands, as the converter reads them.
+fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)> {
+    let mut out = HashMap::new();
+    let mut icons_on = HashSet::new();
+    let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_with_attributes(document, |attributes, node| {
+        if let acdc_converters_core::walk::Visit::Block(block) = node
+            && !matches!(block.kind(), BlockKind::DocumentAttribute(_))
+            && attributes.get("icons").is_some()
+        {
+            icons_on.insert(span_key(block.location()));
+        }
+        Ok(())
+    });
+    if icons_on.is_empty() {
+        return out;
+    }
+    for field in document.content_occurrences() {
+        let ContentOwnerRef::Structural(StructuralRef::Block(block)) = field.owner() else {
+            continue;
+        };
+        if !icons_on.contains(&span_key(block.location())) {
+            continue;
+        }
+        let inlines = field.content().inlines().collect::<Vec<_>>();
+        let Some(cuts) = acdc_converters_html::guard_cuts(&inlines, block.attributes(), true) else {
+            continue;
+        };
+        for (inline, cut) in inlines.iter().zip(cuts) {
+            if cut != (0, 0) {
+                out.insert(span_key(inline.location()), cut);
+            }
+        }
+    }
+    out
+}
+
+/// Where each attribute or counter reference acdc substituted stands
+/// (`DocumentRef::attribute_references`): acdc cuts drawn text at every reference it
+/// substitutes, so an inline standing exactly there is what that reference drew.
+fn attribute_reference_nodes(document: DocumentRef<'_>) -> HashSet<SpanKey> {
+    document.attribute_references().map(span_key).collect()
+}
+
+/// Each inline that stands for an attribute reference carries `attributeReference: true`.
+fn annotate_attribute_references(value: &mut serde_json::Value, nodes: &HashSet<SpanKey>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_attribute_references(v, nodes)),
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) != Some("block")
+                && json_span_key(map.get("location")).is_some_and(|key| nodes.contains(&key))
+            {
+                map.insert("attributeReference".to_string(), serde_json::Value::Bool(true));
+            }
+            map.values_mut().for_each(|v| annotate_attribute_references(v, nodes));
+        }
+        _ => {}
+    }
+}
+
+/// The class and `<ol type>` acdc's converter writes for each ordered list
+/// (`acdc_converters_html::ordered_list_class_and_type`), by where the list stands.
+fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
+    let mut classes = HashMap::new();
+    let mut types = HashMap::new();
+    for node in StructuralRef::Document(document).descendants() {
+        let StructuralRef::Block(block) = node else { continue };
+        let BlockKind::OrderedList(list) = block.kind() else { continue };
+        let (class, type_attr) = acdc_converters_html::ordered_list_class_and_type(list.style(), list.marker());
+        classes.insert(span_key(block.location()), class.to_string());
+        if let Some(type_attr) = type_attr {
+            types.insert(span_key(block.location()), type_attr.to_string());
+        }
+    }
+    (classes, types)
+}
+
+/// Where each image, audio and video points and each image's alt, as acdc's HTML converter writes
+/// them (`media::resolve_target`, `ImageAlts::alt`: the alt attribute's text before its quotes
+/// are encoded), by where the node stands: the attributes are read where it stands, an
+/// `AsciiDoc` cell in its own scope.
+fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_json::Value>, String> {
+    use acdc_converters_core::media::MediaKind;
+
+    let mut out = HashMap::new();
+    let mut alts = None;
+    acdc_converters_core::media::media_targets(document, |attributes, media| {
+        let mut alt = |source, alt, block| -> Result<String, String> {
+            let alts = match &mut alts {
+                Some(alts) => alts,
+                slot @ None => {
+                    let converter = acdc_converters_html::Converter::new(
+                        acdc_converters_core::Options::builder().build(),
+                        options_builder(None),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    slot.insert(converter.image_alts(document))
+                }
+            };
+            alts.alt(attributes, source, alt, block).map_err(|e| e.to_string())
+        };
+        let value = match media.kind {
+            MediaKind::BlockImage(image) => serde_json::json!({ "uri": media.uri, "alt": alt(image.source(), image.alt(), true)? }),
+            MediaKind::InlineImage(image) => serde_json::json!({ "uri": media.uri, "alt": alt(image.source(), image.alt(), false)? }),
+            MediaKind::Audio(_) => serde_json::json!({ "uri": media.uri }),
+            MediaKind::Video(_) => serde_json::json!({ "uri": media.uri, "posterUri": media.poster_uri }),
+        };
+        out.insert(span_key(media.location), value);
+        Ok::<(), String>(())
+    })?;
+    Ok(out)
+}
+
+/// Each image, audio and video carries acdc's `media`: `{ uri, alt? , posterUri? }`.
+/// Where the marker a block's drawn label stands for is written, by where the block stands:
+/// an admonition's `NOTE:` or the list that wrote its style, a collapsible block's list.
+fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    StructuralRef::Document(document)
+        .descendants()
+        .filter_map(|node| {
+            let StructuralRef::Block(block) = node else { return None };
+            let marker = match block.kind() {
+                BlockKind::Admonition(admonition) => admonition.marker(),
+                _ => block.attributes()?.option_location("collapsible"),
+            }?;
+            Some((span_key(block.location()), json_location(marker)))
+        })
+        .collect()
+}
+
+fn annotate_markers(value: &mut serde_json::Value, markers: &HashMap<SpanKey, serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_markers(v, markers)),
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
+                && map.get("name").and_then(serde_json::Value::as_str) != Some("document")
+                && let Some(found) = json_span_key(map.get("location")).and_then(|key| markers.get(&key))
+            {
+                map.insert("marker".to_string(), found.clone());
+            }
+            map.values_mut().for_each(|v| annotate_markers(v, markers));
+        }
+        _ => {}
+    }
+}
+
+fn annotate_media(value: &mut serde_json::Value, media: &HashMap<SpanKey, serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_media(v, media)),
+        serde_json::Value::Object(map) => {
+            if let Some(found) = json_span_key(map.get("location")).and_then(|key| media.get(&key))
+                && matches!(map.get("name").and_then(serde_json::Value::as_str), Some("image" | "audio" | "video"))
+            {
+                map.insert("media".to_string(), found.clone());
+            }
+            map.values_mut().for_each(|v| annotate_media(v, media));
+        }
+        _ => {}
+    }
+}
+
+/// Each text acdc's converter cuts a callout's comment guard from carries `calloutGuard`:
+/// `[bytes cut from its start, bytes cut from its end]`.
+fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanKey, (usize, usize)>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_callout_guards(v, guards)),
+        serde_json::Value::Object(map) => {
+            if let Some(&(start, end)) = json_span_key(map.get("location")).and_then(|key| guards.get(&key)) {
+                map.insert("calloutGuard".to_string(), serde_json::json!([start, end]));
+            }
+            map.values_mut().for_each(|v| annotate_callout_guards(v, guards));
+        }
+        _ => {}
+    }
+}
+
+/// Each text holding what acdc drew for an include it could not read carries `unreadInclude`, one
+/// entry per such line, in order: the include's target; `at`, the text's characters before acdc's
+/// words; `words`, acdc's own characters (Asciidoctor's `Unresolved directive in … - `, the whole
+/// line where the target was substituted); `own`, the directive's characters as written that
+/// follow; `stands`, the source characters the entry stands for. The rest of the text is the
+/// source its location covers, in order. A text that does not read so fails the parse.
+fn annotate_unread_includes(
+    value: &mut serde_json::Value,
+    source: &str,
+    directives: &[acdc_parser::IncludeDirective],
+    positions: &acdc_parser::SourcePositions<'_>,
+) -> Result<(), String> {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions)),
+        serde_json::Value::Object(map) => {
+            if map.get("name").and_then(serde_json::Value::as_str) == Some("text")
+                && let (Some(text), Some([start, end])) = (
+                    map.get("value").and_then(serde_json::Value::as_str),
+                    map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
+                )
+                && start.get("file").is_none()
+            {
+                let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
+                if let (Some(s), Some(e)) = (at(start), at(end))
+                    && let Some(span) = positions.span(s, e)
+                {
+                    let lines: Vec<_> = directives
+                        .iter()
+                        .filter(|d| d.unread.is_some())
+                        .filter_map(|d| {
+                            let first = positions.span((d.line, 1), (d.line, 1))?.start;
+                            let rest = &source[first..];
+                            let line = first..first + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')));
+                            ((span.start < line.end && span.end > line.start) || (span.is_empty() && span.start == line.start)).then_some((d, line))
+                        })
+                        .collect();
+                    if let Some((first, _)) = lines.first() {
+                        let entries = unread_entries(text, source, span, &lines)
+                            .map_err(|why| format!("the text drawn for include::{}[] on line {}: {why}", first.target, first.line))?;
+                        map.insert("unreadInclude".into(), serde_json::Value::Array(entries));
+                    }
+                }
+            }
+            map.values_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `text`, standing at `span` of `source`, read as that source with each unread include line of
+/// `lines` it holds drawn by acdc (`annotate_unread_includes`). A text holding one such line is
+/// read from the lengths its location covers; one holding several holds each whole, acdc's
+/// words then the line as drawn (`UnreadInclude::drawn`).
+fn unread_entries(
+    text: &str,
+    source: &str,
+    span: std::ops::Range<usize>,
+    lines: &[(&acdc_parser::IncludeDirective, std::ops::Range<usize>)],
+) -> Result<Vec<serde_json::Value>, &'static str> {
+    let count = |s: &str| s.chars().count();
+    let mut rest = text;
+    let mut at = 0;
+    let mut cursor = span.start;
+    let mut out = Vec::with_capacity(lines.len());
+    for (directive, line) in lines {
+        let lo = line.start.max(cursor);
+        let hi = line.end.min(span.end).max(lo);
+        let before = source.get(cursor..lo).ok_or("its location is not in order")?;
+        rest = rest.strip_prefix(before).ok_or("it does not read as its source before the line")?;
+        at += count(before);
+        let stands = &source[lo..hi];
+        let own = if directive.target == directive.resolved_target { stands } else { "" };
+        let words = if lines.len() == 1 {
+            count(rest).checked_sub(count(own) + count(&source[hi..span.end])).ok_or("it is shorter than its source")?
+        } else {
+            let drawn = directive.unread.as_ref().map_or("", |u| u.drawn.as_str());
+            count(drawn).checked_sub(count(own)).ok_or("its line is shorter than the directive")?
+        };
+        let cut = rest.char_indices().nth(words).map_or(rest.len(), |(i, _)| i);
+        rest = rest[cut..].strip_prefix(own).ok_or("its directive does not read as written")?;
+        out.push(serde_json::json!({ "target": directive.resolved_target, "at": at, "words": words, "own": count(own), "stands": count(stands) }));
+        at += words + count(own);
+        cursor = hi;
+    }
+    if rest != &source[cursor..span.end] {
+        return Err("it does not read as its source after the line");
+    }
+    Ok(out)
 }
 
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
@@ -650,16 +917,27 @@ fn document_envelope(
                 Some(result.document().references()),
             );
             annotate_provenance(&mut json, &provenance);
+            let (numbering_classes, numbering_types) = ordered_list_numbering(result.document());
             annotate_blocks(
                 &mut json,
                 &[
                     ("captionPrefix", &caption_prefixes(result.document())),
                     ("sectionNumber", &section_numbers(result.document())),
+                    ("numberingClass", &numbering_classes),
+                    ("numberingType", &numbering_types),
                     ("sectionKind", &section_kinds(result.document())),
                     ("sectionLevel", &section_levels(result.document())),
                 ],
             );
             annotate_unset_attributes(&mut json, result.document());
+            let guards = callout_guards(result.document());
+            if !guards.is_empty() {
+                annotate_callout_guards(&mut json, &guards);
+            }
+            let media = media_targets(result.document()).map_err(|e| JsValue::from_str(&format!("media: {e}")))?;
+            annotate_media(&mut json, &media);
+            annotate_markers(&mut json, &block_markers(result.document()));
+            annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
             // Where a manual page's name came from: `manname-id` says it only when the Name
             // section has an id.
             if result.document().manname_from_section()
@@ -668,12 +946,16 @@ fn document_envelope(
                 object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
             }
             annotate_table_cells(&mut json, &table_cell_locations(result.document()));
-            annotate_offsets(&mut json, &acdc_parser::SourcePositions::new(source));
+            let positions = acdc_parser::SourcePositions::new(source);
+            annotate_unread_includes(&mut json, source, result.include_directives(), &positions).map_err(|e| JsValue::from_str(&e))?;
+            annotate_offsets(&mut json, &positions);
             to_js(&serde_json::json!({
                 "ok": true,
                 "value": json,
                 "warnings": warnings,
                 "includeDirectives": result.include_directives(),
+                "doctitle": acdc_converters_html::doctitle(result.document()),
+                "description": acdc_converters_html::head_meta(result.document().attributes(), "description"),
             }))
         }
         Err(e) => err_envelope(e),

@@ -133,11 +133,8 @@ pub struct IncludeDirective {
 /// Asciidoctor's line for an include it could not read (`Unresolved directive in … - include::…[]`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct UnreadInclude {
-    /// The line as drawn.
+    /// The line as drawn. Where each piece of it stands is its text's location.
     pub drawn: String,
-    /// The byte in `drawn` where the directive line as written starts; `None` when the line
-    /// holds the directive otherwise than written (a substituted target).
-    pub written_from: Option<usize>,
 }
 
 /// A conditional decision made while reading the source, before block parsing.

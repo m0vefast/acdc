@@ -290,7 +290,7 @@
             {
               "name": "continued",
               "type": "attribute",
-              "value": "first ",
+              "value": "first",
               "location": [
                 {
                   "line": 18,
@@ -380,7 +380,7 @@
         {
           "name": "text",
           "type": "string",
-          "value": "first ",
+          "value": "first",
           "location": [
             {
               "line": 21,

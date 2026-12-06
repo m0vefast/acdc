@@ -543,6 +543,8 @@ impl<'doc> From<DocumentRef<'doc>> for Document<'doc> {
             references: document.references.clone(),
             location: document.location.clone(),
             manname_from_section: document.manname_from_section,
+            attribute_references: document.attribute_references.clone(),
+            header_definitions: document.header_definitions.clone(),
         }
     }
 }

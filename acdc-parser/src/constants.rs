@@ -21,6 +21,14 @@ const fn str_attr(
     )
 }
 
+/// Asciidoctor's `INTRINSIC_ATTRIBUTES` (asciidoctor.rb): a reference draws them, but they are
+/// not document attributes, so `ifdef` does not see one unless the document sets it.
+pub(crate) const INTRINSIC_ATTRIBUTE_NAMES: &[&str] = &[
+    "startsb", "endsb", "vbar", "caret", "asterisk", "tilde", "plus", "backslash", "backtick",
+    "blank", "empty", "sp", "two-colons", "two-semicolons", "nbsp", "deg", "zwsp", "quot", "apos",
+    "lsquo", "rsquo", "ldquo", "rdquo", "wj", "brvbar", "pp", "cpp", "amp", "lt", "gt",
+];
+
 /// Universal default attribute entries applied to all documents.
 ///
 /// Includes:
@@ -63,7 +71,6 @@ pub(crate) const DEFAULT_ATTRIBUTE_ENTRIES: &[(AttributeName<'static>, Attribute
         str_attr("two-colons", "::"),
         str_attr("two-semicolons", ";;"),
         str_attr("cpp", "C++"),
-        str_attr("cxx", "C++"),
         str_attr("pp", "++"),
         // Appendix
         str_attr("appendix-caption", "Appendix"),

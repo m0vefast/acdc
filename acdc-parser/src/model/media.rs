@@ -411,7 +411,7 @@ block_media_edits!(Audio => ["title"], Video => ["title"], Image => ["title", "a
 /// let mut node = InlineImage::new(Source::Name("target"), Location::default());
 /// node.options_mut().push("first");
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct InlineImage<'a> {
     /// Explicit alternative text. `None` selects the converter's filename fallback.
@@ -421,7 +421,28 @@ pub struct InlineImage<'a> {
     pub(crate) source: Source<'a>,
     pub(crate) metadata: InlineMetadata<'a>,
     pub(crate) macro_attributes: MacroAttributes<'a>,
+    pub(crate) attribute_positions: Option<Box<crate::model::AttributePositions<'a>>>,
     pub(crate) location: Location,
+}
+
+impl PartialEq for InlineImage<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            alt,
+            tooltip,
+            source,
+            metadata,
+            macro_attributes,
+            attribute_positions: _,
+            location,
+        } = self;
+        alt == &other.alt
+            && tooltip == &other.tooltip
+            && source == &other.source
+            && metadata == &other.metadata
+            && macro_attributes == &other.macro_attributes
+            && location == &other.location
+    }
 }
 
 impl<'a> InlineImage<'a> {
@@ -434,6 +455,7 @@ impl<'a> InlineImage<'a> {
             source,
             metadata: InlineMetadata::default(),
             macro_attributes: MacroAttributes::default(),
+            attribute_positions: None,
             location,
         }
     }

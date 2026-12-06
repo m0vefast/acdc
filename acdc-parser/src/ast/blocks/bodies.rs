@@ -188,6 +188,17 @@ impl<'doc> AdmonitionRef<'doc> {
         self.node.form
     }
 
+    /// Where the admonition's kind is written: a paragraph's `NOTE:` label, else the block
+    /// attribute list that wrote its style.
+    #[must_use]
+    pub fn marker(self) -> Option<LocationRef<'doc>> {
+        self.node
+            .label
+            .as_ref()
+            .map(LocationRef::from)
+            .or_else(|| self.attributes().style_location())
+    }
+
     /// The body paragraph of a paragraph-form admonition.
     #[must_use]
     pub fn simple_paragraph(self) -> Option<ParagraphRef<'doc>> {

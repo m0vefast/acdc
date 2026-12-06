@@ -3534,7 +3534,8 @@
           "bytes",
           "last_column",
           "drawn_bytes",
-          "drawn_last_column"
+          "drawn_last_column",
+          "shows_line"
         ],
         "variants": {}
       },
@@ -3552,6 +3553,9 @@
           "policy": "source-state"
         },
         "drawn_last_column": {
+          "policy": "source-state"
+        },
+        "shows_line": {
           "policy": "source-state"
         }
       },
@@ -4661,7 +4665,8 @@
           "toc_entries",
           "references",
           "location",
-          "manname_from_section"
+          "manname_from_section",
+          "attribute_references"
         ],
         "variants": {}
       },
@@ -4699,6 +4704,9 @@
           "upstream": "#/$defs/location"
         },
         "manname_from_section": {
+          "policy": "derived-catalog"
+        },
+        "attribute_references": {
           "policy": "derived-catalog"
         }
       },

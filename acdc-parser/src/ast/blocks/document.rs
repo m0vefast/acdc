@@ -35,6 +35,22 @@ pub struct DocumentAttributesRef<'doc> {
 }
 
 impl<'doc> DocumentRef<'doc> {
+    /// Where each attribute or counter reference the parse substituted stands, in document
+    /// order: an inline at exactly one of these is what that reference drew.
+    pub fn attribute_references(self) -> impl Iterator<Item = LocationRef<'doc>> + Send + Sync + 'doc {
+        self.node.attribute_references.iter().map(LocationRef::new)
+    }
+
+    /// Each attribute the header defines, with or without a title, and the line that defines it,
+    /// in source order: an attribute entry (an unset too), the author line, the revision line, or
+    /// for what an author line would set, the `author` / `email` entry it is derived from. A later
+    /// definition of a name supersedes an earlier one.
+    pub fn header_attribute_definitions(
+        self,
+    ) -> impl Iterator<Item = (&'doc str, LocationRef<'doc>)> + Send + Sync + 'doc {
+        self.node.header_definitions.iter().map(|(name, at)| (*name, LocationRef::new(at)))
+    }
+
     /// The header of a document with a title; `None` without one.
     ///
     /// Use [`Self::header_location`] for the header span with or without a title.

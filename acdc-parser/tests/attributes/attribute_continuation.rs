@@ -203,13 +203,13 @@ fn wrapped_entry_locations_end_on_the_last_line(
         entries(source, &options(mode)?)?,
         [
             ("soft".to_owned(), "one two".to_owned(), (3, 1, 4, 5)),
-            ("hard".to_owned(), "one + \\\ntwo".to_owned(), (6, 1, 7, 5)),
+            ("hard".to_owned(), "one +\ntwo".to_owned(), (6, 1, 7, 5)),
             (
                 "mixed".to_owned(),
-                "one two + \\\nthree four".to_owned(),
+                "one two +\nthree four".to_owned(),
                 (9, 1, 12, 4)
             ),
-            ("open".to_owned(), "one ".to_owned(), (14, 1, 14, 12)),
+            ("open".to_owned(), "one".to_owned(), (14, 1, 14, 12)),
         ]
     );
     Ok(())

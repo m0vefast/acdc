@@ -85,10 +85,16 @@ fn named_titles_use_the_attributes_at_their_declaration() -> Result<(), Error> {
                 .ok_or("missing paragraph")?;
 
             if mode == CompatibilityMode::Draft && quote == "\"" {
-                assert!(
-                    matches!(&*block.title().ok_or("title")?.inlines().map(InlineRef::kind).collect::<Vec<_>>(), [InlineKind::Raw(text)]
-                    if text.text() == "Before footnote:[Selected.]")
-                );
+                // Literal text, split where the reference stood (DECISIONS 474).
+                let kinds = block.title().ok_or("title")?.inlines().map(InlineRef::kind).collect::<Vec<_>>();
+                let raws = kinds
+                    .iter()
+                    .map(|kind| match kind {
+                        InlineKind::Raw(text) => Some(text.text()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>();
+                assert_eq!(raws, Some(vec!["Before", " footnote:[Selected.]"]));
             } else {
                 assert!(
                     matches!(block.title().ok_or("title")?.inlines().next().map(InlineRef::kind), Some(InlineKind::Plain(text))

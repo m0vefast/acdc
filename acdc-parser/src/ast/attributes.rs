@@ -538,6 +538,18 @@ impl<'doc> AttributesRef<'doc> {
         }
     }
 
+    /// The block attribute list, brackets included, that wrote the block's style.
+    #[must_use]
+    pub fn style_location(self) -> Option<LocationRef<'doc>> {
+        self.metadata()?.attribute_positions.as_deref()?.style_list.as_ref().map(LocationRef::from)
+    }
+
+    /// The block attribute list, brackets included, that wrote option `name`.
+    #[must_use]
+    pub fn option_location(self, name: &str) -> Option<LocationRef<'doc>> {
+        self.metadata()?.attribute_positions.as_deref()?.option_lists.get(name).map(LocationRef::from)
+    }
+
     pub(super) fn metadata(self) -> Option<&'doc BlockMetadata<'doc>> {
         match self.owner {
             Owner::Header(node) => Some(&node.metadata),

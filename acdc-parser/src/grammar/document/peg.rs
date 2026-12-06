@@ -236,6 +236,8 @@ peg::parser! {
                 toc_entries,
                 references: references.entries,
                 manname_from_section: false,
+                attribute_references: Vec::new(),
+                header_definitions: std::mem::take(&mut state.header_definitions),
             };
             register_document_references(state, &mut document, &xrefs, &mut references.natural_targets)?;
             let reference_ids = document.references.keys().copied().collect::<HashSet<_>>();
@@ -431,12 +433,23 @@ peg::parser! {
                     location,
                 };
 
+                let before = state.header_assignments();
                 derive_author_attrs(
                     state.arena,
                     &mut header,
                     Rc::make_mut(&mut state.document_attributes),
                     &state.options,
                 );
+                // What it derives comes from the `author` and `email` entries it reads.
+                let source = state
+                    .header_definitions
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| matches!(*name, "author" | "email"))
+                    .map(|(_, at)| at.clone());
+                if let Some(source) = source {
+                    state.define_changed_in_header(&before, &source);
+                }
 
                 // Derive manpage attributes from header if doctype=manpage
                 // This must happen during parsing so {mantitle} etc. work in body
@@ -719,7 +732,10 @@ peg::parser! {
                     .collect();
                 // Following entries may reference author metadata, but cannot
                 // change the substitutions already applied to this author line.
+                let before = state.header_assignments();
                 register_author_attrs(&authors, Rc::make_mut(&mut state.document_attributes));
+                let line = state.create_block_location(start, end, 0);
+                state.define_changed_in_header(&before, &line);
                 Ok(authors)
             }
 
@@ -833,6 +849,7 @@ peg::parser! {
 
                 match document_parser::revision(substituted, &mut temp_state) {
                     Ok(spans) => {
+                        let before = state.header_assignments();
                         for key in ["revnumber", "revdate", "revremark"] {
                             if let Some(value) = temp_state.document_attributes.text(key) {
                                 let value = state.intern_str(value);
@@ -840,6 +857,8 @@ peg::parser! {
                                     .insert_text(key.into(), value.into());
                             }
                         }
+                        let line = state.create_block_location(line_start, line_start + rev_line.len(), 0);
+                        state.define_changed_in_header(&before, &line);
                         tracing::debug!("Parsed revision from line");
                         Ok(written_at.map(|base| {
                             let at = |span: Option<(usize, usize)>| span.map(|(s, e)| state.create_block_location(s, e, base));
@@ -2269,14 +2288,14 @@ peg::parser! {
         // Asciidoctor folds into the item's text (`ListItem#fold_first`).
         pub(in crate::grammar::document) rule ordinary_item_head(offset: usize) -> ItemHead<'input>
         = whitespace()* marker_start:position!() marker:ordinary_list_marker() after_marker:position!() whitespace()
-          checked:(unordered_marker(marker) checked:checklist_item() { checked })?
+          check:(unordered_marker(marker) check_start:position!() checked:checklist_item() { (checked, check_start) })?
           first_start:position!()
           first:$((!(eol()) [_])*)
           rest:ordinary_list_principal_continuation(offset)*
           end:position!()
           [_]*
         {
-            ItemHead { checked, marker: marker.text(), marker_start, after_marker, first: (first_start, first), rest, end }
+            ItemHead { checked: check.as_ref().map(|(checked, _)| checked.clone()), check_start: check.map(|(_, at)| at), marker: marker.text(), marker_start, after_marker, first: (first_start, first), rest, end }
         }
 
         // Only a column-one marker with nonempty text starts a callout item.
@@ -3289,12 +3308,12 @@ peg::parser! {
             / single_line:$([^'\n']+) { Cow::Borrowed(single_line) }
         ) { value }
 
-        // A value line that ends with ` \` continues on the next nonblank
-        // line. The value ends with the first line without that marker, or
-        // before a blank line. Continuation lines are trimmed.
+        // A value line that ends with ` \` (or the legacy ` +`) continues on the
+        // next nonblank line, as long as each line ends with the same marker
+        // (parser.rb:2107-2113). Continuation lines lose their leading whitespace.
         rule wrapped_value_lines() -> Vec<&'input str>
-        = first:$((!(" \\" (eol() / ![_])) [^'\n'])+ " \\") &(eol() / ![_])
-          continued:(eol() line:continuing_value_line() { line })*
+        = first:wrapped_first_line() &(eol() / ![_])
+          continued:(eol() line:continuing_value_line(crate::document_attribute::wrap_marker(first).unwrap_or_default()) { line })*
           last:(eol() line:final_value_line() { line })?
         {
             let mut lines = Vec::with_capacity(continued.len() + 2);
@@ -3304,15 +3323,20 @@ peg::parser! {
             lines
         }
 
-        rule continuing_value_line() -> &'input str
+        rule wrapped_first_line() -> &'input str
         = line:$([^'\n']+) {?
-            let line = line.trim();
-            line.ends_with(" \\").then_some(line).ok_or("value line without continuation")
+            crate::document_attribute::wrap_marker(line).map(|_| line).ok_or("value line without continuation")
+        }
+
+        rule continuing_value_line(marker: &'static str) -> &'input str
+        = line:$([^'\n']+) {?
+            let line = line.trim_start_matches(crate::is_ruby_space);
+            line.ends_with(marker).then_some(line).ok_or("value line without continuation")
         }
 
         rule final_value_line() -> &'input str
         = line:$([^'\n']+) {?
-            let line = line.trim();
+            let line = line.trim_start_matches(crate::is_ruby_space);
             (!line.is_empty()).then_some(line).ok_or("blank line")
         }
 

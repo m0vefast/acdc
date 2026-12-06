@@ -175,7 +175,7 @@
           {
             "name": "raw",
             "type": "string",
-            "value": "{other}: ",
+            "value": "{other}",
             "substitutions": [
               "special_chars"
             ],
@@ -183,6 +183,24 @@
               {
                 "line": 13,
                 "col": 11
+              },
+              {
+                "line": 13,
+                "col": 16
+              }
+            ]
+          },
+          {
+            "name": "raw",
+            "type": "string",
+            "value": ": ",
+            "substitutions": [
+              "special_chars"
+            ],
+            "location": [
+              {
+                "line": 13,
+                "col": 17
               },
               {
                 "line": 13,

@@ -98,6 +98,8 @@ pub(crate) struct Counters {
     /// `@counters`: one table for both passes, read for a locked attribute (document.rb:569).
     counters: HashMap<String, String>,
     context: CounterContext,
+    /// Where each attribute or counter reference the parse substituted stands.
+    pub(super) references: super::state::ReferenceSpans,
 }
 
 impl Counters {

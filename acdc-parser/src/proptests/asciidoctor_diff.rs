@@ -73,6 +73,20 @@ impl Asciidoctor {
         }
         Oracle::Read(reply["asg"].clone())
     }
+
+    /// The value each of `names` holds once Asciidoctor has read `src`; `None` when unset.
+    fn attribute_values(&mut self, src: &str, names: &[&str]) -> Result<Vec<Option<String>>, String> {
+        let request = serde_json::json!({ "src": src, "attributes": names }).to_string();
+        writeln!(self.stdin, "{request}").expect("write to the asciidoctor adapter");
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).expect("read from the asciidoctor adapter");
+        assert!(!line.is_empty(), "the asciidoctor adapter stopped: its stderr above says why");
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("adapter reply {line:?}: {e}"));
+        if let Some(error) = reply.get("error") {
+            return Err(error.to_string());
+        }
+        Ok(names.iter().map(|name| reply["attributes"][*name].as_str().map(str::to_string)).collect())
+    }
 }
 
 impl Drop for Asciidoctor {
@@ -1475,10 +1489,277 @@ fn differ_table(what: &str, cases: &[&str]) {
     assert!(red.is_empty(), "{} of {} {what} cases differ from Asciidoctor", red.len(), cases.len());
 }
 
+/// Header attribute entries, each under `= T` and before a body paragraph: the value each of
+/// `a`, `b`, `c` holds once the document is read (Glyph DECISIONS 76, class 10).
+const HEADER_VALUE_CASES: &[(&str, &str)] = &[
+    ("set", ":a: one\n"),
+    ("empty value", ":a:\n"),
+    ("empty value, trailing space", ":a: \n"),
+    ("trailing whitespace", ":a: one   \n"),
+    ("trailing tab", ":a: one\t\n"),
+    ("soft wrap", ":a: line one \\\n  line two\n"),
+    ("soft wrap, three lines", ":a: one \\\ntwo \\\nthree\n"),
+    ("soft wrap, trailing spaces after the marker line", ":a: one \\\n  two   \n"),
+    ("hard wrap", ":a: one + \\\ntwo\n"),
+    ("hard wrap, three lines", ":a: one + \\\ntwo + \\\nthree\n"),
+    ("hard then soft wrap", ":a: one + \\\ntwo \\\nthree\n"),
+    ("soft then hard wrap", ":a: one \\\ntwo + \\\nthree\n"),
+    ("hard wrap, extra spaces before the plus", ":a: one   + \\\ntwo\n"),
+    ("legacy wrap", ":a: one +\ntwo\n"),
+    ("legacy wrap, three lines", ":a: one +\ntwo +\nthree\n"),
+    ("legacy wrap, then a backslash line", ":a: one +\ntwo \\\nthree\n"),
+    ("a plus without a space is text", ":a: one+\n:b: two\n"),
+    ("a legacy marker with nothing after it", ":a: one +\n"),
+    ("a backslash marker with nothing after it", ":a: one \\\n"),
+    ("a wrapped line opening with a no-break space", ":a: one \\\n\u{a0}two\n"),
+    ("a wrapped line ending in a no-break space", ":a: one \\\ntwo\u{a0} \\\nthree\n"),
+    ("a backslash without a space is text", ":a: one\\\n:b: two\n"),
+    ("a wrap ended by the next entry", ":a: one \\\n:b: two\n"),
+    ("unset, trailing bang", ":a: x\n:a!:\n"),
+    ("unset, leading bang", ":a: x\n:!a:\n"),
+    ("unset then set", ":a!:\n:a: y\n"),
+    ("redefined", ":a: x\n:a: y\n"),
+    ("a reference", ":a: one\n:b: {a} two\n"),
+    ("a reference to an unset attribute", ":b: {a} two\n"),
+    ("a reference in a wrapped value", ":a: one\n:b: {a} \\\n{a}\n"),
+    ("a reference to a wrapped value", ":a: one + \\\ntwo\n:b: <{a}>\n"),
+    ("special characters", ":a: x < y & z\n"),
+    ("a written entity", ":a: &amp; &#169;\n"),
+    ("a comment between", ":a: one\n// note\n:b: two\n"),
+    ("three entries", ":a: 1\n:b: 2\n:c: 3\n"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_header_attribute_values() {
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    let mut asciidoctor = Asciidoctor::spawn();
+    let options = Options::builder()
+        .with_safe_mode(SafeMode::Unsafe)
+        .build()
+        .expect("options without caller attributes have nothing to reject");
+    let mut red = Vec::new();
+    let mut ran = 0;
+    for (name, header) in HEADER_VALUE_CASES {
+        let lf = format!("= T\n{header}\np\n");
+        for (ending, src) in [("LF", lf.clone()), ("CRLF", lf.replace('\n', "\r\n"))] {
+            ran += 1;
+            // Asciidoctor keeps a header value with its special characters escaped (the header
+            // substitutions); acdc keeps the text and escapes it where it draws it.
+            let oracle = match asciidoctor.attribute_values(&src, &NAMES) {
+                Ok(values) => values.into_iter().map(|v| v.map(|v| decode_refs(&v))).collect::<Vec<_>>(),
+                Err(error) => {
+                    red.push(format!("{name} ({ending}): asciidoctor failed: {error}"));
+                    continue;
+                }
+            };
+            let ours: Vec<Option<String>> = match parse(&src, &options) {
+                Ok(parsed) => NAMES
+                    .iter()
+                    .map(|n| {
+                        parsed.document().attributes().get(n).map(|value| {
+                            let mut text = String::new();
+                            let _ = value.write_text(&mut text);
+                            text
+                        })
+                    })
+                    .collect(),
+                Err(error) => {
+                    red.push(format!("{name} ({ending}): acdc failed: {error}"));
+                    continue;
+                }
+            };
+            if ours != oracle {
+                red.push(format!("{name} ({ending}): acdc {ours:?}, asciidoctor {oracle:?}"));
+            }
+            // The values as a paragraph draws them.
+            let drawn = format!("= T\n{header}\n[{{a}}] [{{b}}] [{{c}}]\n");
+            let drawn = if ending == "LF" { drawn } else { drawn.replace('\n', "\r\n") };
+            match judge(&mut asciidoctor, &drawn) {
+                Verdict::Agree => {}
+                verdict => red.push(format!("{name} ({ending}) drawn: {}", describe(&verdict))),
+            }
+        }
+    }
+    assert!(red.is_empty(), "{} of {ran} header attribute value cases differ from Asciidoctor:\n{}", red.len(), red.join("\n"));
+}
+
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_counters() {
     differ_named_table("counter", COUNTER_CASES);
+}
+
+/// Each inline construct holding a counter (`@`), with plain counters before and after it:
+/// the values follow the order Asciidoctor substitutes the paragraph in.
+const INLINE_COUNTER_WRAPPERS: &[(&str, &str)] = &[
+    ("constrained monospace", "`@`"),
+    ("unconstrained monospace", "a``@``b"),
+    ("monospace holding a passthrough", "`+{counter:n}+ @`"),
+    ("two monospace spans", "`@` and `@`"),
+    ("constrained bold", "*@*"),
+    ("unconstrained bold", "a**@**b"),
+    ("italic", "_@_"),
+    ("highlight", "#@#"),
+    ("role", "[.r]#@#"),
+    ("superscript", "^@^"),
+    ("subscript", "~@~"),
+    ("curved quotes", "\"`@`\""),
+    ("bold in monospace", "`*@*`"),
+    ("monospace in bold", "*`@`*"),
+    ("monospace in italic in bold", "*_`@`_*"),
+    ("passthrough with attributes", "pass:a[@]"),
+    ("passthrough with quotes and attributes", "pass:q,a[`@`]"),
+    ("footnote", "footnote:[@]"),
+    ("footnote holding monospace", "footnote:[`@`]"),
+    ("link text", "https://example.com[@]"),
+    ("link text holding monospace", "https://example.com[`@`]"),
+    ("link target", "https://example.com/@[t]"),
+    ("cross reference text", "<<s,@>>"),
+    ("cross reference text holding monospace", "<<s,`@`>>"),
+    ("keyboard", "kbd:[Ctrl+@]"),
+    ("button", "btn:[@]"),
+    ("menu", "menu:A[@]"),
+    ("inline image alt", "image:i.png[@]"),
+    ("index term", "((@))"),
+    ("inline anchor text", "[[a]]@"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_inline_counters() {
+    let cases: Vec<(String, String)> = INLINE_COUNTER_WRAPPERS
+        .iter()
+        .flat_map(|(name, wrapper)| {
+            let inner = wrapper.replace('@', "{counter:n}");
+            [
+                (format!("{name}, alone"), format!("p {inner} x\n")),
+                (format!("{name}, a counter before"), format!("p {{counter:n}} {inner} x\n")),
+                (format!("{name}, a counter after"), format!("p {inner} x {{counter:n}}\n")),
+                (format!("{name}, counters around"), format!("p {{counter:n}} {inner} x {{counter:n}}\n")),
+                (format!("{name}, a counter on the line before"), format!("p {{counter:n}}\n{inner} x {{counter:n}}\n")),
+            ]
+        })
+        .map(|(name, body)| (name, format!("[[s]]\n== S\n\n{body}")))
+        .collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    let (references, broken) = references_drawn_whole(&table);
+    println!("whole-reference check: {references} references in {} cases, {} broken", table.len(), broken.len());
+    assert!(references > 0, "no reference was checked");
+    assert!(broken.is_empty(), "a reference's drawing is not its own whole span:\n{}", broken.join("\n"));
+    differ_named_table("inline counter", &table);
+}
+
+/// The preprocessor's own gaps, in paragraph text as in a passthrough (Glyph DECISIONS 488,
+/// the user: "先记成已知问题").
+const MISSING_DROP: Option<&str> = Some("DECISIONS 488: attribute-missing drop / drop-line is not implemented");
+const SET_REFERENCE: Option<&str> = Some("DECISIONS 488: {set:…} is not implemented");
+
+/// Each way to write a reference (header, body), in paragraph text and in a passthrough
+/// that substitutes attributes (`@` is where the body goes).
+const PASSTHROUGH_REFERENCES: &[(&str, &str, &str, Option<&str>)] = &[
+    ("a defined attribute", ":p: v\n", "{p}", None),
+    ("a defined attribute holding markup", ":p: *b* & c\n", "{p}", None),
+    ("a missing attribute, skipped", "", "{m}", None),
+    ("a missing attribute, dropped", ":attribute-missing: drop\n", "a{m}b", MISSING_DROP),
+    ("a missing attribute, its line dropped", ":attribute-missing: drop-line\n", "a{m}b", MISSING_DROP),
+    ("an escaped reference", ":p: v\n", "\\{p}", None),
+    ("an escaped closing brace", ":p: v\n", "{p\\}", None),
+    ("a set", "", "{set:s:v}{s}", SET_REFERENCE),
+    ("an unset", ":s: v\n", "{set:s!}{s}", SET_REFERENCE),
+    ("a counter", "", "{counter:n}{counter:n}", None),
+    ("a hidden counter", "", "{counter2:n}{n}", None),
+    ("a counter with a seed", "", "{counter:n:a}{counter:n}", None),
+    ("a built-in character", "", "{nbsp}{amp}{lt}{plus}", None),
+    ("a built-in word", "", "{cpp}{empty}x", None),
+    ("a built-in redefined", ":cpp: CPP\n", "{cpp}", None),
+    ("an attribute named like a counter", ":counter: c\n", "{counter}", None),
+    ("a reference name with a dash", ":a-b: v\n", "{a-b}", None),
+    ("an invalid name", "", "{ a }{a b}{-a}", None),
+    ("an unclosed brace", ":p: v\n", "{p {p}", None),
+];
+
+const PASSTHROUGH_WRAPPERS: &[(&str, &str)] = &[
+    ("paragraph text", "@"),
+    ("pass:a", "pass:a[@]"),
+    ("pass:q,a", "pass:q,a[@]"),
+    ("pass:a,q", "pass:a,q[@]"),
+    ("pass:a in monospace", "`pass:a[@]`"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_passthrough_references() {
+    let cases: Vec<(String, String, Option<&str>)> = PASSTHROUGH_REFERENCES
+        .iter()
+        .flat_map(|(form, header, body, known)| {
+            PASSTHROUGH_WRAPPERS.iter().map(move |(wrapper, shape)| {
+                (format!("{form}, {wrapper}"), format!("{header}\np {} x {{counter:z}}\n", shape.replace('@', body)), *known)
+            })
+        })
+        .collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s, k)| (n.as_str(), s.as_str(), *k)).collect();
+    let (references, broken) = references_drawn_whole(&table);
+    println!("whole-reference check: {references} references in {} cases, {} broken", table.len(), broken.len());
+    assert!(references > 0, "no reference was checked");
+    assert!(broken.is_empty(), "a reference's drawing is not its own whole span:\n{}", broken.join("\n"));
+    differ_named_table("passthrough reference", &table);
+}
+
+/// Each reference acdc substituted is drawn as nodes standing on its whole span: a node meeting
+/// the span holds it whole or is it exactly. Returns the references checked and the breaks found.
+fn references_drawn_whole(cases: &[(&str, &str, Option<&str>)]) -> (usize, Vec<String>) {
+    type Span = ((u64, u64), (u64, u64));
+    fn spans(node: &serde_json::Value, out: &mut Vec<(Span, serde_json::Value)>) {
+        match node {
+            serde_json::Value::Array(items) => items.iter().for_each(|item| spans(item, out)),
+            serde_json::Value::Object(map) => {
+                let at = |i: usize, key: &str| map.get("location").and_then(|l| l.get(i)).and_then(|p| p.get(key)).and_then(serde_json::Value::as_u64);
+                let inline = matches!(map.get("type").and_then(serde_json::Value::as_str), Some("string" | "inline"));
+                if let (true, Some(l1), Some(c1), Some(l2), Some(c2)) = (inline, at(0, "line"), at(0, "col"), at(1, "line"), at(1, "col")) {
+                    out.push((((l1, c1), (l2, c2)), node.clone()));
+                }
+                map.values().for_each(|value| spans(value, out));
+            }
+            _ => {}
+        }
+    }
+    let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build().expect("options without caller attributes have nothing to reject");
+    let mut references = 0;
+    let mut broken = Vec::new();
+    for (name, src, _) in cases {
+        let parsed = match parse(src, &options) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                broken.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let asg = match export_document_with_profile(parsed.document(), Profile::Acdc) {
+            Ok(asg) => asg,
+            Err(e) => {
+                broken.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let mut nodes = Vec::new();
+        spans(&asg, &mut nodes);
+        for reference in &parsed.document_storage().attribute_references {
+            references += 1;
+            let r: Span = (
+                (u64::from(reference.start.line), u64::from(reference.start.column)),
+                (u64::from(reference.end.line), u64::from(reference.end.column)),
+            );
+            for (n, node) in &nodes {
+                let meets = n.0 <= r.1 && n.1 >= r.0;
+                let holds = n.0 <= r.0 && n.1 >= r.1;
+                if meets && !holds {
+                    broken.push(format!("{name}: reference {r:?}, node {n:?} {node}"));
+                }
+            }
+        }
+    }
+    (references, broken)
 }
 
 /// Each named case judged against Asciidoctor; a case that differs for a recorded reason is
