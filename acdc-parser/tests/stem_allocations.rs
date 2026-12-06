@@ -35,7 +35,8 @@ fn stem_preprocessing_allocation_budgets() -> Result<(), Box<dyn std::error::Err
             // 50 → 52: where each substituted reference stands, its buffer ranges and the
             // document's locations (DECISIONS 474, 481); bytes set to 15_000, measured 12_431 with
             // those two tables and the section numbering (DECISIONS 482, 485).
-            52,
+            // 52 → 53: the class 8-12 commits (d6896682..617c3348) (DECISIONS 566).
+            53,
             4,
             15_000,
         ),
