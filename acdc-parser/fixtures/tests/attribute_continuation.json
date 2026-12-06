@@ -33,7 +33,7 @@
   "attributes": {
     "blank": true,
     "doubled": "\\\\",
-    "hard": "Alpha + \\\nBeta",
+    "hard": "Alpha +\nBeta",
     "manmanual": "Attribute tests",
     "mansource": "acdc",
     "path": "C:\\tmp\\",
@@ -572,7 +572,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "\nBeta",
+              "value": "Beta",
               "location": [
                 {
                   "line": 33,

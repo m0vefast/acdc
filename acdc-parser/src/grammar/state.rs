@@ -13,7 +13,8 @@ use bitflags::bitflags;
 use bumpalo::Bump;
 
 use crate::{
-    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributeValue, DocumentAttributes, Error, Footnote,
+    CalloutMarker, CaptionKind, DocumentAttribute, DocumentAttributeAssignment, DocumentAttributeValue,
+    DocumentAttributes, Error, Footnote,
     FootnoteDefinition, Location, Options, Passthrough, SourceLocation, TocEntry, Warning,
     WarningKind, XrefCaptionLabel, XrefSignifier,
     document_attribute::{
@@ -30,6 +31,17 @@ use crate::{
     },
     warning::WarningCollection,
 };
+
+fn assigned_text(assignment: &DocumentAttributeAssignment<'_>) -> Option<String> {
+    match assignment {
+        DocumentAttributeAssignment::Set(value) => {
+            let mut text = String::new();
+            let _ = value.write_text(&mut text);
+            Some(text)
+        }
+        DocumentAttributeAssignment::Unset => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct XrefCaptionLabelSnapshot<'a> {
@@ -97,6 +109,8 @@ pub(crate) struct ParserState<'a> {
     pub(super) untitled_header_entries: Option<UntitledHeaderEntries<'a>>,
     /// A titled document's header attributes, as the header left them.
     pub(super) header_attributes: Option<Rc<DocumentAttributes<'a>>>,
+    /// Each attribute the header defined and the line that defined it, in source order.
+    pub(super) header_definitions: Vec<(&'a str, Location)>,
     /// Every `doctitle` entry applied, in source order (DECISIONS 368).
     pub(super) doctitle_entries: Vec<DoctitleEntry>,
     /// The `doctitle` the title line set (parser.rb:157-160).
@@ -972,7 +986,37 @@ impl<'a> ParserState<'a> {
             });
             self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref(), in_header);
         }
+        if in_header {
+            self.define_in_header(key.as_ref(), &location);
+        }
         Some(DocumentAttribute::accepted(key, applied, location))
+    }
+
+    /// Record that the header line at `location` defines `name`.
+    pub(super) fn define_in_header(&mut self, name: &str, location: &Location) {
+        let name = self.intern_str(name);
+        let seen = self.header_definitions.iter().any(|(defined, at)| {
+            *defined == name && at.absolute_start == location.absolute_start
+        });
+        if !seen {
+            self.header_definitions.push((name, location.clone()));
+        }
+    }
+
+    /// The explicit assignments now (the value's text; `None` for an unset), for
+    /// [`Self::define_changed_in_header`].
+    pub(super) fn header_assignments(&self) -> Vec<(String, Option<String>)> {
+        self.document_attributes.assignments().map(|(name, assignment)| (name.to_string(), assigned_text(assignment))).collect()
+    }
+
+    /// Record every attribute whose assignment differs from `before` as defined at `location`.
+    pub(super) fn define_changed_in_header(&mut self, before: &[(String, Option<String>)], location: &Location) {
+        let now = self.header_assignments();
+        for (name, value) in now {
+            if !before.iter().any(|(was, prior)| *was == name && *prior == value) {
+                self.define_in_header(&name, location);
+            }
+        }
     }
 
     pub(crate) fn warn_unsupported_compat_mode(&self, location: Option<Location>) {
@@ -1026,6 +1070,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: None,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(options.document_attributes.clone()),
@@ -1094,6 +1139,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: None,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::new(DocumentAttributes::empty()),
@@ -1157,6 +1203,7 @@ impl<'a> ParserState<'a> {
             body_reftext_source: parent.body_reftext_source,
             untitled_header_entries: None,
             header_attributes: None,
+            header_definitions: Vec::new(),
             doctitle_entries: Vec::new(),
             derived_doctitle: None,
             document_attributes: Rc::clone(&parent.document_attributes),

@@ -463,26 +463,31 @@ pub(crate) fn is_reference_name(name: &str, mode: CompatibilityMode) -> bool {
     !name.is_empty() && reference_name_len(name, mode) == name.len()
 }
 
-/// Join the lines of a wrapped attribute value. Every line but the last ends
-/// with a wrap marker. A soft wrap (` \`) drops its backslash and joins the next
-/// line after the space, and a hard wrap (` + \`) keeps its marker and a line
-/// break, as Asciidoctor does.
+/// The marker that wraps an attribute value onto the next line (` \`, or the legacy ` +`).
+pub(crate) fn wrap_marker(line: &str) -> Option<&'static str> {
+    [" \\", " +"].into_iter().find(|marker| line.ends_with(marker))
+}
+
+/// Join a wrapped attribute value (parser.rb:2107-2113). The first line ends with a marker;
+/// each line after it carries on while it ends with the same marker. A marker is dropped with
+/// the whitespace before it, and the next line joins after a line break when the value now
+/// ends with ` +`, else after a space.
 pub(crate) fn join_wrapped_value(lines: &[&str]) -> String {
-    // Each line keeps at most its own length plus a line break.
+    let Some((first, rest)) = lines.split_first() else {
+        return String::new();
+    };
+    let marker = wrap_marker(first).unwrap_or_default();
+    let unmarked = |line: &str| line.strip_suffix(marker).map(|text| text.trim_end_matches(crate::is_ruby_space).len());
     let mut value = String::with_capacity(lines.iter().map(|line| line.len() + 1).sum());
-    let mut line_break = false;
-    for line in lines {
-        if line_break {
-            value.push('\n');
-        }
-        line_break = line.ends_with(" + \\");
-        if line_break {
-            value.push_str(line);
-        } else if let Some(text) = line.strip_suffix(" \\") {
-            value.push_str(text);
-            value.push(' ');
-        } else {
-            value.push_str(line);
+    value.push_str(&first[..unmarked(first).unwrap_or(first.len())]);
+    for line in rest {
+        value.push(if value.ends_with(" +") { '\n' } else { ' ' });
+        match unmarked(line) {
+            Some(end) => value.push_str(&line[..end]),
+            None => {
+                value.push_str(line);
+                break;
+            }
         }
     }
     value

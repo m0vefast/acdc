@@ -73,6 +73,20 @@ impl Asciidoctor {
         }
         Oracle::Read(reply["asg"].clone())
     }
+
+    /// The value each of `names` holds once Asciidoctor has read `src`; `None` when unset.
+    fn attribute_values(&mut self, src: &str, names: &[&str]) -> Result<Vec<Option<String>>, String> {
+        let request = serde_json::json!({ "src": src, "attributes": names }).to_string();
+        writeln!(self.stdin, "{request}").expect("write to the asciidoctor adapter");
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).expect("read from the asciidoctor adapter");
+        assert!(!line.is_empty(), "the asciidoctor adapter stopped: its stderr above says why");
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("adapter reply {line:?}: {e}"));
+        if let Some(error) = reply.get("error") {
+            return Err(error.to_string());
+        }
+        Ok(names.iter().map(|name| reply["attributes"][*name].as_str().map(str::to_string)).collect())
+    }
 }
 
 impl Drop for Asciidoctor {
@@ -1473,6 +1487,101 @@ fn differ_table(what: &str, cases: &[&str]) {
     }
     println!("{md}");
     assert!(red.is_empty(), "{} of {} {what} cases differ from Asciidoctor", red.len(), cases.len());
+}
+
+/// Header attribute entries, each under `= T` and before a body paragraph: the value each of
+/// `a`, `b`, `c` holds once the document is read (Glyph DECISIONS 76, class 10).
+const HEADER_VALUE_CASES: &[(&str, &str)] = &[
+    ("set", ":a: one\n"),
+    ("empty value", ":a:\n"),
+    ("empty value, trailing space", ":a: \n"),
+    ("trailing whitespace", ":a: one   \n"),
+    ("trailing tab", ":a: one\t\n"),
+    ("soft wrap", ":a: line one \\\n  line two\n"),
+    ("soft wrap, three lines", ":a: one \\\ntwo \\\nthree\n"),
+    ("soft wrap, trailing spaces after the marker line", ":a: one \\\n  two   \n"),
+    ("hard wrap", ":a: one + \\\ntwo\n"),
+    ("hard wrap, three lines", ":a: one + \\\ntwo + \\\nthree\n"),
+    ("hard then soft wrap", ":a: one + \\\ntwo \\\nthree\n"),
+    ("soft then hard wrap", ":a: one \\\ntwo + \\\nthree\n"),
+    ("hard wrap, extra spaces before the plus", ":a: one   + \\\ntwo\n"),
+    ("legacy wrap", ":a: one +\ntwo\n"),
+    ("legacy wrap, three lines", ":a: one +\ntwo +\nthree\n"),
+    ("legacy wrap, then a backslash line", ":a: one +\ntwo \\\nthree\n"),
+    ("a plus without a space is text", ":a: one+\n:b: two\n"),
+    ("a legacy marker with nothing after it", ":a: one +\n"),
+    ("a backslash marker with nothing after it", ":a: one \\\n"),
+    ("a wrapped line opening with a no-break space", ":a: one \\\n\u{a0}two\n"),
+    ("a wrapped line ending in a no-break space", ":a: one \\\ntwo\u{a0} \\\nthree\n"),
+    ("a backslash without a space is text", ":a: one\\\n:b: two\n"),
+    ("a wrap ended by the next entry", ":a: one \\\n:b: two\n"),
+    ("unset, trailing bang", ":a: x\n:a!:\n"),
+    ("unset, leading bang", ":a: x\n:!a:\n"),
+    ("unset then set", ":a!:\n:a: y\n"),
+    ("redefined", ":a: x\n:a: y\n"),
+    ("a reference", ":a: one\n:b: {a} two\n"),
+    ("a reference to an unset attribute", ":b: {a} two\n"),
+    ("a reference in a wrapped value", ":a: one\n:b: {a} \\\n{a}\n"),
+    ("a reference to a wrapped value", ":a: one + \\\ntwo\n:b: <{a}>\n"),
+    ("special characters", ":a: x < y & z\n"),
+    ("a written entity", ":a: &amp; &#169;\n"),
+    ("a comment between", ":a: one\n// note\n:b: two\n"),
+    ("three entries", ":a: 1\n:b: 2\n:c: 3\n"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_header_attribute_values() {
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    let mut asciidoctor = Asciidoctor::spawn();
+    let options = Options::builder()
+        .with_safe_mode(SafeMode::Unsafe)
+        .build()
+        .expect("options without caller attributes have nothing to reject");
+    let mut red = Vec::new();
+    let mut ran = 0;
+    for (name, header) in HEADER_VALUE_CASES {
+        let lf = format!("= T\n{header}\np\n");
+        for (ending, src) in [("LF", lf.clone()), ("CRLF", lf.replace('\n', "\r\n"))] {
+            ran += 1;
+            // Asciidoctor keeps a header value with its special characters escaped (the header
+            // substitutions); acdc keeps the text and escapes it where it draws it.
+            let oracle = match asciidoctor.attribute_values(&src, &NAMES) {
+                Ok(values) => values.into_iter().map(|v| v.map(|v| decode_refs(&v))).collect::<Vec<_>>(),
+                Err(error) => {
+                    red.push(format!("{name} ({ending}): asciidoctor failed: {error}"));
+                    continue;
+                }
+            };
+            let ours: Vec<Option<String>> = match parse(&src, &options) {
+                Ok(parsed) => NAMES
+                    .iter()
+                    .map(|n| {
+                        parsed.document().attributes().get(n).map(|value| {
+                            let mut text = String::new();
+                            let _ = value.write_text(&mut text);
+                            text
+                        })
+                    })
+                    .collect(),
+                Err(error) => {
+                    red.push(format!("{name} ({ending}): acdc failed: {error}"));
+                    continue;
+                }
+            };
+            if ours != oracle {
+                red.push(format!("{name} ({ending}): acdc {ours:?}, asciidoctor {oracle:?}"));
+            }
+            // The values as a paragraph draws them.
+            let drawn = format!("= T\n{header}\n[{{a}}] [{{b}}] [{{c}}]\n");
+            let drawn = if ending == "LF" { drawn } else { drawn.replace('\n', "\r\n") };
+            match judge(&mut asciidoctor, &drawn) {
+                Verdict::Agree => {}
+                verdict => red.push(format!("{name} ({ending}) drawn: {}", describe(&verdict))),
+            }
+        }
+    }
+    assert!(red.is_empty(), "{} of {ran} header attribute value cases differ from Asciidoctor:\n{}", red.len(), red.join("\n"));
 }
 
 #[test]
