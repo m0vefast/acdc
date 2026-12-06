@@ -333,7 +333,8 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>, after: &mut usize) ->
     let mut found: Option<(u32, u32, RowSpan)> = None;
     for cell in row.cells() {
         let (content, spec) = (cell.location(), cell.spec_location());
-        let opener = spec.start().include_chain().is_none().then(|| (spec.start().line(), spec.absolute_start()));
+        let at = |p: acdc_parser::ast::PositionRef<'_>| (p.line(), includes.byte_at(p.line(), p.column()));
+        let opener = spec.start().include_chain().is_none().then(|| at(spec.start()));
         if let Some((line, _)) = opener {
             *after = (*after).max(line as usize);
         }
@@ -346,8 +347,8 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>, after: &mut usize) ->
             }
             None => {
                 let empty = content.absolute_end() < content.absolute_start();
-                let last = if empty { (content.start().line(), content.absolute_start(), false) } else { (content.end().line(), content.absolute_end(), true) };
-                ((content.start().line(), content.absolute_start()), last)
+                let last = if empty { (content.start().line(), at(content.start()).1, false) } else { (content.end().line(), at(content.end()).1, true) };
+                (at(content.start()), last)
             }
         };
         let (first_line, start) = opener.filter(|o| o.1 <= first.1).unwrap_or(first);
@@ -377,6 +378,14 @@ impl Includes<'_> {
         let line = self.all.iter().find(|d| d.target == target && d.line >= *after)?.line;
         *after = line + 1;
         Some(line)
+    }
+
+    /// The byte of a line and column (characters, 1-based). A place's line and column are where
+    /// it is written; its absolute offset lags by a byte past each table cell written with
+    /// blanks after it.
+    fn byte_at(&self, line: u32, column: u32) -> usize {
+        let from = self.line_starts[line as usize - 1];
+        from + self.source[from..].chars().take(column as usize - 1).map(char::len_utf8).sum::<usize>()
     }
 
     /// A line's bytes, its end before its line feed.
@@ -699,6 +708,14 @@ mod tests {
             ("two rows", "|===\n|a |b\n\n|c |d\n|===\n", &[((2, 1, 5), (2, 6, 10)), ((4, 1, 12), (4, 6, 17))]),
             // "|中文 |😀x" is 7 characters, 8 UTF-16 units (😀 is 2): its `\n` is at 5 + 8 = 13, column 8.
             ("CJK and an emoji", "|===\n|中文 |😀x\n|===\n", &[((2, 1, 5), (2, 8, 13))]),
+            // A row whose last cell ends on a CJK character: "|a |中" is 5 units, its `\n` at 10.
+            ("a row ending on a CJK character", "|===\n|a |中\n|===\n", &[((2, 1, 5), (2, 6, 10))]),
+            // Line 1 is 22 characters: line 3 starts at 28, "|产品 |描述 |价格" is 11 units, `\n` at
+            // 39; line 5 starts at 41, "|苹果 |新鲜 |¥5" is 11 units, `\n` at 52.
+            // A cell written with blanks after it: the table after stands where it is written.
+            // Lines 1-3 are 0..14; line 5 starts at 15; line 6 "|中 |文" starts at 20, `\n` at 25.
+            ("a table after a cell with trailing blanks", "|===\n|a \n|===\n\n|===\n|中 |文\n|===\n", &[((2, 1, 5), (2, 4, 8)), ((6, 1, 20), (6, 6, 25))]),
+            ("a header row of CJK cells", "[%header,cols=\"1,2,1\"]\n|===\n|产品 |描述 |价格\n\n|苹果 |新鲜 |¥5\n|===\n", &[((3, 1, 28), (3, 12, 39)), ((5, 1, 41), (5, 12, 52))]),
             // One column: "|a |b" on line 3 (starts at 14) is two rows; the second opens at 17,
             // column 4, where the first stops; line 3's `\n` is at 19.
             ("two rows on one line", "[cols=1]\n|===\n|a |b\n|===\n", &[((3, 1, 14), (3, 4, 17)), ((3, 4, 17), (3, 6, 19))]),
