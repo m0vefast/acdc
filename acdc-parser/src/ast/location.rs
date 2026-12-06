@@ -75,6 +75,13 @@ impl<'doc> PositionRef<'doc> {
         self.position.column
     }
 
+    /// For included content, the primary input's line of the outermost `include::` directive
+    /// it came through, the line it stands on there; absent for the primary input.
+    #[must_use]
+    pub fn include_line(self) -> Option<u32> {
+        self.position.include_line
+    }
+
     /// Include targets as written, outermost first; absent for the primary input.
     #[must_use]
     pub fn include_chain(self) -> Option<impl Iterator<Item = &'doc str> + Send + Sync + 'doc> {

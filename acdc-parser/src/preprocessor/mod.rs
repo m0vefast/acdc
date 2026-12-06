@@ -693,6 +693,7 @@ impl<'input> PreprocessorState<'input> {
             end_offset,
             file,
             file_chain,
+            include_line: None,
             start_line: origin.line,
             source_start_offset: origin.offset,
             column_shift: origin.column_shift,
@@ -1395,6 +1396,7 @@ impl Preprocessor {
         include_result: Box<IncludeResult>,
         state: &mut PreprocessorState<'_>,
         input_line: usize,
+        source_line: usize,
         directive: &str,
     ) {
         let include_result = *include_result;
@@ -1404,7 +1406,7 @@ impl Preprocessor {
             return;
         }
 
-        Self::handle_regular_include_result(include_result, state);
+        Self::handle_regular_include_result(include_result, state, source_line);
     }
 
     /// Record and emit content read from an include, plus link fallbacks that
@@ -1412,6 +1414,7 @@ impl Preprocessor {
     fn handle_regular_include_result(
         include_result: IncludeResult,
         state: &mut PreprocessorState<'_>,
+        directive_line: usize,
     ) {
         state.included_files.extend(include_result.included_files);
         state.conditionals.extend(include_result.conditionals);
@@ -1472,7 +1475,8 @@ impl Preprocessor {
 
         // Every selected target line already has a complete source range. Shift
         // those ranges into the parent output and prepend this include target to
-        // each existing include chain.
+        // each existing include chain; each stands on this file's directive line,
+        // which an enclosing include replaces with its own.
         let target = include_result.target;
         for source_range in include_result.source_ranges {
             let mut file_chain = Vec::with_capacity(source_range.file_chain.len() + 1);
@@ -1489,6 +1493,9 @@ impl Preprocessor {
                     column_shift: source_range.column_shift,
                 },
             );
+            if let Some(range) = state.source_ranges.last_mut() {
+                range.include_line = Some(directive_line);
+            }
         }
 
         state.byte_offset += content_len;
@@ -1701,7 +1708,7 @@ impl Preprocessor {
                     scanner.record_expansion(&include_result.content, &options.document_attributes);
                 }
                 let document_attributes = include_result.document_attributes.take();
-                Self::handle_include_result(include_result, out, ctx.input_line, line);
+                Self::handle_include_result(include_result, out, ctx.input_line, ctx.source_line, line);
                 if let Some(document_attributes) = document_attributes {
                     options.document_attributes = document_attributes;
                 }
@@ -1744,6 +1751,7 @@ impl Preprocessor {
             end_offset: result.text.len(),
             file: source_origin.and_then(|origin| origin.as_path().map(Path::to_path_buf)),
             file_chain: Vec::new(),
+            include_line: None,
             start_line: 1,
             source_start_offset: mark,
             column_shift: 0,
@@ -2315,7 +2323,7 @@ mod tests {
                 document_attributes: None,
                 comment_context: None,
             };
-            Preprocessor::handle_regular_include_result(included, &mut state);
+            Preprocessor::handle_regular_include_result(included, &mut state, 1);
             assert_eq!(state.byte_offset, following_offset, "{content:?}");
             assert_eq!(
                 state

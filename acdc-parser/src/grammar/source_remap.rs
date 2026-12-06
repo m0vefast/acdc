@@ -312,6 +312,8 @@ impl<'a> Remapper<'a> {
         };
         loc.start.file = start_file;
         loc.end.file = end_file;
+        loc.start.include_line = start_range.include_line.and_then(|line| u32::try_from(line).ok());
+        loc.end.include_line = end_range.include_line.and_then(|line| u32::try_from(line).ok());
     }
 }
 
@@ -413,6 +415,7 @@ mod tests {
             end_offset: end,
             file: None,
             file_chain: Vec::new(),
+            include_line: None,
             start_line: 1,
             source_start_offset: 0,
             column_shift: 0,

@@ -1374,6 +1374,8 @@ impl<'a> ParserState<'a> {
             location.end.file =
                 (!end_range.file_chain.is_empty()).then(|| Arc::new(end_range.file_chain.clone()));
         }
+        location.start.include_line = start_range.include_line.and_then(|line| u32::try_from(line).ok());
+        location.end.include_line = end_range.include_line.and_then(|line| u32::try_from(line).ok());
         SourceLocation {
             file: start_range.file.clone(),
             location,
@@ -1785,6 +1787,7 @@ mod tests {
             end_offset: 25,
             file: Some(PathBuf::from("/tmp/included.adoc")),
             file_chain: vec!["included.adoc".to_string()],
+            include_line: None,
             start_line: 1,
             source_start_offset: 0,
             column_shift: 0,
@@ -1828,6 +1831,7 @@ mod tests {
                 end_offset: input.len(),
                 file: Some(PathBuf::from("inner.adoc")),
                 file_chain: vec!["outer.adoc".to_string(), "inner.adoc".to_string()],
+                include_line: None,
                 start_line: 4,
                 source_start_offset: 0,
                 column_shift: shift,
@@ -1858,6 +1862,7 @@ mod tests {
                 end_offset: 4,
                 file: file.map(PathBuf::from),
                 file_chain: chain,
+                include_line: None,
                 start_line: 4,
                 source_start_offset: 100,
                 column_shift: 0,
@@ -1868,6 +1873,7 @@ mod tests {
                 end_offset: 8,
                 file: Some(PathBuf::from("b.adoc")),
                 file_chain: vec!["b.adoc".to_owned()],
+                include_line: None,
                 start_line: 2,
                 source_start_offset: 0,
                 column_shift: 0,
