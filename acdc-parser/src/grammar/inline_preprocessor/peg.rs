@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    InlinePreprocessorParserState, ProcessedContent, ProcessedKind,
+    InlinePreprocessorParserState, ProcessedContent, ProcessedKind, code_delimiter_width,
     recognition::{constrained_passthrough_end, constrained_passthrough_start},
 };
 
@@ -109,7 +109,7 @@ peg::parser! {
                     return Ok(text.into());
                 }
 
-                let width = if text.starts_with("``") { 2 } else { 1 };
+                let width = code_delimiter_width(text);
                 let inner = &text[width..text.len() - width];
                 let marker = &text[..width];
                 let end = state.get_offset() + text.len();

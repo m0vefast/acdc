@@ -350,15 +350,14 @@ pub(super) fn remap_endpoints(
     }
     location.start.column = start_range.source_column(shift_column(location.start.column, start_range.column_shift));
     location.end.column = end_range.source_column(shift_column(location.end.column, end_range.column_shift));
-    let linear = |range: &SourceRange| range.column_shift == 0 || range.linear_bytes;
-    if linear(start_range) {
+    if start_range.column_shift == 0 {
         location.absolute_start = start_offset;
     }
     if empty {
-        if linear(end_range) {
+        if end_range.column_shift == 0 {
             location.absolute_end = end_offset;
         }
-    } else if linear(end_range) {
+    } else if end_range.column_shift == 0 {
         location.absolute_end = end_offset.max(location.absolute_start);
     } else {
         location.absolute_end = location.absolute_end.max(location.absolute_start);
@@ -414,7 +413,6 @@ mod tests {
             start_line: 1,
             source_start_offset: 0,
             column_shift: 0,
-            linear_bytes: false,
             stands_for: None,
         }
     }

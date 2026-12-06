@@ -311,7 +311,11 @@ fn expanded_unicode_ids_keep_include_and_table_source_provenance(
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
 ) -> Result<(), Error> {
     let dir = tempfile::tempdir()?;
-    let child = ":target: café\n\n[[{target}]]\n== Included\n\n[cols=\"a\"]\n|===\n|[[table-id]]\nText [#span]*Ω*.\n|===\n";
+    // asciidoctor's `BlockAnchorRx` takes no `{` in a `[[...]]` line: there the line is a
+    // paragraph, and the expanded ID is written in an attribute list.
+    let anchor = if mode == CompatibilityMode::Asciidoctor { "[#{target}]" } else { "[[{target}]]" };
+    let child = format!(":target: café\n\n{anchor}\n== Included\n\n[cols=\"a\"]\n|===\n|[[table-id]]\nText [#span]*Ω*.\n|===\n");
+    let child = child.as_str();
     std::fs::write(dir.path().join("child.adoc"), child)?;
     let path = dir.path().join("root.adoc");
     std::fs::write(&path, "include::child.adoc[]\n")?;

@@ -1292,7 +1292,6 @@ fn test_grammar_warning_resolves_source_range() {
         start_line: 1,
         source_start_offset: 0,
         column_shift: 0,
-        linear_bytes: false,
         stands_for: None,
     }];
 
@@ -1335,7 +1334,6 @@ fn test_grammar_warning_falls_back_to_entry_file() {
         start_line: 1,
         source_start_offset: 0,
         column_shift: 0,
-        linear_bytes: false,
         stands_for: None,
     }];
 

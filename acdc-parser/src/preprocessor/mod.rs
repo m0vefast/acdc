@@ -696,7 +696,6 @@ impl<'input> PreprocessorState<'input> {
             start_line: origin.line,
             source_start_offset: origin.offset,
             column_shift: origin.column_shift,
-            linear_bytes: false,
             stands_for: None,
         });
     }
@@ -1642,23 +1641,9 @@ impl Preprocessor {
         scanner: &mut CommentScanner,
     ) -> Result<(), Error> {
         if is_escaped_directive(line) {
-            // The line is read from after its backslash: a range of its own, its columns one
-            // to the right of where they are read; the next line starts a run of its own.
-            out.flush_run();
-            let start = out.byte_offset;
-            let origin = out.origin_of_line(ctx.input_line);
-            out.push_line(Cow::Borrowed(&line[1..]));
-            out.source_ranges.push(SourceRange {
-                start_offset: start,
-                end_offset: out.byte_offset,
-                file: out.source_file.as_deref().cloned(),
-                file_chain: Vec::new(),
-                start_line: origin.line,
-                source_start_offset: origin.offset + 1,
-                column_shift: origin.column_shift - 1,
-                linear_bytes: origin.column_shift == 0,
-                stands_for: None,
-            });
+            // The line drawn without its backslash stands for the line as written, the escape
+            // included, as an inline escape's text does.
+            out.push_chunk(line[1..].to_owned(), ctx.input_line, Some(StandsFor::new(line, &line[1..])));
             scanner.record(&line[1..], &options.document_attributes);
         } else if has_include_directive_shape(line) {
             // Disabled loading preserves the directive, except in Secure mode,
@@ -1762,7 +1747,6 @@ impl Preprocessor {
             start_line: 1,
             source_start_offset: mark,
             column_shift: 0,
-            linear_bytes: false,
             stands_for: None,
         });
         result.origin = Some(Cow::Borrowed(input));

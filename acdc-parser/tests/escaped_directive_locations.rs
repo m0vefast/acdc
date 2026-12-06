@@ -70,15 +70,16 @@ fn text_spans(source: &str) -> Result<Vec<String>, Error> {
     Ok(out)
 }
 
-/// The text an escaped directive leaves is read from after its backslash, as it is drawn.
+/// The text an escaped directive leaves stands for its whole line, the backslash included, as an
+/// inline escape's text does (`\*b*`); the escape draws nothing.
 #[test]
-fn an_escaped_directives_text_reads_its_source_after_the_backslash() -> Result<(), Error> {
+fn an_escaped_directives_text_stands_for_its_whole_line() -> Result<(), Error> {
     let cases: &[(&str, &str)] = &[
-        ("[,ruby]\n----\n\\include::app.rb[]\n----\n", "include::app.rb[]"),
-        ("....\n\\include::a.adoc[]\n....\n", "include::a.adoc[]"),
-        ("Intro.\n\n\\include::a.adoc[]\n", "include::a.adoc[]"),
-        ("Intro.\n\n\\ifdef::x[]\n", "ifdef::x[]"),
-        ("Intro.\n\n\\endif::[]\n", "endif::[]"),
+        ("[,ruby]\n----\n\\include::app.rb[]\n----\n", "\\include::app.rb[]"),
+        ("....\n\\include::a.adoc[]\n....\n", "\\include::a.adoc[]"),
+        ("Intro.\n\n\\include::a.adoc[]\n", "\\include::a.adoc[]"),
+        ("Intro.\n\n\\ifdef::x[]\n", "\\ifdef::x[]"),
+        ("Intro.\n\n\\endif::[]\n", "\\endif::[]"),
     ];
     let mut failed = Vec::new();
     for (source, want) in cases {

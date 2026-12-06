@@ -189,7 +189,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
     /// (substitutors.rb:110-113). The span's own parse later reads them by place
     /// (`Counters::take`); everything else this pass produces is dropped.
     fn take_deferred_counters(&self, code: &'a str, document_attributes: &DocumentAttributes<'a>) {
-        let width = if code.starts_with("``") { 2 } else { 1 };
+        let width = code_delimiter_width(code);
         let inner = &code[width..code.len() - width];
         if !inner.contains('{') {
             return;
@@ -674,6 +674,14 @@ impl ProcessedKind {
             Self::Attribute | Self::DocumentAttribute(_) | Self::RawAttribute(_)
         )
     }
+}
+
+/// The delimiter width of a code span `monospace_pattern` matched: the double-backtick branch's
+/// text begins and ends with ``` `` ```; a single-backtick span may begin with a backtick of
+/// its content (`` ``` `` holds one backtick), and never has both ends doubled, or the
+/// double-backtick branch, tried first, would have matched it.
+fn code_delimiter_width(code: &str) -> usize {
+    if code.len() >= 4 && code.starts_with("``") && code.ends_with("``") { 2 } else { 1 }
 }
 
 /// Convert usize to i32, logging on overflow.
