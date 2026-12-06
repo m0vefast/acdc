@@ -32,6 +32,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 mod compose;
+mod page_rows;
 
 /// Where a node stands: start and end line and column, and the include chain.
 type SpanKey = (u32, u32, u32, u32, Vec<String>);
@@ -1202,6 +1203,7 @@ pub fn compose_document(
                 ("lists", serde_json::json!(lists)),
                 ("warnings", serde_json::json!(composed.warnings)),
                 ("lint", serde_json::json!(composed.lint)),
+                ("rows", serde_json::json!(composed.rows)),
             ] {
                 envelope.insert(key.into(), value);
             }

@@ -45,6 +45,8 @@ pub struct Composed {
     pub lint: Vec<LintJson>,
     /// What a whole parse answers beside its tree (`document_fields`).
     pub fields: serde_json::Map<String, Value>,
+    /// The page's block table of this parse (`page_rows`).
+    pub rows: Vec<crate::page_rows::PageRow>,
 }
 
 /// The frames the page may name as its base: the last few composed, per document.
@@ -110,6 +112,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         warnings: parsed.warnings().iter().map(crate::warning_to_json).collect(),
         lint: lint(input.source, &parsed),
         fields: crate::document_fields(&parsed),
+        rows: crate::page_rows::page_rows(&parsed, input.source, input.file),
     })
 }
 
