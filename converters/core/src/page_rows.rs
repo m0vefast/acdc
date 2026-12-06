@@ -59,7 +59,7 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     if let Some(header) = doc.header() {
         push(&mut out, header.location(), "line");
         if let Some(title) = doc.title().filter(|t| !t.is_empty()) {
-            let line = header.location().start().line();
+            let line = title_line(header.location().start().line(), Some(title));
             // asciidoctor gives the document title no id; only one written on the header.
             let id = header.id().filter(|id| id.origin() == IdOrigin::Explicit).map(|id| id.as_str().to_owned());
             let block_ids = written_id(header.id()).into_iter().collect();
@@ -110,6 +110,11 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
     out.dedup();
     out
+}
+
+/// A heading's row: the line its title is written on, after any attribute lines above it.
+fn title_line(start: u32, title: Option<ContentRef<'_>>) -> u32 {
+    title.and_then(|t| t.inlines().next()).map_or(start, |first| first.location().start().line().max(start))
 }
 
 fn push<'o>(out: &'o mut Vec<PageRow>, loc: LocationRef<'_>, kind: &'static str) -> &'o mut PageRow {
@@ -195,6 +200,8 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         id: d.resolve_id().map(|id| id.into_owned()),
                     });
                     row.block_ids = written_id(b.id()).into_iter().collect();
+                    let line = title_line(row.start, b.title());
+                    (row.start, row.end) = (line, line);
                 }
                 _ => {
                     row.block_ids = written_id(b.id()).into_iter().collect();
@@ -216,8 +223,7 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
         match kind {
             BlockKind::Section(s) => {
                 if own {
-                    let line = s.location().start().line();
-                    let line = s.title().and_then(|t| t.inlines().next()).map_or(line, |first| first.location().start().line().max(line));
+                    let line = title_line(s.location().start().line(), s.title());
                     let heading = PageHeading {
                         level: s.level(),
                         text: s.title().map(|t| text_of(t, refs)).unwrap_or_default(),
@@ -323,6 +329,9 @@ mod tests {
             ("a table: its cells' blocks", "|===\n|a |b\n\n|c |d\n|===\n", &[(1, 5, "table"), (2, 2, "paragraph"), (4, 4, "paragraph")]),
             ("a list", "* a\n* b\n", &[(1, 2, "list"), (1, 1, "list"), (2, 2, "list")]),
             ("a section", "== S\n\npara\n", &[(1, 3, "container"), (1, 1, "heading"), (3, 3, "paragraph")]),
+            ("a heading row is its title's line: document", "[[h1]]\n[[h2]]\n= Title\n\ntext\n", &[(1, 3, "line"), (3, 3, "heading"), (5, 5, "paragraph")]),
+            ("a heading row is its title's line: section", "[[s1]]\n[[s2]]\n== S\n\npara\n", &[(1, 5, "container"), (3, 3, "heading"), (5, 5, "paragraph")]),
+            ("a heading row is its title's line: discrete", "[[d1]]\n[discrete]\n== D\n\npara\n", &[(3, 3, "heading"), (5, 5, "paragraph")]),
             ("a thematic break", "a\n\n'''\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "line"), (5, 5, "paragraph")]),
         ];
         let mut failed = Vec::new();
@@ -438,7 +447,7 @@ mod tests {
             r#"{"start":5,"end":6,"kind":"paragraph","blockIds":["a1"]}"#,
             r#"{"start":8,"end":11,"kind":"code","blockIds":["b1"]}"#,
             r#"{"start":14,"end":14,"kind":"heading","heading":{"level":1,"text":"Bold and code","id":"s2"},"blockIds":["s2"]}"#,
-            r#"{"start":16,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
+            r#"{"start":17,"end":17,"kind":"heading","heading":{"level":2,"text":"Free","id":"_free"}}"#,
             r#"{"start":19,"end":21,"kind":"paragraph","blockIds":["x2"]}"#,
             r#"{"start":23,"end":25,"kind":"paragraph","blockIds":["y2"]}"#,
         ];
