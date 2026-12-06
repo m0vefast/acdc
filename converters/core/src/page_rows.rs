@@ -2,7 +2,7 @@
 //! the parse the page draws, lines of the file itself, 1-based and inclusive. Kinds are Glyph's
 //! `source_blocks::BlockKind`, as serialized.
 
-use acdc_converters_core::InlineTextTransform;
+use crate::InlineTextTransform;
 use acdc_parser::ast::{BlockKind, BlockRef, ContentRef, IdOrigin, ListItemRef, LocationRef, ReferencesRef};
 use serde::Serialize;
 

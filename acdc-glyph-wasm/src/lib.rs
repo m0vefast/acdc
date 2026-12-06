@@ -32,7 +32,6 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 mod compose;
-mod page_rows;
 
 /// Where a node stands: start and end line and column, and the include chain.
 type SpanKey = (u32, u32, u32, u32, Vec<String>);
