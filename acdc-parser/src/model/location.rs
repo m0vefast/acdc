@@ -88,6 +88,9 @@ pub(crate) struct SourceRange {
     /// written* in its directive, outermost first. Empty for primary-input content
     /// (the ASG omits the primary file). Feeds the per-`Position` ASG `file` array.
     pub(crate) file_chain: Vec<String>,
+    /// The primary input's line of the outermost `include::` directive this range came
+    /// through; `None` for primary-input content.
+    pub(crate) include_line: Option<usize>,
     /// The line number (1-indexed) of the first line in this range within the source file.
     pub(crate) start_line: usize,
     /// The byte offset (in the *origin file*) of the first byte in this range. Combined
@@ -458,6 +461,23 @@ pub struct Position {
     /// input, which the ASG omits. Shared (`Arc`) across all positions reached through
     /// the same chain, so the field stays a thin 8-byte pointer.
     pub file: Option<Arc<Vec<String>>>,
+    /// For content an `include::` brought in: the line of the primary input holding the
+    /// outermost directive it came through, the line it stands on there. `None` for
+    /// content of the primary input. Not part of the ASG ([`with_include_lines`]).
+    pub include_line: Option<u32>,
+}
+
+thread_local! {
+    static INCLUDE_LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with each serialized position of included content carrying `includeLine`
+/// ([`Position::include_line`]), which the ASG itself does not have.
+pub fn with_include_lines<T>(f: impl FnOnce() -> T) -> T {
+    let before = INCLUDE_LINES.with(|on| on.replace(true));
+    let out = f();
+    INCLUDE_LINES.with(|on| on.set(before));
+    out
 }
 
 impl Position {
@@ -468,6 +488,7 @@ impl Position {
             line,
             column,
             file: None,
+            include_line: None,
         }
     }
 
@@ -482,6 +503,7 @@ impl Position {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             column: u32::try_from(column).unwrap_or(u32::MAX),
             file: None,
+            include_line: None,
         }
     }
 }
@@ -501,12 +523,16 @@ impl Serialize for Position {
         S: Serializer,
     {
         let chain = self.file.as_deref().filter(|c| !c.is_empty());
-        let len = if chain.is_some() { 3 } else { 2 };
+        let include_line = self.include_line.filter(|_| chain.is_some() && INCLUDE_LINES.with(std::cell::Cell::get));
+        let len = 2 + usize::from(chain.is_some()) + usize::from(include_line.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("line", &self.line)?;
         map.serialize_entry("col", &self.column)?;
         if let Some(chain) = chain {
             map.serialize_entry("file", chain)?;
+        }
+        if let Some(line) = include_line {
+            map.serialize_entry("includeLine", &line)?;
         }
         map.end()
     }
@@ -526,11 +552,13 @@ mod tests {
                 line: 1,
                 column: 2,
                 file: file.clone(),
+                include_line: None,
             },
             end: Position {
                 line: 3,
                 column: 4,
                 file,
+                include_line: None,
             },
         }
     }
