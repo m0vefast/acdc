@@ -24,6 +24,37 @@ fn paragraph_runs_stop_before_line_boundaries_and_anchor_openers() {
     }
 }
 
+/// A block attribute line opens with what asciidoctor's `BlockAttributeListRx` allows after
+/// `[`: nothing, a word character, `.`, `#`, `%`, `{`, `,`, `"` or `'`. Any other line in
+/// brackets is the paragraph's text (asciidoctor 2.0.26, `[<line>]\nsome words`).
+#[test]
+fn a_bracketed_line_is_an_attribute_line_only_as_asciidoctor_reads_one() {
+    use crate::ast::{BlockKind, InlineKind};
+    let rows: &[(&str, bool)] = &[
+        (">.lead", false), ("-x", false), (" x", false), ("*x", false), ("!x", false),
+        ("<x", false), ("=x", false), ("(x", false), ("+x", false),
+        (".lead", true), ("#id", true), ("%hardbreaks", true), (",x", true), ("\"q\"", true),
+        ("'q'", true), ("", true), ("_x", true), ("é", true), ("x", true), ("1", true),
+    ];
+    let mut wrong = Vec::new();
+    for &(inside, attrs) in rows {
+        let source = format!("[{inside}]\nsome words\n");
+        let parsed = parse(&source, &Options::default()).unwrap_or_else(|e| panic!("{e}"));
+        let block = parsed.document().blocks().next().unwrap_or_else(|| panic!("[{inside}]: no block"));
+        let text: String = match block.kind() {
+            BlockKind::Paragraph(p) => p.content().inlines().filter_map(|n| match n.kind() {
+                InlineKind::Plain(t) => Some(t.text().to_owned()),
+                _ => None,
+            }).collect(),
+            other => format!("{other:?}"),
+        };
+        if text.starts_with('[') == attrs {
+            wrong.push(format!("[{inside}] attrs={attrs}: {text:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn paragraph_runs_preserve_unicode_boundaries() {
     let source = "世界 café\nnext";

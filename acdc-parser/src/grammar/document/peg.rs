@@ -2192,8 +2192,10 @@ peg::parser! {
             })
         }
 
+        // asciidoctor `BlockAttributeListRx`: `[` then nothing, a word character or one of `.#%{,"'`.
         rule block_attribute_start()
         = !double_open_square_bracket()
+          &("[" ("]" / ['.' | '#' | '%' | '{' | ',' | '"' | '\''] / [c if c.is_alphanumeric() || c == '_']))
         / &("[[" !"[") {?
             (state.options.compatibility_mode == crate::CompatibilityMode::Draft)
                 .then_some(()).ok_or("draft anchor shorthand")
