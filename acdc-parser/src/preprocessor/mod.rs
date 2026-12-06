@@ -1641,6 +1641,9 @@ impl Preprocessor {
         if is_escaped_directive(line) {
             out.note_source_line(ctx.input_line);
             out.push_line(Cow::Borrowed(&line[1..]));
+            // The line is read one byte shorter than it is written: the run mapping it ends
+            // here, so the next line's offsets start a run of their own.
+            out.flush_run();
             scanner.record(&line[1..], &options.document_attributes);
         } else if has_include_directive_shape(line) {
             // Disabled loading preserves the directive, except in Secure mode,
