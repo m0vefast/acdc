@@ -32,6 +32,9 @@ impl PageRow {
     }
 }
 
+/// Every kind a row carries.
+pub const KINDS: &[&str] = &["code", "comment", "container", "heading", "html", "inactive", "line", "list", "math", "other", "paragraph", "quote", "table"];
+
 /// Deep enough for any authored nesting; a pathological document stops here.
 const MAX_DEPTH: usize = 32;
 
@@ -261,6 +264,37 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    /// Every kind a row of the parser's fixture corpus carries is one of `KINDS`, and every one of
+    /// `KINDS` is carried by some row: the list is exact.
+    #[test]
+    fn the_kinds_the_rows_carry_are_exactly_kinds() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../acdc-parser/fixtures/tests");
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).with_include_loader(IncludeLoader::System).build();
+        let options = options.unwrap_or_else(|e| panic!("options: {e}"));
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "adoc"))
+            .collect();
+        paths.sort();
+        assert!(paths.len() > 100, "{} fixtures in {}", paths.len(), dir.display());
+        let mut seen = std::collections::BTreeMap::<&str, String>::new();
+        let mut parsed_files = 0;
+        for path in &paths {
+            let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let file = path.to_string_lossy().into_owned();
+            let Ok(parsed) = acdc_parser::parse_file_text(&source, &file, &options) else { continue };
+            parsed_files += 1;
+            for row in page_rows(&parsed, &source, Some(&file)) {
+                seen.entry(row.kind).or_insert_with(|| format!("{}:{}", path.display(), row.start));
+            }
+        }
+        assert!(parsed_files > 100, "{parsed_files} of {} fixtures parsed", paths.len());
+        let unlisted: Vec<_> = seen.iter().filter(|(k, _)| !KINDS.contains(k)).collect();
+        let unseen: Vec<_> = KINDS.iter().filter(|k| !seen.contains_key(*k)).collect();
+        assert!(unlisted.is_empty() && unseen.is_empty(), "not in KINDS (first row): {unlisted:?}\nin KINDS, on no row: {unseen:?}");
     }
 
     /// Each heading row's level, text and id, and each block's id, as asciidoctor gives them
