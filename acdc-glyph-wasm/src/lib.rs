@@ -280,22 +280,6 @@ fn attribute_reference_nodes(document: DocumentRef<'_>) -> HashSet<SpanKey> {
     document.attribute_references().map(span_key).collect()
 }
 
-/// Each inline that stands for an attribute reference carries `attributeReference: true`.
-fn annotate_attribute_references(value: &mut serde_json::Value, nodes: &HashSet<SpanKey>) {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_attribute_references(v, nodes)),
-        serde_json::Value::Object(map) => {
-            if map.get("type").and_then(serde_json::Value::as_str) != Some("block")
-                && json_span_key(map.get("location")).is_some_and(|key| nodes.contains(&key))
-            {
-                map.insert("attributeReference".to_string(), serde_json::Value::Bool(true));
-            }
-            map.values_mut().for_each(|v| annotate_attribute_references(v, nodes));
-        }
-        _ => {}
-    }
-}
-
 /// The class and `<ol type>` acdc's converter writes for each ordered list
 /// (`acdc_converters_html::ordered_list_class_and_type`), by where the list stands.
 fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
@@ -349,7 +333,6 @@ fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_jso
     Ok(out)
 }
 
-/// Each image, audio and video carries acdc's `media`: `{ uri, alt? , posterUri? }`.
 /// Where the marker a block's drawn label stands for is written, by where the block stands:
 /// an admonition's `NOTE:` or the list that wrote its style, a collapsible block's list.
 fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
@@ -366,47 +349,61 @@ fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Valu
         .collect()
 }
 
-fn annotate_markers(value: &mut serde_json::Value, markers: &HashMap<SpanKey, serde_json::Value>) {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_markers(v, markers)),
-        serde_json::Value::Object(map) => {
-            if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
-                && map.get("name").and_then(serde_json::Value::as_str) != Some("document")
-                && let Some(found) = json_span_key(map.get("location")).and_then(|key| markers.get(&key))
-            {
-                map.insert("marker".to_string(), found.clone());
-            }
-            map.values_mut().for_each(|v| annotate_markers(v, markers));
-        }
-        _ => {}
-    }
+/// What the first pass over the serialized tree writes, by where a node stands, in this order
+/// at each node: the provenance (`provenance_at`; not inside an automatic text), each block's
+/// resolved values (`blocks`), a callout text's `calloutGuard` (`[bytes cut from its start,
+/// bytes cut from its end]`), an image, audio or video's `media`, a block's drawn label
+/// `marker`, and `attributeReference: true` on each inline standing for an attribute reference.
+struct Early<'a> {
+    provenance: &'a Provenance,
+    blocks: &'a [(&'a str, &'a HashMap<SpanKey, String>)],
+    guards: &'a HashMap<SpanKey, (usize, usize)>,
+    media: &'a HashMap<SpanKey, serde_json::Value>,
+    markers: &'a HashMap<SpanKey, serde_json::Value>,
+    attribute_references: &'a HashSet<SpanKey>,
 }
 
-fn annotate_media(value: &mut serde_json::Value, media: &HashMap<SpanKey, serde_json::Value>) {
+fn annotate_early(value: &mut serde_json::Value, early: &Early<'_>, with_provenance: bool) {
     match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_media(v, media)),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_early(v, early, with_provenance)),
         serde_json::Value::Object(map) => {
-            if let Some(found) = json_span_key(map.get("location")).and_then(|key| media.get(&key))
-                && matches!(map.get("name").and_then(serde_json::Value::as_str), Some("image" | "audio" | "video"))
-            {
-                map.insert("media".to_string(), found.clone());
+            if let Some(key) = json_span_key(map.get("location")) {
+                if with_provenance {
+                    provenance_at(map, &key, early.provenance);
+                }
+                let block = map.get("type").and_then(serde_json::Value::as_str) == Some("block");
+                let name = map.get("name").and_then(serde_json::Value::as_str).map(str::to_string);
+                if block {
+                    for (field, values) in early.blocks {
+                        if let Some(found) = values.get(&key) {
+                            map.insert((*field).to_string(), serde_json::Value::String(found.clone()));
+                        }
+                    }
+                }
+                if let Some(&(start, end)) = early.guards.get(&key) {
+                    map.insert("calloutGuard".to_string(), serde_json::json!([start, end]));
+                }
+                if let Some(found) = early.media.get(&key)
+                    && matches!(name.as_deref(), Some("image" | "audio" | "video"))
+                {
+                    map.insert("media".to_string(), found.clone());
+                }
+                if block
+                    && name.as_deref() != Some("document")
+                    && let Some(found) = early.markers.get(&key)
+                {
+                    map.insert("marker".to_string(), found.clone());
+                }
+                if !block && early.attribute_references.contains(&key) {
+                    map.insert("attributeReference".to_string(), serde_json::Value::Bool(true));
+                }
             }
-            map.values_mut().for_each(|v| annotate_media(v, media));
-        }
-        _ => {}
-    }
-}
-
-/// Each text acdc's converter cuts a callout's comment guard from carries `calloutGuard`:
-/// `[bytes cut from its start, bytes cut from its end]`.
-fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanKey, (usize, usize)>) {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_callout_guards(v, guards)),
-        serde_json::Value::Object(map) => {
-            if let Some(&(start, end)) = json_span_key(map.get("location")).and_then(|key| guards.get(&key)) {
-                map.insert("calloutGuard".to_string(), serde_json::json!([start, end]));
+            // An automatic text is a copy of its target's title: it holds the title's own
+            // nodes, locations and all, so its provenance would expand a title that
+            // references itself without end.
+            for (field, v) in map.iter_mut() {
+                annotate_early(v, early, with_provenance && field != "autoText");
             }
-            map.values_mut().for_each(|v| annotate_callout_guards(v, guards));
         }
         _ => {}
     }
@@ -418,47 +415,41 @@ fn annotate_callout_guards(value: &mut serde_json::Value, guards: &HashMap<SpanK
 /// line where the target was substituted); `own`, the directive's characters as written that
 /// follow; `stands`, the source characters the entry stands for. The rest of the text is the
 /// source its location covers, in order. A text that does not read so fails the parse.
-fn annotate_unread_includes(
-    value: &mut serde_json::Value,
+fn unread_include_at(
+    map: &mut serde_json::Map<String, serde_json::Value>,
     source: &str,
     directives: &[acdc_parser::IncludeDirective],
     positions: &acdc_parser::SourcePositions<'_>,
 ) -> Result<(), String> {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions)),
-        serde_json::Value::Object(map) => {
-            if matches!(map.get("name").and_then(serde_json::Value::as_str), Some("text" | "raw"))
-                && let (Some(text), Some([start, end])) = (
-                    map.get("value").and_then(serde_json::Value::as_str),
-                    map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
-                )
-                && start.get("file").is_none()
-            {
-                let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
-                if let (Some(s), Some(e)) = (at(start), at(end))
-                    && let Some(span) = positions.span(s, e)
-                {
-                    let lines: Vec<_> = directives
-                        .iter()
-                        .filter(|d| d.unread.is_some())
-                        .filter_map(|d| {
-                            let first = positions.span((d.line, 1), (d.line, 1))?.start;
-                            let rest = &source[first..];
-                            let line = first..first + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')));
-                            ((span.start < line.end && span.end > line.start) || (span.is_empty() && span.start == line.start)).then_some((d, line))
-                        })
-                        .collect();
-                    if let Some((first, _)) = lines.first() {
-                        let entries = unread_entries(text, source, span, &lines)
-                            .map_err(|why| format!("the text drawn for include::{}[] on line {}: {why}", first.target, first.line))?;
-                        map.insert("unreadInclude".into(), serde_json::Value::Array(entries));
-                    }
-                }
+    if matches!(map.get("name").and_then(serde_json::Value::as_str), Some("text" | "raw"))
+        && let (Some(text), Some([start, end])) = (
+            map.get("value").and_then(serde_json::Value::as_str),
+            map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
+        )
+        && start.get("file").is_none()
+    {
+        let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
+        if let (Some(s), Some(e)) = (at(start), at(end))
+            && let Some(span) = positions.span(s, e)
+        {
+            let lines: Vec<_> = directives
+                .iter()
+                .filter(|d| d.unread.is_some())
+                .filter_map(|d| {
+                    let first = positions.span((d.line, 1), (d.line, 1))?.start;
+                    let rest = &source[first..];
+                    let line = first..first + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')));
+                    ((span.start < line.end && span.end > line.start) || (span.is_empty() && span.start == line.start)).then_some((d, line))
+                })
+                .collect();
+            if let Some((first, _)) = lines.first() {
+                let entries = unread_entries(text, source, span, &lines)
+                    .map_err(|why| format!("the text drawn for include::{}[] on line {}: {why}", first.target, first.line))?;
+                map.insert("unreadInclude".into(), serde_json::Value::Array(entries));
             }
-            map.values_mut().try_for_each(|v| annotate_unread_includes(v, source, directives, positions))
         }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 /// `text`, standing at `span` of `source`, read as that source with each unread include line of
@@ -652,20 +643,46 @@ pub(crate) fn body_end_attributes(document: DocumentRef<'_>) -> serde_json::Valu
     serde_json::Value::Object(end)
 }
 
-/// Writes each block's value of `field` (by where the block stands).
-fn annotate_block_values(value: &mut serde_json::Value, field: &str, values: &HashMap<SpanKey, serde_json::Value>) {
+/// What the second pass over the serialized tree writes, in this order at each node: a table's
+/// cells (`put_table_cells`), a block's `docAttrs`, a text's `unreadInclude`
+/// (`unread_include_at`) and each position's UTF-16 `offset` (`offset_at`, `offset_empty_span`).
+/// It follows the first pass: a cell's location it writes is no node's place there.
+struct Late<'a> {
+    cells: &'a HashMap<SpanKey, TableExtra>,
+    doc_attrs: &'a HashMap<SpanKey, serde_json::Value>,
+    source: &'a str,
+    directives: &'a [acdc_parser::IncludeDirective],
+    positions: &'a acdc_parser::SourcePositions<'a>,
+}
+
+fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) -> Result<(), String> {
     match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_block_values(v, field, values)),
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                annotate_late(item, late)?;
+            }
+            offset_empty_span(items, late.positions);
+        }
         serde_json::Value::Object(map) => {
             if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
-                && let Some(found) = json_span_key(map.get("location")).and_then(|key| values.get(&key))
+                && let Some(key) = json_span_key(map.get("location"))
             {
-                map.insert(field.to_string(), found.clone());
+                if let Some(found) = late.cells.get(&key) {
+                    put_table_cells(map, found);
+                }
+                if let Some(found) = late.doc_attrs.get(&key) {
+                    map.insert("docAttrs".to_string(), found.clone());
+                }
             }
-            map.values_mut().for_each(|v| annotate_block_values(v, field, values));
+            unread_include_at(map, late.source, late.directives, late.positions)?;
+            offset_at(map, late.positions);
+            for child in map.values_mut() {
+                annotate_late(child, late)?;
+            }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Writes each table cell's `location` (its trimmed content; an empty cell's range is empty, its
@@ -674,71 +691,39 @@ fn annotate_block_values(value: &mut serde_json::Value, field: &str, values: &Ha
 /// recovers (the specifier it takes, before the separator that ends it), and each table's
 /// `format`, `separator` (how its body was read) and `missingLead` (it recovers), which the
 /// parser's serialized tree leaves out.
-fn annotate_table_cells(value: &mut serde_json::Value, cells: &HashMap<SpanKey, TableExtra>) {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_table_cells(v, cells)),
-        serde_json::Value::Object(map) => {
-            let found = (map.get("type").and_then(serde_json::Value::as_str) == Some("block"))
-                .then(|| json_span_key(map.get("location")))
-                .flatten()
-                .and_then(|key| cells.get(&key));
-            if let (Some((found, body_format, separator, missing_lead)), Some(content)) = (found, map.get_mut("content")) {
-                if let Some(content) = content.as_object_mut() {
-                    content.insert("format".to_string(), serde_json::Value::String((*body_format).to_string()));
-                    content.insert("separator".to_string(), serde_json::Value::String(separator.clone()));
-                    if *missing_lead {
-                        content.insert("missingLead".to_string(), serde_json::Value::Bool(true));
-                    }
-                }
-                let mut locations = found.iter();
-                let mut put = |row: &mut serde_json::Value| {
-                    for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
-                        if let (Some(cell), Some((location, spec, text, own_style, taken))) = (cell.as_object_mut(), locations.next()) {
-                            cell.insert("location".to_string(), location.clone());
-                            cell.insert("specLocation".to_string(), spec.clone());
-                            cell.insert("text".to_string(), serde_json::Value::String(text.clone()));
-                            if !own_style.is_null() {
-                                cell.insert("ownStyle".to_string(), own_style.clone());
-                            }
-                            if !taken.is_null() {
-                                cell.insert("takenSpec".to_string(), taken.clone());
-                            }
-                        }
-                    }
-                };
-                if let Some(header) = content.get_mut("header") {
-                    put(header);
-                }
-                for row in content.get_mut("rows").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
-                    put(row);
-                }
-                if let Some(footer) = content.get_mut("footer") {
-                    put(footer);
-                }
-            }
-            map.values_mut().for_each(|v| annotate_table_cells(v, cells));
+fn put_table_cells(map: &mut serde_json::Map<String, serde_json::Value>, (found, body_format, separator, missing_lead): &TableExtra) {
+    let Some(content) = map.get_mut("content") else { return };
+    if let Some(content) = content.as_object_mut() {
+        content.insert("format".to_string(), serde_json::Value::String((*body_format).to_string()));
+        content.insert("separator".to_string(), serde_json::Value::String(separator.clone()));
+        if *missing_lead {
+            content.insert("missingLead".to_string(), serde_json::Value::Bool(true));
         }
-        _ => {}
     }
-}
-
-/// Writes each block's resolved values (`field` → value by where the block stands).
-fn annotate_blocks(value: &mut serde_json::Value, fields: &[(&str, &HashMap<SpanKey, String>)]) {
-    match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_blocks(v, fields)),
-        serde_json::Value::Object(map) => {
-            if map.get("type").and_then(serde_json::Value::as_str) == Some("block")
-                && let Some(key) = json_span_key(map.get("location"))
-            {
-                for (field, values) in fields {
-                    if let Some(found) = values.get(&key) {
-                        map.insert((*field).to_string(), serde_json::Value::String(found.clone()));
-                    }
+    let mut locations = found.iter();
+    let mut put = |row: &mut serde_json::Value| {
+        for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+            if let (Some(cell), Some((location, spec, text, own_style, taken))) = (cell.as_object_mut(), locations.next()) {
+                cell.insert("location".to_string(), location.clone());
+                cell.insert("specLocation".to_string(), spec.clone());
+                cell.insert("text".to_string(), serde_json::Value::String(text.clone()));
+                if !own_style.is_null() {
+                    cell.insert("ownStyle".to_string(), own_style.clone());
+                }
+                if !taken.is_null() {
+                    cell.insert("takenSpec".to_string(), taken.clone());
                 }
             }
-            map.values_mut().for_each(|v| annotate_blocks(v, fields));
         }
-        _ => {}
+    };
+    if let Some(header) = content.get_mut("header") {
+        put(header);
+    }
+    for row in content.get_mut("rows").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+        put(row);
+    }
+    if let Some(footer) = content.get_mut("footer") {
+        put(footer);
     }
 }
 
@@ -753,30 +738,7 @@ fn annotate_provenance(value: &mut serde_json::Value, provenance: &Provenance) {
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| annotate_provenance(v, provenance)),
         serde_json::Value::Object(map) => {
             if let Some(key) = json_span_key(map.get("location")) {
-                let xref = (map.get("name").and_then(serde_json::Value::as_str) == Some("xref"))
-                    .then(|| provenance.xrefs.get(&key))
-                    .flatten();
-                if let Some((form, target, target_location)) = xref {
-                    if let Some(text) = provenance.auto_texts.get(&key) {
-                        map.insert("autoText".to_string(), text.clone());
-                    }
-                    map.insert("form".to_string(), serde_json::to_value(form).unwrap_or_default());
-                    map.insert("targetLocation".to_string(), target_location.clone());
-                    if let Ok(kind) = serde_json::to_value(acdc_parser::xref_target_kind(target, *form)) {
-                        map.insert("targetKind".to_string(), kind);
-                    }
-                }
-                if let Some(location) = provenance.attribute_lists.get(&key) {
-                    map.insert("attributeLocation".to_string(), location.clone());
-                }
-                if map.get("name").and_then(serde_json::Value::as_str) == Some("ref")
-                    && let Some(location) = provenance.link_targets.get(&key)
-                {
-                    map.insert("targetLocation".to_string(), location.clone());
-                }
-                if provenance.hidden_schemes.contains(&key) {
-                    map.insert("hideUriScheme".to_string(), serde_json::Value::Bool(true));
-                }
+                provenance_at(map, &key, provenance);
             }
             // An automatic text is a copy of its target's title: it holds the title's own
             // nodes, locations and all, so annotating it again would expand a title that
@@ -786,6 +748,33 @@ fn annotate_provenance(value: &mut serde_json::Value, provenance: &Provenance) {
                 .for_each(|(_, v)| annotate_provenance(v, provenance));
         }
         _ => {}
+    }
+}
+
+fn provenance_at(map: &mut serde_json::Map<String, serde_json::Value>, key: &SpanKey, provenance: &Provenance) {
+    let xref = (map.get("name").and_then(serde_json::Value::as_str) == Some("xref"))
+        .then(|| provenance.xrefs.get(key))
+        .flatten();
+    if let Some((form, target, target_location)) = xref {
+        if let Some(text) = provenance.auto_texts.get(key) {
+            map.insert("autoText".to_string(), text.clone());
+        }
+        map.insert("form".to_string(), serde_json::to_value(form).unwrap_or_default());
+        map.insert("targetLocation".to_string(), target_location.clone());
+        if let Ok(kind) = serde_json::to_value(acdc_parser::xref_target_kind(target, *form)) {
+            map.insert("targetKind".to_string(), kind);
+        }
+    }
+    if let Some(location) = provenance.attribute_lists.get(key) {
+        map.insert("attributeLocation".to_string(), location.clone());
+    }
+    if map.get("name").and_then(serde_json::Value::as_str) == Some("ref")
+        && let Some(location) = provenance.link_targets.get(key)
+    {
+        map.insert("targetLocation".to_string(), location.clone());
+    }
+    if provenance.hidden_schemes.contains(key) {
+        map.insert("hideUriScheme".to_string(), serde_json::Value::Bool(true));
     }
 }
 
@@ -928,41 +917,32 @@ fn err_envelope(error: impl std::fmt::Display) -> Result<JsValue, JsValue> {
 /// Every position `{ line, col }` in this source gets `offset`: the UTF-16 offset of
 /// that character in the caller's text, from acdc's own reading of it. A position in an
 /// included file (`file` set) has none.
-fn annotate_offsets(value: &mut serde_json::Value, positions: &acdc_parser::SourcePositions<'_>) {
-    match value {
-        serde_json::Value::Object(object) => {
-            let at = match (object.get("line"), object.get("col"), object.get("file")) {
-                (Some(line), Some(col), None) => line.as_u64().zip(col.as_u64()),
-                _ => None,
-            };
-            if let Some(offset) = at.and_then(|(line, col)| positions.utf16(usize::try_from(line).ok()?, usize::try_from(col).ok()?)) {
-                object.insert("offset".into(), serde_json::json!(offset));
-            }
-            for child in object.values_mut() {
-                annotate_offsets(child, positions);
-            }
+fn offset_at(object: &mut serde_json::Map<String, serde_json::Value>, positions: &acdc_parser::SourcePositions<'_>) {
+    let at = match (object.get("line"), object.get("col"), object.get("file")) {
+        (Some(line), Some(col), None) => line.as_u64().zip(col.as_u64()),
+        _ => None,
+    };
+    if let Some(offset) = at.and_then(|(line, col)| positions.utf16(usize::try_from(line).ok()?, usize::try_from(col).ok()?)) {
+        object.insert("offset".into(), serde_json::json!(offset));
+    }
+}
+
+/// A location of nothing (`[start, end]`, its end before its start) stands right after its
+/// end's character (`SourcePositions::span`): its start's `offset` says so, written after
+/// its positions' own.
+fn offset_empty_span(items: &mut [serde_json::Value], positions: &acdc_parser::SourcePositions<'_>) {
+    let at = |p: &serde_json::Value| {
+        if p.get("file").is_some() {
+            return None;
         }
-        serde_json::Value::Array(items) => {
-            for item in items.iter_mut() {
-                annotate_offsets(item, positions);
-            }
-            // A location of nothing (`[start, end]`, its end before its start) stands right after
-            // its end's character (`SourcePositions::span`).
-            let at = |p: &serde_json::Value| {
-                if p.get("file").is_some() {
-                    return None;
-                }
-                Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?))
-            };
-            if let [start, end] = items.as_mut_slice()
-                && let (Some(s), Some(e)) = (at(start), at(end))
-                && e < s
-                && let (Some(span), Some(object)) = (positions.utf16_span(s, e), start.as_object_mut())
-            {
-                object.insert("offset".into(), serde_json::json!(span.start));
-            }
-        }
-        _ => {}
+        Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?))
+    };
+    if let [start, end] = items
+        && let (Some(s), Some(e)) = (at(start), at(end))
+        && e < s
+        && let (Some(span), Some(object)) = (positions.utf16_span(s, e), start.as_object_mut())
+    {
+        object.insert("offset".into(), serde_json::json!(span.start));
     }
 }
 
@@ -1005,43 +985,45 @@ pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> 
         result.document().content_occurrences().map(ContentFieldRef::content),
         Some(result.document().references()),
     );
-    annotate_provenance(&mut json, &provenance);
-    let (numbering_classes, numbering_types) = ordered_list_numbering(result.document());
-    annotate_blocks(
-        &mut json,
-        &[
-            ("captionPrefix", &caption_prefixes(result.document())),
-            ("sectionNumber", &section_numbers(result.document())),
+    let document = result.document();
+    let (numbering_classes, numbering_types) = ordered_list_numbering(document);
+    let media = media_targets(document).map_err(|e| format!("media: {e}"))?;
+    let early = Early {
+        provenance: &provenance,
+        blocks: &[
+            ("captionPrefix", &caption_prefixes(document)),
+            ("sectionNumber", &section_numbers(document)),
             ("numberingClass", &numbering_classes),
             ("numberingType", &numbering_types),
-            ("sectionKind", &section_kinds(result.document())),
-            ("sectionLevel", &section_levels(result.document())),
+            ("sectionKind", &section_kinds(document)),
+            ("sectionLevel", &section_levels(document)),
         ],
-    );
-    annotate_unset_attributes(&mut json, result.document());
-    let guards = callout_guards(result.document());
-    if !guards.is_empty() {
-        annotate_callout_guards(&mut json, &guards);
-    }
-    let media = media_targets(result.document()).map_err(|e| format!("media: {e}"))?;
-    annotate_media(&mut json, &media);
-    annotate_markers(&mut json, &block_markers(result.document()));
-    annotate_attribute_references(&mut json, &attribute_reference_nodes(result.document()));
+        guards: &callout_guards(document),
+        media: &media,
+        markers: &block_markers(document),
+        attribute_references: &attribute_reference_nodes(document),
+    };
+    annotate_unset_attributes(&mut json, document);
+    annotate_early(&mut json, &early, true);
     // Where a manual page's name came from: `manname-id` says it only when the Name
     // section has an id.
-    if result.document().manname_from_section()
+    if document.manname_from_section()
         && let Some(object) = json.as_object_mut()
     {
         object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
     }
-    annotate_table_cells(&mut json, &table_cell_locations(result.document()));
-    annotate_block_values(&mut json, "docAttrs", &block_attributes(result.document()));
     if let Some(object) = json.as_object_mut() {
-        object.insert("bodyEnd".into(), body_end_attributes(result.document()));
+        object.insert("bodyEnd".into(), body_end_attributes(document));
     }
     let positions = acdc_parser::SourcePositions::new(source);
-    annotate_unread_includes(&mut json, source, result.include_directives(), &positions)?;
-    annotate_offsets(&mut json, &positions);
+    let late = Late {
+        cells: &table_cell_locations(document),
+        doc_attrs: &block_attributes(document),
+        source,
+        directives: result.include_directives(),
+        positions: &positions,
+    };
+    annotate_late(&mut json, &late)?;
     Ok(json)
 }
 

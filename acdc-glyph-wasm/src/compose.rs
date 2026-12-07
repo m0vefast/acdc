@@ -81,7 +81,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
-    let keys: Vec<String> = raw.iter().map(|unit| format!("{}\u{0}{}", relative_key(&unit.html), placeless(&unit.tree))).collect();
+    let keys: Vec<String> = raw.iter().map(|unit| unit_key(&unit.html, &unit.tree)).collect::<Result<_, _>>()?;
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
     for (index, unit) in raw.iter().enumerate() {
         let Some(list) = unit.list else { continue };
@@ -462,20 +462,46 @@ fn split_units(html: &str, document: &mut Value, places: &Places<'_>) -> Result<
     Ok((header, units))
 }
 
-/// A unit's comparison key: its HTML with main-file marker positions relative
-/// to the unit's start, so text typed before it leaves it equal. A section's or
-/// list's own marker carries no numbers: its end moves with any change inside.
-/// `tree` with its places taken out: an object with a numeric `offset` and `line` and no
-/// `file`, which moves with the unit (Glyph `movePlaces`).
-fn placeless(tree: &Value) -> Value {
-    match tree {
-        Value::Array(items) => Value::Array(items.iter().map(placeless).collect()),
-        Value::Object(map) if map.get("offset").is_some_and(Value::is_number) && map.get("line").is_some_and(Value::is_number) && !map.contains_key("file") => Value::Null,
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), placeless(v))).collect()),
-        other => other.clone(),
+/// A unit's comparison key: `relative_key` of its HTML, then its tree as `serde_json` writes it
+/// with its places written `null` (`Placeless`), straight from the tree.
+fn unit_key(html: &str, tree: &Value) -> Result<String, String> {
+    let mut key = relative_key(html);
+    key.push('\0');
+    key.push_str(&serde_json::to_string(&Placeless(tree)).map_err(|e| format!("unit key: {e}"))?);
+    Ok(key)
+}
+
+/// A tree written with its places as `null`: an object with a numeric `offset` and `line` and
+/// no `file`, which moves with the unit (Glyph `movePlaces`).
+struct Placeless<'a>(&'a Value);
+
+impl serde::Serialize for Placeless<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap as _, SerializeSeq as _};
+        match self.0 {
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Placeless(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) if map.get("offset").is_some_and(Value::is_number) && map.get("line").is_some_and(Value::is_number) && !map.contains_key("file") => serializer.serialize_unit(),
+            Value::Object(map) => {
+                let mut out = serializer.serialize_map(Some(map.len()))?;
+                for (field, value) in map {
+                    out.serialize_entry(field, &Placeless(value))?;
+                }
+                out.end()
+            }
+            other => other.serialize(serializer),
+        }
     }
 }
 
+/// A unit's HTML with main-file marker positions relative to the unit's start, so text typed
+/// before it leaves it equal. A section's or list's own marker carries no numbers: its end
+/// moves with any change inside.
 fn relative_key(html: &str) -> String {
     let all: Vec<Comment<'_>> = comments(html).collect();
     let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
@@ -517,6 +543,11 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), String>;
+
+    /// A tree as the unit key writes it, whole.
+    fn placeless(tree: &Value) -> Result<String, String> {
+        serde_json::to_string(&Placeless(tree)).map_err(|e| e.to_string())
+    }
 
     fn builder() -> OptionsBuilder<'static> {
         Options::builder().with_safe_mode(acdc_parser::SafeMode::Unsafe)
@@ -634,8 +665,8 @@ mod tests {
                 if keys(&rebuilt) != keys(&full) {
                     return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame\n{text}"));
                 }
-                let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Vec<_>>();
-                if held(&rebuilt) != held(&full) {
+                let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>();
+                if held(&rebuilt)? != held(&full)? {
                     return Err(format!("doc {n} tick {tick}: a kept unit's tree holds what the full frame's does not\n{text}"));
                 }
                 for unit in &incremental.units {
@@ -674,7 +705,7 @@ mod tests {
             let shown = full_units(&run(before, &key, None, 0)?)?;
             let rebuilt = reconstruct(&shown, &run(after, &key, Some(0), 1)?)?;
             let full = full_units(&run(after, &format!("tree-full-{k}"), None, 0)?)?;
-            if rebuilt.iter().map(|u| placeless(&u.tree)).ne(full.iter().map(|u| placeless(&u.tree))) {
+            if rebuilt.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>()? != full.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>()? {
                 failed.push(format!("{name}: a kept unit holds the old tree"));
             }
         }
