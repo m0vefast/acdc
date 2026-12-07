@@ -103,6 +103,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "selected",
+                  "number": 1,
                   "inlines": [
                     {
                       "name": "text",

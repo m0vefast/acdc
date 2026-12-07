@@ -188,6 +188,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "arrow",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

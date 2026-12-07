@@ -698,10 +698,18 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         in_cell: bool,
     ) -> Result<(), Error> {
         let mut footnotes = footnotes.peekable();
-        if self.render_options.glyph_export
-            || traversal.contains_key("nofootnotes")
-            || footnotes.peek().is_none()
-        {
+        if traversal.contains_key("nofootnotes") || footnotes.peek().is_none() {
+            return Ok(());
+        }
+        if self.render_options.glyph_export {
+            if in_cell {
+                return Ok(());
+            }
+            for footnote in footnotes {
+                crate::glyph_markers::open_footnote(self.writer_mut(), footnote.number(), footnote.location())?;
+                self.visit_content(traversal, footnote.content())?;
+                crate::glyph_markers::close_footnote(self.writer_mut())?;
+            }
             return Ok(());
         }
         if self.converter.variant() == HtmlVariant::Semantic {

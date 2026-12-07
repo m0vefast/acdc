@@ -753,6 +753,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "profile",
+          "number": 1,
           "inlines": [
             {
               "name": "raw",

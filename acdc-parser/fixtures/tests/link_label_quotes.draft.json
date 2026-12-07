@@ -2758,6 +2758,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "note",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",
@@ -2848,6 +2849,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "note",
+          "number": 1,
           "location": [
             {
               "line": 55,
@@ -3610,6 +3612,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "quoted",
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",
@@ -3700,6 +3703,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "quoted",
+          "number": 2,
           "location": [
             {
               "line": 73,

@@ -1806,6 +1806,7 @@
                 "name": "footnote",
                 "type": "inline",
                 "id": "key",
+                "number": 1,
                 "inlines": [
                   {
                     "name": "text",
@@ -1903,6 +1904,7 @@
                 "name": "footnote",
                 "type": "inline",
                 "id": "menu",
+                "number": 2,
                 "inlines": [
                   {
                     "name": "text",

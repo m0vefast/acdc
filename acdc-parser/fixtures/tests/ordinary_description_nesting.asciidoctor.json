@@ -271,6 +271,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": "once",
+                            "number": 1,
                             "inlines": [
                               {
                                 "name": "text",

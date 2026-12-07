@@ -350,6 +350,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "included",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",

@@ -318,6 +318,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "n",
+          "number": 1,
           "inlines": [
             {
               "name": "raw",
@@ -365,6 +366,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "n",
+          "number": 1,
           "location": [
             {
               "line": 19,
@@ -525,6 +527,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "n",
+          "number": 1,
           "location": [
             {
               "line": 21,

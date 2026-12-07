@@ -242,6 +242,7 @@
           "name": "footnote",
           "type": "inline",
           "id": null,
+          "number": 1,
           "inlines": [
             {
               "name": "text",

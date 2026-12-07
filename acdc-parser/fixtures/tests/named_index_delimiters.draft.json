@@ -870,6 +870,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "one",
+                  "number": 1,
                   "inlines": [
                     {
                       "name": "text",
@@ -979,6 +980,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "one",
+              "number": 1,
               "location": [
                 {
                   "line": 23,
@@ -3281,6 +3283,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "one",
+                  "number": 1,
                   "location": [
                     {
                       "line": 53,

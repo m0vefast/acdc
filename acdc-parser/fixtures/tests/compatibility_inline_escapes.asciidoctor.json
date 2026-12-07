@@ -895,6 +895,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "active",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

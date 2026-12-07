@@ -1050,6 +1050,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "note",
+                  "number": 1,
                   "inlines": [
                     {
                       "name": "text",
@@ -1135,6 +1136,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "tip",
+                  "number": 2,
                   "inlines": [
                     {
                       "name": "text",

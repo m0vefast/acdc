@@ -161,6 +161,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "one",
+          "number": 1,
           "inlines": [
             {
               "name": "raw",
@@ -421,6 +422,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "two",
+          "number": 2,
           "inlines": [
             {
               "name": "raw",
@@ -576,6 +578,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "three",
+          "number": 3,
           "inlines": [
             {
               "name": "raw",

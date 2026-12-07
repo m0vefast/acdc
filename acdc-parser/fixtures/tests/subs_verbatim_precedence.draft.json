@@ -972,6 +972,7 @@
                     "name": "footnote",
                     "type": "inline",
                     "id": "unused",
+                    "number": 1,
                     "inlines": [
                       {
                         "name": "text",
@@ -1229,6 +1230,7 @@
                     "name": "footnote",
                     "type": "inline",
                     "id": "used",
+                    "number": 2,
                     "inlines": [
                       {
                         "name": "text",
@@ -1489,6 +1491,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "used",
+              "number": 2,
               "location": [
                 {
                   "line": 48,

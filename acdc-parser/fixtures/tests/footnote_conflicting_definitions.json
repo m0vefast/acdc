@@ -57,6 +57,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -104,6 +105,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 5,
@@ -134,6 +136,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 5,
@@ -195,6 +198,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 7,
@@ -225,6 +229,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 8,
@@ -255,6 +260,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 9,
@@ -301,6 +307,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "expanded",
+          "number": 2,
           "inlines": [
             {
               "name": "text",
@@ -378,6 +385,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "expanded",
+          "number": 2,
           "location": [
             {
               "line": 12,
@@ -439,6 +447,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "expanded",
+          "number": 2,
           "location": [
             {
               "line": 16,
@@ -485,6 +494,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "pass",
+          "number": 3,
           "inlines": [
             {
               "name": "text",
@@ -565,6 +575,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "pass",
+          "number": 3,
           "location": [
             {
               "line": 19,
@@ -595,6 +606,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "pass",
+          "number": 3,
           "location": [
             {
               "line": 20,
@@ -641,6 +653,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "blank",
+          "number": 4,
           "inlines": [
             {
               "name": "text",
@@ -688,6 +701,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "blank",
+          "number": 4,
           "location": [
             {
               "line": 22,
@@ -718,6 +732,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "blank",
+          "number": 4,
           "location": [
             {
               "line": 23,
@@ -873,6 +888,7 @@
           "name": "footnote",
           "type": "inline",
           "id": null,
+          "number": 5,
           "inlines": [
             {
               "name": "text",

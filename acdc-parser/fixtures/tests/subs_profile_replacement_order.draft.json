@@ -1955,6 +1955,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "staged",
+          "number": 1,
           "inlines": [
             {
               "name": "symbol",
@@ -2620,6 +2621,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "early",
+          "number": 2,
           "inlines": [
             {
               "name": "symbol",
@@ -2668,6 +2670,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "late",
+          "number": 3,
           "inlines": [
             {
               "name": "raw",
@@ -2716,6 +2719,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "early",
+          "number": 2,
           "location": [
             {
               "line": 96,
@@ -2746,6 +2750,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "late",
+          "number": 3,
           "location": [
             {
               "line": 96,

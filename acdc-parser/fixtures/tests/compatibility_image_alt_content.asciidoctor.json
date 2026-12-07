@@ -149,6 +149,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "alt",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

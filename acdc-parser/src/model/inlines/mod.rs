@@ -404,6 +404,7 @@ where
     map.serialize_entry("name", "footnote")?;
     map.serialize_entry("type", "inline")?;
     map.serialize_entry("id", &f.id)?;
+    map.serialize_entry("number", &f.number)?;
     if let Some(content) = &f.content {
         map.serialize_entry("inlines", content)?;
     }

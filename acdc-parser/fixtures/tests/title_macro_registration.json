@@ -154,6 +154,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "named",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",
@@ -298,6 +299,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",
@@ -489,6 +491,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 3,
               "inlines": [
                 {
                   "name": "text",
@@ -536,6 +539,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "named",
+              "number": 1,
               "location": [
                 {
                   "line": 23,
@@ -597,6 +601,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "named",
+              "number": 1,
               "location": [
                 {
                   "line": 25,
@@ -660,6 +665,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "named",
+              "number": 1,
               "location": [
                 {
                   "line": 28,
@@ -869,6 +875,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "attribute",
+              "number": 4,
               "inlines": [
                 {
                   "name": "text",

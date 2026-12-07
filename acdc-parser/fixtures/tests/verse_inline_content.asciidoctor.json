@@ -568,6 +568,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "paragraph",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",
@@ -1267,6 +1268,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "delimited",
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",
@@ -2043,6 +2045,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "paragraph",
+              "number": 1,
               "location": [
                 {
                   "line": 65,
@@ -2073,6 +2076,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "delimited",
+              "number": 2,
               "location": [
                 {
                   "line": 65,

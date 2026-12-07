@@ -549,6 +549,7 @@
                           "name": "footnote",
                           "type": "inline",
                           "id": "code",
+                          "number": 1,
                           "inlines": [
                             {
                               "name": "text",
@@ -1549,6 +1550,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "code",
+              "number": 1,
               "location": [
                 {
                   "line": 42,

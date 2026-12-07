@@ -367,6 +367,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "kept",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

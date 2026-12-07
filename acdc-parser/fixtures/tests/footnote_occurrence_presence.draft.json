@@ -55,6 +55,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -150,6 +151,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 3,
@@ -211,6 +213,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 5,
@@ -272,6 +275,7 @@
           "name": "footnote",
           "type": "inline",
           "id": null,
+          "number": 2,
           "inlines": [
             {
               "name": "text",
@@ -399,6 +403,7 @@
                         "name": "footnote",
                         "type": "inline",
                         "id": "cell",
+                        "number": 3,
                         "inlines": [
                           {
                             "name": "text",

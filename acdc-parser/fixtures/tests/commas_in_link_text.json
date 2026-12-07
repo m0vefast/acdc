@@ -291,6 +291,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "fn-test",
+          "number": 1,
           "inlines": [
             {
               "name": "ref",

@@ -165,6 +165,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "side",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -502,6 +503,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "note",
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",

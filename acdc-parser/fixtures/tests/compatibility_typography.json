@@ -841,6 +841,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "defined",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

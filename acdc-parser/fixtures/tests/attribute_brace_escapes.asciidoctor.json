@@ -1658,6 +1658,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "n",
+              "number": 1,
               "inlines": [
                 {
                   "name": "raw",

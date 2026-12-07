@@ -1015,6 +1015,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "split",
+          "number": 1,
           "inlines": [
             {
               "name": "text",

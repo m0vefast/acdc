@@ -1211,6 +1211,16 @@ pub fn compose_document(
                 })
                 .collect();
             let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
+            let footnotes: Vec<serde_json::Value> = composed
+                .footnotes
+                .into_iter()
+                .map(|note| match note {
+                    compose::Note::Kept { from, start } => serde_json::json!({ "kept": true, "from": from, "start": start }),
+                    compose::Note::Changed { number, id, html, start, end } => {
+                        serde_json::json!({ "kept": false, "number": number, "id": id, "html": html, "start": start, "end": end })
+                    }
+                })
+                .collect();
             let mut envelope = composed.fields;
             for (key, value) in [
                 ("ok", serde_json::Value::Bool(true)),
@@ -1222,6 +1232,7 @@ pub fn compose_document(
                 ("warnings", serde_json::json!(composed.warnings)),
                 ("lint", serde_json::json!(composed.lint)),
                 ("rows", serde_json::json!(composed.rows)),
+                ("footnotes", serde_json::Value::Array(footnotes)),
             ] {
                 envelope.insert(key.into(), value);
             }

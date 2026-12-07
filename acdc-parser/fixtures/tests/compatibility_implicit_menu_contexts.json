@@ -621,6 +621,7 @@
                               "name": "footnote",
                               "type": "inline",
                               "id": "cell",
+                              "number": 1,
                               "inlines": [
                                 {
                                   "name": "text",
@@ -800,6 +801,7 @@
                 "name": "footnote",
                 "type": "inline",
                 "id": "included",
+                "number": 2,
                 "inlines": [
                   {
                     "name": "text",

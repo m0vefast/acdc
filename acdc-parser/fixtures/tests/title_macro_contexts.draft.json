@@ -153,6 +153,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "source",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",
@@ -245,6 +246,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": null,
+                  "number": 3,
                   "inlines": [
                     {
                       "name": "text",
@@ -370,6 +372,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",
@@ -435,6 +438,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 4,
               "inlines": [
                 {
                   "name": "text",
@@ -510,6 +514,7 @@
                       "name": "footnote",
                       "type": "inline",
                       "id": null,
+                      "number": 5,
                       "inlines": [
                         {
                           "name": "text",
@@ -614,6 +619,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 6,
               "inlines": [
                 {
                   "name": "text",
@@ -772,6 +778,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": "cell",
+                            "number": 7,
                             "inlines": [
                               {
                                 "name": "text",
@@ -909,6 +916,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": null,
+                            "number": 8,
                             "inlines": [
                               {
                                 "name": "text",
@@ -1038,6 +1046,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": null,
+                            "number": 9,
                             "inlines": [
                               {
                                 "name": "text",
@@ -1158,6 +1167,7 @@
               "name": "footnote",
               "type": "inline",
               "id": null,
+              "number": 10,
               "inlines": [
                 {
                   "name": "text",
@@ -1228,6 +1238,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": null,
+                  "number": 11,
                   "inlines": [
                     {
                       "name": "text",
@@ -1306,6 +1317,7 @@
                   "name": "footnote",
                   "type": "inline",
                   "id": "source",
+                  "number": 1,
                   "location": [
                     {
                       "line": 53,

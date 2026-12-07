@@ -181,6 +181,21 @@ fn tree_text(document: DocumentRef<'_>) -> (Vec<(Mark, String)>, Vec<(Mark, Stri
             inlines.push((mark(node.location(), glyph_inline_kind(&node.kind()), 0), role.clone()));
         }
     }
+    // The footnotes list draws each registered note's body as a run of its own.
+    if document.attributes().get("nofootnotes").is_none() {
+        for note in document.footnotes() {
+            let nodes: Vec<_> = note.content().inlines().collect();
+            if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
+                runs.push((
+                    Mark { kind: String::new(), start: first.location().absolute_start(), end: last.location().absolute_end(), chain: chain_of(first.location()), depth: 0 },
+                    "Body/FootnoteDefinition".to_string(),
+                ));
+            }
+            for node in nodes {
+                inlines.push((mark(node.location(), glyph_inline_kind(&node.kind()), 0), "Body/FootnoteDefinition".to_string()));
+            }
+        }
+    }
     (runs, inlines)
 }
 
@@ -251,10 +266,19 @@ fn scan(html: &str) -> Scan {
                     }
                     stack.push(tag.chars().next().unwrap_or('?'));
                 }
-                "/B" | "/L" | "/I" | "/T" | "/H" => {
+                "/B" | "/L" | "/I" | "/T" | "/H" | "/F" => {
                     if stack.pop() != tag.chars().nth(1) {
                         out.nesting_errors += 1;
                     }
+                }
+                // A footnotes-list entry is cut out on its own (compose `footnote_entries`): it
+                // starts outside any tag a unit before it left open.
+                "F" => {
+                    if depth > 0 || stack.iter().any(|&c| c == 'T' || c == 'I' || c == 'F') {
+                        out.nesting_errors += 1;
+                    }
+                    in_tag = false;
+                    stack.push('F');
                 }
                 _ => {}
             }
@@ -590,6 +614,8 @@ fn checklists_interactive_and_no_footnote_list_in_glyph_export() -> Result<(), E
     assert_eq!(html.matches("<input type=\"checkbox\"").count(), 2, "{html}");
     assert_eq!(html.matches("data-item-complete=\"1\"").count(), 1, "{html}");
     assert!(!html.contains("<div id=\"footnotes\""), "{html}");
+    assert_eq!(html.matches("<!--F 1 ").count(), 1, "the list's one entry, marked: {html}");
+    assert_eq!(html.matches("<!--/F-->").count(), 1, "{html}");
     assert_eq!(html.matches("<!--H-->").count(), 1, "{html}");
     assert_eq!(html.matches("<!--/H-->").count(), 1, "{html}");
     let standard = render(parsed.document(), false)?;

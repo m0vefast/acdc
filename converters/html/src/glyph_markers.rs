@@ -136,6 +136,17 @@ pub(crate) fn close_run(writer: &mut (impl Write + ?Sized)) -> std::io::Result<(
     write!(writer, "<!--/T-->")
 }
 
+/// `<!--F number s e @chain-->`: one entry of the footnotes list, its body's text inside.
+pub(crate) fn open_footnote(writer: &mut (impl Write + ?Sized), number: u32, location: LocationRef<'_>) -> std::io::Result<()> {
+    write!(writer, "<!--F {number} {} {}", location.absolute_start(), location.absolute_end())?;
+    write_chain(writer, location)?;
+    write!(writer, "-->")
+}
+
+pub(crate) fn close_footnote(writer: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
+    write!(writer, "<!--/F-->")
+}
+
 pub(crate) fn open_inline(writer: &mut (impl Write + ?Sized), kind: &str, location: LocationRef<'_>) -> std::io::Result<()> {
     write!(writer, "<!--I {kind} {} {}", location.absolute_start(), location.absolute_end())?;
     write_chain(writer, location)?;

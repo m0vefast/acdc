@@ -92,6 +92,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "included",
+          "number": 0,
           "unresolved": true,
           "location": [
             {
@@ -135,6 +136,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "included",
+          "number": 0,
           "unresolved": true,
           "location": [
             {
@@ -289,6 +291,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": "cell",
+                            "number": 0,
                             "unresolved": true,
                             "location": [
                               {
@@ -332,6 +335,7 @@
                             "name": "footnote",
                             "type": "inline",
                             "id": "cell",
+                            "number": 0,
                             "unresolved": true,
                             "location": [
                               {
@@ -415,6 +419,7 @@
                         "name": "footnote",
                         "type": "inline",
                         "id": "cell-raw",
+                        "number": 0,
                         "unresolved": true,
                         "location": [
                           {
@@ -458,6 +463,7 @@
                         "name": "footnote",
                         "type": "inline",
                         "id": "cell-raw",
+                        "number": 0,
                         "unresolved": true,
                         "location": [
                           {

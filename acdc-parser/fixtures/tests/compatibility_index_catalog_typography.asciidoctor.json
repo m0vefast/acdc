@@ -1361,6 +1361,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "one",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",

@@ -254,6 +254,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "n",
+              "number": 1,
               "inlines": [
                 {
                   "name": "text",
@@ -331,6 +332,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "n",
+              "number": 1,
               "location": [
                 {
                   "line": 11,

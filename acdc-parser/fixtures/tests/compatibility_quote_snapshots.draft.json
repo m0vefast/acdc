@@ -263,6 +263,7 @@
             "name": "footnote",
             "type": "inline",
             "id": "named",
+            "number": 1,
             "inlines": [
               {
                 "name": "text",
@@ -334,6 +335,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "body",
+              "number": 2,
               "inlines": [
                 {
                   "name": "text",
@@ -428,6 +430,7 @@
             "name": "footnote",
             "type": "inline",
             "id": "selected",
+            "number": 3,
             "inlines": [
               {
                 "name": "text",
@@ -477,6 +480,7 @@
             "name": "footnote",
             "type": "inline",
             "id": "citation",
+            "number": 4,
             "inlines": [
               {
                 "name": "text",

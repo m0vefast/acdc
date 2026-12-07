@@ -143,6 +143,7 @@
             "name": "footnote",
             "type": "inline",
             "id": "caption",
+            "number": 2,
             "inlines": [
               {
                 "name": "text",
@@ -225,6 +226,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "alt",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -309,6 +311,7 @@
             "name": "footnote",
             "type": "inline",
             "id": "first",
+            "number": 3,
             "inlines": [
               {
                 "name": "text",
@@ -391,6 +394,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "second",
+          "number": 4,
           "inlines": [
             {
               "name": "text",
@@ -546,6 +550,7 @@
               "name": "footnote",
               "type": "inline",
               "id": "inline",
+              "number": 5,
               "inlines": [
                 {
                   "name": "text",

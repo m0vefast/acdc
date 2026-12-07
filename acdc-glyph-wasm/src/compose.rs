@@ -30,6 +30,16 @@ pub enum Unit {
     Changed { index: usize, tree: Value, html: String },
 }
 
+/// One entry of the footnotes list, in number order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    /// Unchanged since the base frame: the page reuses that frame's entry `from`, whose
+    /// body now starts at UTF-16 offset `start`.
+    Kept { from: usize, start: usize },
+    /// `html` is the body's marked HTML; `start..end`, where the note stands (UTF-16).
+    Changed { number: u32, id: Option<String>, html: String, start: usize, end: usize },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Composed {
     /// No base frame to compare with: every unit is `Changed`.
@@ -47,6 +57,8 @@ pub struct Composed {
     pub fields: serde_json::Map<String, Value>,
     /// The page's block table of this parse (`page_rows`).
     pub rows: Vec<acdc_converters_core::page_rows::PageRow>,
+    /// The footnotes list; empty under `nofootnotes`.
+    pub footnotes: Vec<Note>,
 }
 
 /// The frames the page may name as its base: the last few composed, per document.
@@ -56,6 +68,7 @@ struct Frame {
     doc_key: String,
     tick: u32,
     keys: Vec<String>,
+    notes: Vec<String>,
 }
 
 thread_local! {
@@ -92,7 +105,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     }
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_keys(input.doc_key, tick));
-    let from = base.as_deref().map(|old| align(old, &keys));
+    let from = base.as_ref().map(|(old, _)| align(old, &keys));
     let units = raw
         .into_iter()
         .enumerate()
@@ -101,8 +114,19 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             None => Unit::Changed { index, tree: unit.tree, html: unit.html },
         })
         .collect();
+    let notes = footnote_entries(&html, &parsed)?;
+    let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
+    let notes_from = base.as_ref().map(|(_, old)| align(old, &note_keys));
+    let footnotes = notes
+        .into_iter()
+        .enumerate()
+        .map(|(index, note)| match notes_from.as_ref().and_then(|from| from[index]) {
+            Some(from) => Note::Kept { from, start: note.start },
+            None => Note::Changed { number: note.number, id: note.id, html: note.html, start: note.start, end: note.end },
+        })
+        .collect();
     if keyed {
-        remember(input.doc_key, input.tick, keys);
+        remember(input.doc_key, input.tick, keys, note_keys);
     }
     Ok(Composed {
         full: from.is_none(),
@@ -114,7 +138,48 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         lint: lint(input.source, &parsed),
         fields: crate::document_fields(&parsed),
         rows: acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file),
+        footnotes,
     })
+}
+
+struct RawNote {
+    number: u32,
+    id: Option<String>,
+    html: String,
+    key: String,
+    start: usize,
+    end: usize,
+}
+
+/// The footnotes list as the export draws it (`<!--F number s e-->` … `<!--/F-->`), each entry
+/// with the id the document registered for its number.
+fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult) -> Result<Vec<RawNote>, String> {
+    let ids: std::collections::HashMap<u32, Option<String>> = parsed.document().footnotes().map(|note| (note.number(), note.id().map(str::to_string))).collect();
+    let mut notes = Vec::new();
+    let mut open: Option<Comment<'_>> = None;
+    for comment in comments(html) {
+        match comment.tag {
+            "F" => open = Some(comment),
+            "/F" => {
+                let entry = open.take().ok_or("a footnote marker closes nothing")?;
+                let number: u32 = entry.kind.parse().map_err(|e| format!("footnote marker number {:?}: {e}", entry.kind))?;
+                let (start, end) = entry.numbers.ok_or("a footnote marker without its place")?;
+                notes.push(RawNote {
+                    number,
+                    id: ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?,
+                    html: html[entry.at.end..comment.at.start].to_string(),
+                    key: relative_key(&html[entry.at.start..comment.at.end]),
+                    start,
+                    end,
+                });
+            }
+            _ => {}
+        }
+    }
+    if open.is_some() {
+        return Err("a footnote marker left open".into());
+    }
+    Ok(notes)
 }
 
 /// Lint of this parse. A problem in included content is shown on each line of
@@ -172,21 +237,21 @@ fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> St
     out
 }
 
-fn base_keys(doc_key: &str, tick: u32) -> Option<Vec<String>> {
+fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<String>, Vec<String>)> {
     FRAMES.with(|frames| {
         frames
             .borrow()
             .iter()
             .find(|frame| frame.doc_key == doc_key && frame.tick == tick)
-            .map(|frame| frame.keys.clone())
+            .map(|frame| (frame.keys.clone(), frame.notes.clone()))
     })
 }
 
-fn remember(doc_key: &str, tick: u32, keys: Vec<String>) {
+fn remember(doc_key: &str, tick: u32, keys: Vec<String>, notes: Vec<String>) {
     FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
         frames.retain(|frame| !(frame.doc_key == doc_key && frame.tick == tick));
-        frames.push(Frame { doc_key: doc_key.to_string(), tick, keys });
+        frames.push(Frame { doc_key: doc_key.to_string(), tick, keys, notes });
         let excess = frames.len().saturating_sub(KEPT_FRAMES);
         frames.drain(..excess);
     });
@@ -247,10 +312,10 @@ fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
             let body = html.get(open + 4..close - 3)?;
             let mut parts = body.split(' ');
             let tag = parts.next()?;
-            if !matches!(tag, "B" | "L" | "T" | "I" | "H" | "/B" | "/L" | "/T" | "/I" | "/H") {
+            if !matches!(tag, "B" | "L" | "T" | "I" | "H" | "F" | "/B" | "/L" | "/T" | "/I" | "/H" | "/F") {
                 continue;
             }
-            let token = if matches!(tag, "B" | "I") { parts.next().unwrap_or("") } else { "" };
+            let token = if matches!(tag, "B" | "I" | "F") { parts.next().unwrap_or("") } else { "" };
             let (kind, page) = token.split_once('/').map_or((token, None), |(kind, page)| (kind, Some(page)));
             let numbers = match (parts.next().map(str::parse), parts.next().map(str::parse)) {
                 (Some(Ok(s)), Some(Ok(e))) => Some((s, e)),
@@ -292,7 +357,7 @@ fn marked_tree(html: &str) -> Result<(Option<std::ops::Range<usize>>, Vec<Marked
             }
             "H" => header_open = Some(comment.at.start),
             "/H" => header = header_open.take().map(|start| start..comment.at.end),
-            "T" | "I" => text_depth.push(comment.tag),
+            "T" | "I" | "F" => text_depth.push(comment.tag),
             _ => {
                 if text_depth.pop() != Some(&comment.tag[1..]) {
                     return Err(format!("{} closes nothing", comment.tag));
@@ -507,7 +572,7 @@ fn relative_key(html: &str) -> String {
     let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
     let base = all
         .iter()
-        .find(|c| matches!(c.tag, "B" | "L") && (!container(c) || c.kind == "Section"))
+        .find(|c| matches!(c.tag, "B" | "L" | "F") && (!container(c) || c.kind == "Section"))
         .and_then(|c| c.numbers)
         .map_or(0, |(s, _)| s);
     let mut key = String::with_capacity(html.len());
@@ -682,6 +747,125 @@ mod tests {
             }
         }
         assert!(checked > 10_000, "steps checked: {checked}");
+        Ok(())
+    }
+
+    fn footnote_numbers(tree: &Value, out: &mut Vec<Option<u64>>) {
+        match tree {
+            Value::Array(items) => items.iter().for_each(|item| footnote_numbers(item, out)),
+            Value::Object(map) => {
+                if map.get("name").and_then(Value::as_str) == Some("footnote") {
+                    out.push(map.get("number").and_then(Value::as_u64));
+                }
+                map.values().for_each(|value| footnote_numbers(value, out));
+            }
+            _ => {}
+        }
+    }
+
+    /// Every footnote of a unit's tree carries its number in the whole document, as asciidoctor
+    /// numbers them: in order, a named note's later reference taking the first one's number.
+    #[test]
+    fn every_footnote_in_a_unit_tree_carries_its_document_number() -> TestResult {
+        let cases: &[(&str, &str, &[u64])] = &[
+            ("one paragraph", "a footnote:[one] b footnote:[two]\n", &[1, 2]),
+            ("across units", "a footnote:[one]\n\nb footnote:[two]\n\nc footnote:[three]\n", &[1, 2, 3]),
+            ("a named note referenced again", "a footnote:n[one] b footnote:[two] c footnote:n[]\n", &[1, 2, 1]),
+            ("in a section title", "== T footnote:[one]\n\nb footnote:[two]\n", &[1, 2]),
+            ("in a list item", "* a footnote:[one]\n* b footnote:[two]\n\nc footnote:[three]\n", &[1, 2, 3]),
+            ("in a table cell", "|===\n|a footnote:[one] |b\n|===\n\nc footnote:[two]\n", &[1, 2]),
+            ("in a delimited block", "====\na footnote:[one]\n====\n\nb footnote:[two]\n", &[1, 2]),
+        ];
+        let mut failed = Vec::new();
+        for (k, (name, source, want)) in cases.iter().enumerate() {
+            let mut got = Vec::new();
+            for unit in full_units(&run(source, &format!("fn-number-{k}"), None, 0)?)? {
+                footnote_numbers(&unit.tree, &mut got);
+            }
+            let want: Vec<Option<u64>> = want.iter().copied().map(Some).collect();
+            if got != want {
+                failed.push(format!("{name}: {got:?}, want {want:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+        Ok(())
+    }
+
+    /// The footnotes list of a frame, every entry whole: (number, id, html, start, end).
+    fn full_notes(previous: &[(u32, Option<String>, String, usize, usize)], composed: &Composed) -> Result<Vec<(u32, Option<String>, String, usize, usize)>, String> {
+        composed
+            .footnotes
+            .iter()
+            .map(|note| match note {
+                Note::Changed { number, id, html, start, end } => Ok((*number, id.clone(), html.clone(), *start, *end)),
+                Note::Kept { from, start } => {
+                    let (number, id, html, old_start, old_end) = previous.get(*from).cloned().ok_or_else(|| format!("kept note from {from} past {}", previous.len()))?;
+                    Ok((number, id, html, *start, *start + (old_end - old_start)))
+                }
+            })
+            .collect()
+    }
+
+    /// The footnotes list comes as its own field, in number order, each entry the body's marked
+    /// HTML, its number, its id and where it stands; an entry unchanged since the base frame
+    /// comes back kept, at its new place, and kept plus changed equals the whole list.
+    #[test]
+    fn the_footnotes_list_comes_entry_by_entry_and_unchanged_entries_are_kept() -> TestResult {
+        type Want = &'static [(u32, Option<&'static str>, &'static str, bool)];
+        let cases: &[(&str, &str, &str, Want)] = &[
+            ("an edit after every note", "a footnote:[one *b*]\n\nc footnote:n[two] d footnote:n[]\n\ne\n", "a footnote:[one *b*]\n\nc footnote:n[two] d footnote:n[]\n\ne, longer\n", &[(1, None, "one", true), (2, Some("n"), "two", true)]),
+            ("text typed before the notes", "a footnote:[one]\n\nb footnote:[two]\n", "a, longer footnote:[one]\n\nb footnote:[two]\n", &[(1, None, "one", true), (2, None, "two", true)]),
+            ("a note's text changes", "a footnote:[one]\n\nb footnote:[two]\n", "a footnote:[ONE]\n\nb footnote:[two]\n", &[(1, None, "ONE", false), (2, None, "two", true)]),
+            ("a note added before the others", "a\n\nb footnote:[one]\n\nc footnote:[two]\n", "a footnote:[new]\n\nb footnote:[one]\n\nc footnote:[two]\n", &[(1, None, "new", false), (2, None, "one", false), (3, None, "two", false)]),
+            ("no notes", "a\n\nb\n", "a\n\nb, longer\n", &[]),
+            ("nofootnotes", ":nofootnotes:\n\na footnote:[one]\n", ":nofootnotes:\n\na footnote:[one], longer\n", &[]),
+        ];
+        let mut failed = Vec::new();
+        for (k, (name, before, after, want)) in cases.iter().enumerate() {
+            let key = format!("notes-{k}");
+            let first = run(before, &key, None, 0)?;
+            if first.footnotes.iter().any(|n| matches!(n, Note::Kept { .. })) {
+                failed.push(format!("{name}: a frame with no base keeps a note"));
+                continue;
+            }
+            let shown = full_notes(&[], &first)?;
+            let second = run(after, &key, Some(0), 1)?;
+            let rebuilt = full_notes(&shown, &second)?;
+            let whole = full_notes(&[], &run(after, &format!("notes-full-{k}"), None, 0)?)?;
+            // A kept entry is the base frame's html: the page moves its places by its new start.
+            let placeless = |notes: &[(u32, Option<String>, String, usize, usize)], starts: &[usize]| -> Vec<(u32, Option<String>, String, usize)> {
+                notes.iter().zip(starts).map(|((n, id, html, s, e), was)| (*n, id.clone(), relative_key(&format!("<!--F {n} {was} {}-->{html}<!--/F-->", was + (e - s))), e - s)).collect()
+            };
+            let drawn_at: Vec<usize> = second
+                .footnotes
+                .iter()
+                .zip(&whole)
+                .map(|(note, (_, _, _, start, _))| match note {
+                    Note::Kept { from, .. } => shown.get(*from).map_or(*start, |old| old.3),
+                    Note::Changed { .. } => *start,
+                })
+                .collect();
+            let whole_at: Vec<usize> = whole.iter().map(|note| note.3).collect();
+            if second.footnotes.len() != whole.len() || placeless(&rebuilt, &drawn_at) != placeless(&whole, &whole_at) {
+                failed.push(format!("{name}: kept plus changed is not the whole list\n  {rebuilt:?}\n  {whole:?}"));
+            }
+            let got: Vec<(u32, Option<String>, bool, bool, bool)> = second
+                .footnotes
+                .iter()
+                .zip(&whole)
+                .map(|(note, (number, id, html, start, end))| (*number, id.clone(), matches!(note, Note::Kept { .. }), html.contains("<!--T "), after.get(*start..*end).is_some()))
+                .collect();
+            let expected: Vec<(u32, Option<String>, bool, bool, bool)> = want.iter().map(|(n, id, _, kept)| (*n, id.map(str::to_string), *kept, true, true)).collect();
+            if got != expected {
+                failed.push(format!("{name}: (number, id, kept, marked, placed) {got:?}, want {expected:?}"));
+            }
+            for ((_, _, html, start, end), (_, _, text, _)) in whole.iter().zip(want.iter()) {
+                if !html.contains(text) || !after[*start..*end].contains(text) {
+                    failed.push(format!("{name}: entry {text:?}: html {html:?}, source {:?}", &after[*start..*end]));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
         Ok(())
     }
 

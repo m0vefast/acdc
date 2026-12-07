@@ -308,6 +308,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "arrows",
+          "number": 1,
           "inlines": [
             {
               "name": "symbol",
@@ -356,6 +357,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "arrows",
+          "number": 1,
           "location": [
             {
               "line": 7,

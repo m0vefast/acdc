@@ -1944,6 +1944,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "n",
+          "number": 1,
           "inlines": [
             {
               "name": "symbol",
@@ -1991,6 +1992,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "n",
+          "number": 1,
           "location": [
             {
               "line": 36,

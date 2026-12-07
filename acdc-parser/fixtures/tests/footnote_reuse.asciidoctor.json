@@ -55,6 +55,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -102,6 +103,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 4,
@@ -132,6 +134,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "shared",
+          "number": 1,
           "location": [
             {
               "line": 5,
@@ -162,6 +165,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "missing",
+          "number": 0,
           "unresolved": true,
           "location": [
             {
@@ -193,6 +197,7 @@
           "name": "footnote",
           "type": "inline",
           "id": null,
+          "number": 2,
           "inlines": [
             {
               "name": "text",
@@ -240,6 +245,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "missing",
+          "number": 3,
           "inlines": [
             {
               "name": "text",
@@ -287,6 +293,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "missing",
+          "number": 3,
           "location": [
             {
               "line": 9,
@@ -317,6 +324,7 @@
           "name": "footnote",
           "type": "inline",
           "id": null,
+          "number": 4,
           "inlines": [
             {
               "name": "text",

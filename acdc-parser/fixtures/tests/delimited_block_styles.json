@@ -452,6 +452,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "literal",
+          "number": 1,
           "inlines": [
             {
               "name": "text",
@@ -608,6 +609,7 @@
           "name": "footnote",
           "type": "inline",
           "id": "source",
+          "number": 2,
           "inlines": [
             {
               "name": "text",
