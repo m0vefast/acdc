@@ -205,11 +205,12 @@ fn block_body_lines<'a>(
         .and_then(|line| line.checked_sub(1))
         .or_else(|| location_end_line(block.location));
 
-    lines.iter().copied().filter(move |line| {
-        start_line
-            .zip(end_line)
-            .is_some_and(|(start, end)| line.number >= start && line.number <= end)
-    })
+    // `collect_lines` holds line N at index N - 1.
+    let body = start_line
+        .zip(end_line)
+        .and_then(|(start, end)| lines.get(start.saturating_sub(1)..end.max(start.saturating_sub(1)).min(lines.len())))
+        .unwrap_or_default();
+    body.iter().copied()
 }
 
 fn location_start_line(location: LocationRef<'_>) -> Option<usize> {

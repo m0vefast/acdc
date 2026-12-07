@@ -107,9 +107,10 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     let line_starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
     let includes = Includes { source, line_starts: &line_starts };
     collect(doc.blocks(), &mut out, 0, refs, &includes, true);
+    let positions = acdc_parser::SourcePositions::new(source);
     for row in &mut out {
         if let Some(span) = row.span.take() {
-            row.place = Some(place_of(span, source, &line_starts));
+            row.place = Some(place_of(span, source, &line_starts, &positions));
         }
     }
     // acdc warns at the opening delimiter of each block left unclosed; that block is the
@@ -392,21 +393,20 @@ impl Includes<'_> {
 
 /// A table row's place: from its first cell's opener to the end of its last line, or to where
 /// the next row of its table starts when that is sooner.
-fn place_of(span: RowSpan, source: &str, line_starts: &[usize]) -> PagePlace {
+fn place_of(span: RowSpan, source: &str, line_starts: &[usize], positions: &acdc_parser::SourcePositions<'_>) -> PagePlace {
     let content_end = if span.inclusive { source[span.end..].chars().next().map_or(span.end, |c| span.end + c.len_utf8()) } else { span.end };
     let line_end = source[content_end..].find('\n').map_or(source.len(), |at| content_end + at);
     let end = span.next.map_or(line_end, |next| line_end.min(next));
-    PagePlace { start: point_at(span.start, source, line_starts), end: point_at(end, source, line_starts) }
+    PagePlace { start: point_at(span.start, source, line_starts, positions), end: point_at(end, source, line_starts, positions) }
 }
 
-fn point_at(byte: usize, source: &str, line_starts: &[usize]) -> PagePoint {
+fn point_at(byte: usize, source: &str, line_starts: &[usize], positions: &acdc_parser::SourcePositions<'_>) -> PagePoint {
     let line = line_starts.partition_point(|&s| s <= byte);
     let from = line_starts[line - 1];
-    let units = |s: &str| u32::try_from(s.encode_utf16().count()).unwrap_or(u32::MAX);
     PagePoint {
         line: u32::try_from(line).unwrap_or(u32::MAX),
         column: u32::try_from(source[from..byte].chars().count() + 1).unwrap_or(u32::MAX),
-        offset: units(&source[..byte]),
+        offset: u32::try_from(positions.utf16_at(byte)).unwrap_or(u32::MAX),
     }
 }
 
