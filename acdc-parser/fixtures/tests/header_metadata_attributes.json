@@ -27,11 +27,11 @@
         "address": "updated@example.org",
         "location": [
           {
-            "line": 7,
+            "line": 8,
             "col": 1
           },
           {
-            "line": 7,
+            "line": 8,
             "col": 31
           }
         ]
