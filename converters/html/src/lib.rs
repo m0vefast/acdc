@@ -2148,6 +2148,34 @@ Content.
         Ok(())
     }
 
+    /// asciidoctor `html5.rb` `generate_manname_section`: a manual page with a purpose draws a
+    /// name section after its title. A name taken from the document's own Name section draws
+    /// that section where it is written instead.
+    #[test]
+    fn test_manpage_name_section_from_attributes() -> TestResult {
+        let rows: [(&str, Option<&str>); 3] = [
+            (
+                "= cmd(1)\n:doctype: manpage\n:manname: cmd\n:manpurpose: does things\n:sectids!:\n\n== Synopsis\n\ncmd [opts]\n",
+                Some("<h1>cmd(1) Manual Page</h1>\n<h2>Name</h2>\n<div class=\"sectionbody\">\n<p>cmd - does things</p>\n</div>\n"),
+            ),
+            (
+                "= cmd(1)\n:doctype: manpage\n:manname: cmd\n:manpurpose: does things\n\n== SYNOPSIS\n\ncmd [opts]\n",
+                Some("<h1>cmd(1) Manual Page</h1>\n<h2>NAME</h2>\n<div class=\"sectionbody\">\n<p>cmd - does things</p>\n</div>\n"),
+            ),
+            ("= cmd(1)\n:doctype: manpage\n\n== NAME\n\ncmd - does things\n\n== SYNOPSIS\n\nx\n", None),
+        ];
+        for (content, section) in rows {
+            let parsed = parse(content, &ParserOptions::default())?;
+            let converter = Converter::new(Options::default(), ParserOptions::builder())?;
+            let html = converter.convert_to_string(parsed.document(), &RenderOptions::default())?;
+            match section {
+                Some(section) => assert!(html.contains(section), "{content}\n{html}"),
+                None => assert_eq!(html.matches("<h2").count(), 2, "{content}\n{html}"),
+            }
+        }
+        Ok(())
+    }
+
     /// A document's type is its header's: a body entry sets the attribute, not the type
     /// (Asciidoctor caches `Document#doctype` from the header). An `AsciiDoc` cell's header is
     /// the entries it opens with. Expected headings are asciidoctor 2.0.26's.

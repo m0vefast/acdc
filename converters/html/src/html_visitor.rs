@@ -19,6 +19,32 @@ use acdc_parser::{
 
 use crate::{Converter, Error, HtmlVariant, RenderOptions, STYLESDIR_DEFAULT, docinfo::DocInfo};
 
+/// asciidoctor `html5.rb` `generate_manname_section`: a manual page with a purpose draws its
+/// name section after its title, upper case when its first section's title is. A name taken
+/// from the document's own Name section leaves that section where it is written.
+fn manname_section(traversal: &TraversalContext<'_>, doc: DocumentRef<'_>) -> Option<String> {
+    if traversal.doctype().and_then(|value| value.as_str()) != Some("manpage") || doc.manname_from_section() {
+        return None;
+    }
+    let attributes = traversal.header();
+    let purpose = displayed_attribute_text(attributes, "manpurpose")?;
+    let names = displayed_attribute_text(attributes, "mannames")
+        .or_else(|| displayed_attribute_text(attributes, "manname"))
+        .unwrap_or_default();
+    let mut title = displayed_attribute_text(attributes, "manname-title").unwrap_or_else(|| "Name".to_owned());
+    let first = doc.blocks().find_map(|block| match block.kind() {
+        BlockKind::Section(section) => Some(section.title().map_or_else(String::new, |content| {
+            acdc_converters_core::InlineTextTransform::default().decode_char_refs(true).content_to_string(content)
+        })),
+        _ => None,
+    });
+    if first.is_some_and(|first| first == first.to_uppercase()) {
+        title = title.to_uppercase();
+    }
+    let id = displayed_attribute_text(attributes, "manname-id").map(|id| format!(" id=\"{}\"", crate::inlines::escape_attribute(&id))).unwrap_or_default();
+    Some(format!("<h2{id}>{title}</h2>\n<div class=\"sectionbody\">\n<p>{names} - {purpose}</p>\n</div>\n"))
+}
+
 fn displayed_attribute_text(attributes: DocumentAttributesRef<'_>, name: &str) -> Option<String> {
     attributes
         .get(name)
@@ -281,6 +307,8 @@ pub(crate) struct HtmlVisitor<'a, 'd, W: Write> {
     pub(crate) glyph_text_depth: usize,
     /// Resolved docinfo content for injection at head, header, and footer positions.
     docinfo: DocInfo,
+    /// A manual page's name section, drawn after its title (`generate_manname_section`).
+    manname_section: Option<String>,
     pub(crate) text_boundaries: TextBoundaries,
 }
 
@@ -318,6 +346,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
             captured_raw_fragments: None,
             inline_link: None,
             docinfo,
+            manname_section: None,
             text_boundaries: TextBoundaries::BOTH,
         }
     }
@@ -821,9 +850,10 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
 impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVisitor<'a, '_, W> {
     fn visit_document_start(
         &mut self,
-        _traversal: &mut TraversalContext<'a>,
+        traversal: &mut TraversalContext<'a>,
         doc: DocumentRef<'a>,
     ) -> Result<(), Self::Error> {
+        self.manname_section = manname_section(traversal, doc);
         let attributes = doc.attributes();
         // In embedded mode, skip the document frame (DOCTYPE, html, head, body)
         if self.render_options.embedded {
@@ -1098,6 +1128,9 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 write!(self.writer, " Manual Page")?;
             }
             writeln!(self.writer, "</h1>")?;
+            if let Some(section) = self.manname_section.take() {
+                write!(self.writer, "{section}")?;
+            }
             // Output details div if there are authors or revision info
             let attributes = traversal.header();
             let revnumber = displayed_attribute_text(attributes, "revnumber");
