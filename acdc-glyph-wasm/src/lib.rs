@@ -592,7 +592,7 @@ fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, TableExtr
 /// `docAttrString`); every other attribute it reads is the header's (`outfilesuffix`, pinned once
 /// the header is parsed: asciidoctor document.rb `@outfilesuffix = attrs['outfilesuffix']`) or the
 /// body's end (`BODY_END_ATTRIBUTES`).
-pub const BLOCK_ATTRIBUTES: [&str; 7] = ["icons", "iconsdir", "icontype", "relfileprefix", "relfilesuffix", "source-language", "table-stripes"];
+pub const BLOCK_ATTRIBUTES: [&str; 8] = ["icons", "iconsdir", "icontype", "relfileprefix", "relfilesuffix", "source-indent", "source-language", "table-stripes"];
 
 /// The attributes asciidoctor reads once the body is converted (html5.rb `convert_document`
 /// reads `stem`, `eqnums` and `nofootnotes` after `node.content`): an entry counts once a block
