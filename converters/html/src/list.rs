@@ -349,7 +349,9 @@ fn render_list_item_content<'a, W: Write>(
     } else {
         writeln!(writer, "<li>")?;
     }
-    if !data.principal().is_empty() || data.checked().is_some() {
+    // asciidoctor draws an item's text in its `p` even when the text is empty (html5.rb
+    // `convert_ulist` / `convert_olist`).
+    if wrap_li_in_p || !data.principal().is_empty() || data.checked().is_some() {
         if wrap_li_in_p {
             write!(writer, "<p>")?;
         }
