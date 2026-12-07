@@ -817,6 +817,7 @@ mod tests {
             ("text typed before the notes", "a footnote:[one]\n\nb footnote:[two]\n", "a, longer footnote:[one]\n\nb footnote:[two]\n", &[(1, None, "one", true), (2, None, "two", true)]),
             ("a note's text changes", "a footnote:[one]\n\nb footnote:[two]\n", "a footnote:[ONE]\n\nb footnote:[two]\n", &[(1, None, "ONE", false), (2, None, "two", true)]),
             ("a note added before the others", "a\n\nb footnote:[one]\n\nc footnote:[two]\n", "a footnote:[new]\n\nb footnote:[one]\n\nc footnote:[two]\n", &[(1, None, "new", false), (2, None, "one", false), (3, None, "two", false)]),
+            ("a pass block typed half way after the notes", "a footnote:[one]\n\n++++\n<d", "a footnote:[one]\n\n++++\n<di", &[(1, None, "one", true)]),
             ("no notes", "a\n\nb\n", "a\n\nb, longer\n", &[]),
             ("nofootnotes", ":nofootnotes:\n\na footnote:[one]\n", ":nofootnotes:\n\na footnote:[one], longer\n", &[]),
         ];
@@ -830,6 +831,9 @@ mod tests {
             }
             let shown = full_notes(&[], &first)?;
             let second = run(after, &key, Some(0), 1)?;
+            if full_units(&run(after, &format!("notes-units-{k}"), None, 0)?)?.iter().any(|unit| unit.html.contains("<!--F ") || unit.html.contains("<!--/F-->")) {
+                failed.push(format!("{name}: a unit's html holds a footnotes-list entry"));
+            }
             let rebuilt = full_notes(&shown, &second)?;
             let whole = full_notes(&[], &run(after, &format!("notes-full-{k}"), None, 0)?)?;
             // A kept entry is the base frame's html: the page moves its places by its new start.
