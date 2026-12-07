@@ -1491,6 +1491,52 @@ mod tests {
         Ok(())
     }
 
+    /// Every place the document header records stands on this file's lines when an include
+    /// above it brings in lines of its own: the title's lines, each author, each revision field.
+    #[test]
+    fn header_places_after_an_include_stand_on_this_files_lines() -> Result<(), Box<dyn StdError>> {
+        use crate::SafeMode;
+        let header = "= Title\nAda Lovelace <ada@example.org>; Alan Turing\nv1.0, 2026-01-01: Draft\n\nBody.\n";
+        // [what the include brings in, the lines before the header]
+        let cases: &[(&str, &str)] = &[
+            (":b: 2\n", ":a: 1\n\ninclude::inc.adoc[]\n\n"),
+            (":b: 2\n\n:c: 3\n", ":a: 1\n\ninclude::inc.adoc[]\n\n"),
+            (":b: 2\n:c: 3\n:d: 4\n:e: 5\n", "include::inc.adoc[]\n\n"),
+            ("// a comment\n:b: 2\n", "// lead\ninclude::inc.adoc[]\n\n"),
+            (":b: 2\n", "include::inc.adoc[]\ninclude::inc.adoc[]\n\n"),
+        ];
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).build()?;
+        let mut wrong = Vec::new();
+        for (n, (included, before)) in cases.iter().enumerate() {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(dir.path().join("inc.adoc"), included)?;
+            let source = format!("{before}{header}");
+            let main = dir.path().join("main.adoc");
+            std::fs::write(&main, &source)?;
+            let result = parse_file(&main, &options)?;
+            let lines: Vec<&str> = source.lines().collect();
+            let Some(h) = result.document_storage().header.as_ref() else {
+                wrong.push(format!("case {n}: no header"));
+                continue;
+            };
+            let line_of = |text: &str| lines.iter().position(|l| l.contains(text)).map(|i| i + 1);
+            let mut places: Vec<(&str, Option<&Location>, &str)> = vec![("title", h.heading_location.as_ref(), "= Title")];
+            places.extend(h.authors.iter().zip(["Ada Lovelace", "Alan Turing"]).map(|(a, name)| ("author", a.location.as_ref(), name)));
+            if let Some(r) = &h.revision {
+                places.extend([("revnumber", r.number.as_ref(), "v1.0"), ("revdate", r.date.as_ref(), "2026-01-01"), ("revremark", r.remark.as_ref(), "Draft")]);
+            }
+            for (what, at, written) in places {
+                let want = line_of(written).and_then(|l| u32::try_from(l).ok());
+                let got = at.map(|l| (l.start.line, l.end.line));
+                if got != want.map(|l| (l, l)) {
+                    wrong.push(format!("case {n}: {what} {written:?} at lines {got:?}, written on {want:?}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        Ok(())
+    }
+
     #[test]
     fn node_locations_carry_origin_file_across_include() -> Result<(), Box<dyn StdError>> {
         use crate::{Block, SafeMode};

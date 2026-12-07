@@ -341,6 +341,17 @@ where
 
     fn header(&mut self, header: &mut Header<'a>) -> Result<(), E> {
         (self.visit_location)(&mut header.location)?;
+        if let Some(at) = &mut header.heading_location {
+            (self.visit_location)(at)?;
+        }
+        for at in header.authors.iter_mut().filter_map(|author| author.location.as_mut()) {
+            (self.visit_location)(at)?;
+        }
+        if let Some(revision) = &mut header.revision {
+            for at in [&mut revision.number, &mut revision.date, &mut revision.remark].into_iter().flatten() {
+                (self.visit_location)(at)?;
+            }
+        }
         self.metadata(&mut header.metadata)?;
         self.inlines(header.title.inlines_mut())?;
         if let Some(subtitle) = &mut header.subtitle {
