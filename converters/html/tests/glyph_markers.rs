@@ -632,6 +632,30 @@ fn no_generated_index_catalog_in_glyph_export() -> Result<(), Error> {
     Ok(())
 }
 
+/// Glyph's export draws no section wrapper: the roles asciidoctor puts on it stand on the heading.
+#[test]
+fn section_roles_on_the_heading_in_glyph_export() -> Result<(), Error> {
+    let rows: [(&str, &str); 3] = [
+        ("[.r1.r2]\n== Sec\n\nBody.\n", "<h2 id=\"_sec\" class=\"r1 r2\">Sec</h2>"),
+        ("== Top\n\n[.deep]\n=== Inner\n\nBody.\n", "<h3 id=\"_inner\" class=\"deep\">Inner</h3>"),
+        ("== Plain\n\nBody.\n", "<h2 id=\"_plain\">Plain</h2>"),
+    ];
+    let options = ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?;
+    for (source, heading) in rows {
+        let parsed = parse(source, &options)?;
+        let marked = render(parsed.document(), true)?;
+        let mut html = String::new();
+        let mut rest = marked.as_str();
+        while let Some(at) = rest.find("<!--") {
+            html.push_str(&rest[..at]);
+            rest = rest[at..].find("-->").map_or("", |end| &rest[at + end + 3..]);
+        }
+        html.push_str(rest);
+        assert!(html.contains(heading), "{source}: {html}");
+    }
+    Ok(())
+}
+
 fn typing_document() -> String {
     let units: [&str; 22] = [
         "= Typed Document\nAuthor Name\n:toc:\n\n",

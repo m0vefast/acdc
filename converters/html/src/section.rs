@@ -78,8 +78,13 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 write!(self.writer, "{}", crate::inlines::escape_pcdata(&prefix))?;
             }
         } else {
+            // Glyph lays sections out flat: the heading line only, with the roles the
+            // section's wrapper would carry.
+            let mut heading_class = String::new();
             if self.render_options.glyph_export {
-                // Glyph lays sections out flat: the heading line only.
+                if !section.roles().is_empty() {
+                    heading_class = format!(" class=\"{}\"", build_class("", section.roles().iter()));
+                }
             } else if converter.variant() == HtmlVariant::Semantic {
                 let class = build_class(
                     &format!("doc-section level-{effective_level}"),
@@ -90,7 +95,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 let class = build_class(&format!("sect{effective_level}"), section.roles().iter());
                 writeln!(self.writer, "<div class=\"{class}\">")?;
             }
-            write!(self.writer, "<h{heading_level}{id}>")?;
+            write!(self.writer, "<h{heading_level}{id}{heading_class}>")?;
 
             if let Some(number) = section.number() {
                 let prefix = if is_appendix {
