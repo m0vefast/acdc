@@ -106,11 +106,8 @@ fn write_chain(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) ->
 /// `<!--B Kind/page s e @chain-->`: `page`, the block table's kind of the block (`page_rows`
 /// `kind_of`), for a block; none for a table cell, which has no row of its own.
 pub(crate) fn open_block(writer: &mut (impl Write + ?Sized), kind: &str, page: Option<&BlockKind<'_>>, location: LocationRef<'_>) -> std::io::Result<()> {
-    write!(writer, "<!--B {kind}")?;
-    if let Some(block) = page {
-        write!(writer, "/{}", acdc_converters_core::page_rows::kind_of(block))?;
-    }
-    write!(writer, " {} {}", location.absolute_start(), location.absolute_end())?;
+    let page = page.map(|block| format!("/{}", acdc_converters_core::page_rows::kind_of(block))).unwrap_or_default();
+    write!(writer, "<!--B {kind}{page} {} {}", location.absolute_start(), location.absolute_end())?;
     write_chain(writer, location)?;
     write!(writer, "-->")
 }
