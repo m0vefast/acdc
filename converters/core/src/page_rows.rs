@@ -152,7 +152,12 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     for line in (1..=last).filter(|&line| within(line)) {
         out.push(PageRow::new(line, line, "inactive"));
     }
-    out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
+    // Two rows of one table on one line are not nested: they stand in the order they are written.
+    let written = |a: &PageRow, b: &PageRow| match (a.table, b.table, &a.place, &b.place) {
+        (Some(x), Some(y), Some(p), Some(q)) if x == y => p.start.offset.cmp(&q.start.offset),
+        _ => std::cmp::Ordering::Equal,
+    };
+    out.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| written(a, b)).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
     out.dedup();
     out
 }
@@ -742,6 +747,60 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    /// Each table's rows stand in the order they are written and never overlap: the page pairs
+    /// them with the table's `tr`s in that order. Rows sharing a line are the case that can break it.
+    #[test]
+    fn a_tables_rows_stand_in_written_order_and_never_overlap() {
+        let sources: &[(&str, &str)] = &[
+            ("two rows", "|===\n|a |b\n\n|c |d\n|===\n"),
+            ("two rows on one line", "[cols=1]\n|===\n|a |b\n|===\n"),
+            ("three rows on one line", "[cols=1]\n|===\n|a |b |c\n|===\n"),
+            ("a row ending on the next line after one that does not", "[cols=3]\n|===\n|x |a |b |c\n|d |e\n|===\n"),
+            ("text before the first separator", "[cols=3]\n|===\nx |a |b |c\n|d |e\n|===\n"),
+            ("text before the first separator, a header", "[%header,cols=3]\n|===\nx |a |b |c\n.2+|d |e\n|===\n"),
+            (
+                "text before the first separator, rowspans, CJK",
+                "[%header,cols=\"1,>1,>\"]\n|===\nzq extra 語 |分类 |项目 |数量\n.2+|食品 |苹果 .2+|10 20\n|香蕉\n.3+|饮料   |可乐 |30\n|茶 |15\n|咖啡 |12\n|===\n",
+            ),
+            ("a rowspan", "[cols=2]\n|===\n.2+|a |b\n|c\n|===\n"),
+            ("a colspan opening a row on a shared line", "[cols=2]\n|===\n|a |b 2+|c\n|===\n"),
+            ("a nested table", "[cols=\"1a\"]\n|===\na|\n[cols=1]\n!===\n!x !y\n!===\n|===\n"),
+            ("two tables", "[cols=1]\n|===\n|a |b\n|===\n\n[cols=1]\n|===\n|c |d\n|===\n"),
+        ];
+        let options = Options::builder().build().unwrap_or_else(|e| panic!("options: {e}"));
+        let mut failed = Vec::new();
+        for (name, source) in sources {
+            let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+            let rows = page_rows(&parsed, source, None);
+            let mut tables: Vec<u32> = rows.iter().filter_map(|r| r.table).collect();
+            tables.dedup();
+            for table in tables {
+                let places: Vec<(u32, u32)> = rows
+                    .iter()
+                    .filter(|r| r.kind == "tableRow" && r.table == Some(table))
+                    .map(|r| r.place.as_ref().map_or((0, 0), |p| (p.start.offset, p.end.offset)))
+                    .collect();
+                if places.windows(2).any(|w| w[1].0 < w[0].1) {
+                    failed.push(format!("{name}, table on line {table}: {places:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} sources:\n{}", failed.len(), sources.len(), failed.join("\n"));
+    }
+
+    /// Backlog: with text before a table's first separator (asciidoctor reads it as the first
+    /// cell), a row opens at its first cell's content, not at that cell's `|` as everywhere else.
+    #[test]
+    #[ignore = "backlog: a row after text before the first separator opens past its `|`"]
+    fn a_row_after_text_before_the_first_separator_opens_at_its_separator() {
+        let source = "[cols=3]\n|===\nx |a |b |c\n|d |e\n|===\n";
+        let options = Options::builder().build().unwrap_or_else(|e| panic!("options: {e}"));
+        let parsed = acdc_parser::parse(source, &options).unwrap_or_else(|e| panic!("parse: {e}"));
+        let got: Vec<(u32, u32)> = page_rows(&parsed, source, None).into_iter().filter_map(|r| r.place).map(|p| (p.start.offset, p.end.offset)).collect();
+        // Line 3 "x |a |b |c" starts at 14; row 2's `|` is at 22; line 4 "|d |e" ends at 30.
+        assert_eq!(got, [(14, 22), (22, 30)]);
     }
 
     /// A cell whose content an include brings in stands on its `include::` line, as the page
