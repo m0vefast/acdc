@@ -57,6 +57,9 @@ type Overlay<'doc> = FxHashMap<&'doc str, &'doc DocumentAttributeAssignment<'doc
 #[derive(Debug)]
 pub struct TraversalContext<'doc> {
     header: DocumentAttributesRef<'doc>,
+    /// The current document's type: its header's, never a body entry's (Asciidoctor caches
+    /// `Document#doctype` from the header).
+    doctype: Option<&'doc DocumentAttributeValue<'doc>>,
     overlay: Overlay<'doc>,
     scopes: Vec<Overlay<'doc>>,
     footnotes: FxHashMap<u32, (FootnoteDefinitionRef<'doc>, Cow<'doc, str>)>,
@@ -170,19 +173,38 @@ impl<'doc> TraversalContext<'doc> {
         operation: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let column = column.into();
-        self.with_scope(|context| {
+        let outer = self.doctype;
+        let result = self.with_scope(|context| {
             for (name, assignment) in column.initial_attributes() {
                 context.overlay.insert(name, assignment);
             }
+            // A cell's header is the entries it opens with.
+            context.doctype = context.get("doctype");
+            for block in column.blocks() {
+                let BlockKind::DocumentAttribute(event) = block.kind() else { break };
+                if event.name() == "doctype" {
+                    context.doctype = event.assignment().value();
+                }
+            }
             operation(context)
-        })
+        });
+        self.doctype = outer;
+        result
+    }
+
+    /// The current document's type, as its header sets it.
+    #[must_use]
+    pub const fn doctype(&self) -> Option<&'doc DocumentAttributeValue<'doc>> {
+        self.doctype
     }
 
     /// Start at the end of the document header.
     #[must_use]
     pub fn new(header: impl Into<DocumentAttributesRef<'doc>>) -> Self {
+        let header = header.into();
         Self {
-            header: header.into(),
+            doctype: header.get("doctype"),
+            header,
             overlay: Overlay::default(),
             scopes: Vec::new(),
             footnotes: FxHashMap::default(),

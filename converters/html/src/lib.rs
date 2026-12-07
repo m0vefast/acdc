@@ -2148,6 +2148,35 @@ Content.
         Ok(())
     }
 
+    /// A document's type is its header's: a body entry sets the attribute, not the type
+    /// (Asciidoctor caches `Document#doctype` from the header). An `AsciiDoc` cell's header is
+    /// the entries it opens with. Expected headings are asciidoctor 2.0.26's.
+    #[test]
+    fn test_chapter_signifier_follows_the_header_doctype_only() -> TestResult {
+        let rows: [(&str, &[&str]); 3] = [
+            (
+                "= Doc\n:description: d\n\n:doctype: book\n:sectnums:\n:chapter-signifier: Chapter\n\n== Install\n\n[abstract]\n== Summary\n",
+                &["<h2 id=\"_install\">1. Install</h2>", "<h2 id=\"_summary\">Summary</h2>"],
+            ),
+            (
+                "= Doc\n:sectnums:\n:chapter-signifier: Chapter\n\n|===\na|\n:doctype: book\n\n== In cell\n|===\n",
+                &["<h2 id=\"_in_cell\">Chapter 1. In cell</h2>"],
+            ),
+            (
+                "= Doc\n:sectnums:\n:chapter-signifier: Chapter\n\n|===\na|\nText.\n\n:doctype: book\n\n== Late\n|===\n",
+                &["<h2 id=\"_late\">1. Late</h2>"],
+            ),
+        ];
+        for (content, headings) in rows {
+            let parsed = parse(content, &ParserOptions::default())?;
+            let converter = Converter::new(Options::default(), ParserOptions::builder())?;
+            let html = converter.convert_to_string(parsed.document(), &RenderOptions { embedded: true, ..RenderOptions::default() })?;
+            let drawn: Vec<&str> = html.match_indices("<h2").map(|(at, _)| &html[at..at + html[at..].find("</h2>").unwrap_or(0) + 5]).collect();
+            assert_eq!(drawn, headings.to_vec(), "{content}");
+        }
+        Ok(())
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Appendix rendering tests
     // ─────────────────────────────────────────────────────────────────────────

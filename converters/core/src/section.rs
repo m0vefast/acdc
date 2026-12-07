@@ -108,7 +108,7 @@ pub fn book_chapter_signifier<'a>(
     default: Option<&'a str>,
 ) -> Option<&'a str> {
     if !matches!(
-        attributes.get("doctype"),
+        attributes.doctype(),
         Some(value) if value.as_str() == Some("book")
     ) {
         return None;
