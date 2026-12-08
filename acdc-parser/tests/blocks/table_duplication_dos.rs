@@ -41,20 +41,28 @@ fn assert_rejected_fast(src: &str) {
 #[test]
 fn hostile_duplication_with_explicit_cols_is_rejected_before_expansion() {
     assert_rejected_fast("[cols=\"2*\"]\n|===\n999999999*| x\n|===\n");
-    assert_rejected_fast("[cols=\"2*\"]\n|===\n1000000*| x\n|===\n");
+    assert_rejected_fast("[cols=\"2*\"]\n|===\n1000001*| x\n|===\n");
 }
 
 #[test]
 fn hostile_duplication_without_cols_is_rejected_before_expansion() {
     assert_rejected_fast("|===\n999999999*| x\n|===\n");
-    assert_rejected_fast("|===\n1000000*| x\n|===\n");
+    assert_rejected_fast("|===\n1000001*| x\n|===\n");
 }
 
 #[test]
 fn duplication_within_the_bound_still_parses() {
     let opts = acdc_parser::Options::default();
     let _ = acdc_parser::parse("|===\n50*| x\n50*| y\n|===\n", &opts).expect("50* is well under the bound");
-    let _ = acdc_parser::parse("|===\n100*| x\n|===\n", &opts).expect("100* is exactly the bound");
+    let _ = acdc_parser::parse("|===\n100*| x\n|===\n", &opts).expect("100* is well under the bound");
+    let parsed = acdc_parser::parse("[cols=\"2*\"]\n|===\n1000*| x\n1000*| y\n1000*| z\n|===\n", &opts)
+        .expect("three thousand copies are well under the bound");
+    let Some(acdc_parser::ast::BlockKind::Table(table)) =
+        parsed.document().blocks().next().map(acdc_parser::ast::BlockRef::kind)
+    else {
+        panic!("expected a table");
+    };
+    assert_eq!(table.rows().map(|row| row.cells().count()).collect::<Vec<_>>(), vec![2; 1500]);
 }
 
 /// Every hostile table dimension, not just the one that was found broken.
@@ -86,7 +94,7 @@ fn every_hostile_table_dimension_is_bounded() {
         "|===\n999999+.999999+| x\n|===\n",
         "[cols=\"999999999*\"]\n|===\n| x\n|===\n",
         "[cols=999999999]\n|===\n| x\n|===\n",
-        "[cols=\"2*\"]\n|===\n1000*| x\n1000*| y\n1000*| z\n|===\n",
+        "|===\n1000.1001+| x\n|===\n",
         "[cols=\"4*\"]\n|===\n99999*2+| x\n|===\n",
     ] {
         let started = Instant::now();

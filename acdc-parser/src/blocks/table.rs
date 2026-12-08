@@ -1,7 +1,9 @@
 use crate::{ColumnStyle, HorizontalAlignment, Table, VerticalAlignment};
 
-pub(crate) const MAX_TABLE_COLUMNS: usize = 100;
-const MAX_TABLE_ROWS: usize = 1_000;
+/// The most cells a number the author writes (`cols`, `k*`, a span, a copy count) may ask for.
+/// Rows and cells written in the source have no bound, as in asciidoctor; a written number has
+/// nothing in the source behind it, so past this it is refused rather than run out of memory.
+pub(crate) const MAX_REQUESTED_CELLS: usize = 1_000_000;
 
 /// A cell part with its unescaped content and original start position.
 struct CellPart {
@@ -868,65 +870,23 @@ fn first_row_column_count(cells: &[ParsedCell], text: &str, base_offset: usize, 
 }
 
 fn validate_cell_specifiers(cells: &[ParsedCell]) -> Result<(), TableLimitViolation> {
+    // The grid positions the table's numbers ask for beyond the cells written.
+    let mut requested_cells: usize = 0;
     for cell in cells {
-        if cell.spec.colspan > MAX_TABLE_COLUMNS {
-            return Err(TableLimitViolation::new(
-                "column span",
-                cell.spec.colspan,
-                MAX_TABLE_COLUMNS,
-                cell.start,
-                cell.end,
-            ));
+        for (resource, requested) in [
+            ("column span", cell.spec.colspan),
+            ("row span", cell.spec.rowspan),
+            ("cell duplication", cell.spec.duplication_count),
+        ] {
+            if requested > MAX_REQUESTED_CELLS {
+                return Err(TableLimitViolation::new(resource, requested, MAX_REQUESTED_CELLS, cell.start, cell.end));
+            }
         }
-        if cell.spec.rowspan > MAX_TABLE_ROWS {
-            return Err(TableLimitViolation::new(
-                "row span",
-                cell.spec.rowspan,
-                MAX_TABLE_ROWS,
-                cell.start,
-                cell.end,
-            ));
-        }
-        if cell.spec.duplication_count > MAX_TABLE_COLUMNS {
-            return Err(TableLimitViolation::new(
-                "cell duplication",
-                cell.spec.duplication_count,
-                MAX_TABLE_COLUMNS,
-                cell.start,
-                cell.end,
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_row_widths(rows: &[Vec<ParsedCell>]) -> Result<(), TableLimitViolation> {
-    if rows.len() > MAX_TABLE_ROWS {
-        let (start, end) = rows
-            .get(MAX_TABLE_ROWS)
-            .and_then(|row| row.first().zip(row.last()))
-            .map_or((0, 0), |(first, last)| (first.start, last.end));
-        return Err(TableLimitViolation::new(
-            "row count",
-            rows.len(),
-            MAX_TABLE_ROWS,
-            start,
-            end,
-        ));
-    }
-    for row in rows {
-        if row.len() > MAX_TABLE_COLUMNS {
-            let (start, end) = row
-                .first()
-                .zip(row.last())
-                .map_or((0, 0), |(first, last)| (first.start, last.end));
-            return Err(TableLimitViolation::new(
-                "column count",
-                row.len(),
-                MAX_TABLE_COLUMNS,
-                start,
-                end,
-            ));
+        let copies = if cell.spec.is_duplication { cell.spec.duplication_count } else { 1 };
+        let area = copies.saturating_mul(cell.spec.colspan.max(1)).saturating_mul(cell.spec.rowspan.max(1));
+        requested_cells = requested_cells.saturating_add(area.saturating_sub(1));
+        if requested_cells > MAX_REQUESTED_CELLS {
+            return Err(TableLimitViolation::new("cell count", requested_cells, MAX_REQUESTED_CELLS, cell.start, cell.end));
         }
     }
     Ok(())
@@ -947,7 +907,7 @@ fn group_cells_into_rows(
     cells: Vec<ParsedCell>,
     ncols: usize,
     dropped: &mut Drops,
-) -> Result<Vec<Vec<ParsedCell>>, TableLimitViolation> {
+) -> Vec<Vec<ParsedCell>> {
     let ncols = ncols.max(1);
     let mut rows = Vec::new();
     let mut active: std::collections::VecDeque<usize> = std::collections::VecDeque::from([0]);
@@ -979,19 +939,6 @@ fn group_cells_into_rows(
             }
             let row_cells = std::mem::take(&mut row);
             if filled == ncols {
-                if rows.len() == MAX_TABLE_ROWS {
-                    let (start, end) = row_cells
-                        .first()
-                        .zip(row_cells.last())
-                        .map_or((0, 0), |(first, last)| (first.start, last.end));
-                    return Err(TableLimitViolation::new(
-                        "row count",
-                        rows.len() + 1,
-                        MAX_TABLE_ROWS,
-                        start,
-                        end,
-                    ));
-                }
                 rows.push(row_cells);
             } else {
                 if let (Some(first), Some(last)) = (row_cells.first(), row_cells.last()) {
@@ -1011,7 +958,7 @@ fn group_cells_into_rows(
     if let (Some(first), Some(last)) = (row.first(), row.last()) {
         dropped.short = Some((first.start, last.end));
     }
-    Ok(rows)
+    rows
 }
 
 /// A row dropped for overrunning the columns (asciidoctor `close_cell`: "dropping cell because
@@ -1098,9 +1045,7 @@ impl Table<'_> {
         // (asciidoctor `ParserContext#close_cell`), as PSV cells do.
         let by_column_count = |records: Vec<Vec<ParsedCell>>, dropped: &mut Drops| {
             let ncols = ncols.filter(|&n| n > 0).unwrap_or_else(|| records.first().map_or(1, Vec::len));
-            let rows = group_cells_into_rows(records.into_iter().flatten().collect(), ncols, dropped)?;
-            validate_row_widths(&rows)?;
-            Ok(rows)
+            Ok(group_cells_into_rows(records.into_iter().flatten().collect(), ncols, dropped))
         };
         if let (TableFormat::Csv, &[delimiter]) = (format, separator.as_bytes()) {
             let records = Self::parse_csv_rows_with_positions(
@@ -1147,11 +1092,11 @@ impl Table<'_> {
         let ncols = ncols
             .filter(|&n| n > 0)
             .unwrap_or_else(|| first_row_column_count(&cells, text, base_offset, separator));
-        if ncols > MAX_TABLE_COLUMNS {
+        if ncols > MAX_REQUESTED_CELLS {
             return Err(TableLimitViolation::new(
                 "column count",
                 ncols,
-                MAX_TABLE_COLUMNS,
+                MAX_REQUESTED_CELLS,
                 base_offset,
                 base_offset,
             ));
@@ -1159,7 +1104,7 @@ impl Table<'_> {
 
         tracing::debug!(?has_header, ncols, "Starting table parsing");
 
-        group_cells_into_rows(cells, ncols, dropped)
+        Ok(group_cells_into_rows(cells, ncols, dropped))
     }
 
     /// Parse a line-per-row table body (DSV, TSV, or a custom separator).
