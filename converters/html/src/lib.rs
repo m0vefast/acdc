@@ -19,15 +19,12 @@ use acdc_parser::{
     Substitution, TocEntry,
     ast::{
         AttributeValueRef, AttributesRef, ContentRef, DocumentAttributesRef, DocumentRef,
-        ElementIdRef, SourceRef,
+        ElementIdRef, InlineRef, SourceRef,
     },
 };
 
 #[cfg(feature = "highlighting")]
-use acdc_parser::{
-    InlineNode,
-    ast::{InlineKind, InlineRef},
-};
+use acdc_parser::{InlineNode, ast::InlineKind};
 
 mod admonition;
 mod audio;
@@ -1086,10 +1083,9 @@ fn render_pre_code<'a, W: std::io::Write>(
                 .get("source-highlighter")
                 .is_some();
             let nowrap = matches!(attributes.and_then(|attributes| attributes.get("options")), Some(AttributeValueRef::Tokens(tokens)) if tokens.contains("nowrap"));
-            let nowrap_class = if nowrap { " nowrap" } else { "" };
-
             #[cfg(feature = "highlighting")]
             if highlighting_enabled {
+                let nowrap_class = if nowrap { " nowrap" } else { "" };
                 let lang = language.unwrap_or("text");
                 let converter = visitor.converter.clone();
                 let (theme_name, mode) = resolve_highlight_settings(
@@ -1121,47 +1117,55 @@ fn render_pre_code<'a, W: std::io::Write>(
                     },
                 )?;
                 writeln!(visitor.writer, "</code></pre>")?;
-            } else if let Some(lang) = language {
-                write!(
-                    visitor.writer,
-                    "<pre class=\"highlight{nowrap_class}\"><code class=\"language-{lang}\" data-lang=\"{lang}\">"
-                )?;
-                visitor.visit_inline_refs(traversal, inlines.iter().copied())?;
-                writeln!(visitor.writer, "</code></pre>")?;
             } else {
-                if nowrap {
-                    write!(visitor.writer, "<pre class=\"nowrap\">")?;
-                } else {
-                    write!(visitor.writer, "<pre>")?;
-                }
-                visitor.visit_inline_refs(traversal, inlines.iter().copied())?;
-                writeln!(visitor.writer, "</pre>")?;
+                write_plain_pre_code(traversal, inlines, attributes, language, visitor, nowrap)?;
             }
 
             #[cfg(not(feature = "highlighting"))]
             {
                 let _ = subs;
-                if let Some(lang) = language {
-                    write!(
-                        visitor.writer,
-                        "<pre class=\"highlight{nowrap_class}\"><code class=\"language-{lang}\" data-lang=\"{lang}\">"
-                    )?;
-                    visitor.visit_inline_refs(traversal, inlines.iter().copied())?;
-                    writeln!(visitor.writer, "</code></pre>")?;
-                } else {
-                    if nowrap {
-                        write!(visitor.writer, "<pre class=\"nowrap\">")?;
-                    } else {
-                        write!(visitor.writer, "<pre>")?;
-                    }
-                    visitor.visit_inline_refs(traversal, inlines.iter().copied())?;
-                    writeln!(visitor.writer, "</pre>")?;
-                }
+                write_plain_pre_code(traversal, inlines, attributes, language, visitor, nowrap)?;
             }
 
             Ok(())
         },
     )
+}
+
+/// Asciidoctor gives every source-styled block `pre.highlight > code`, language or not;
+/// a plain listing stays a bare `pre`.
+fn write_plain_pre_code<'a, W: std::io::Write>(
+    traversal: &mut TraversalContext<'a>,
+    inlines: &[InlineRef<'_>],
+    attributes: Option<AttributesRef<'_>>,
+    language: Option<&str>,
+    visitor: &mut HtmlVisitor<'a, '_, W>,
+    nowrap: bool,
+) -> Result<(), Error> {
+    let nowrap_class = if nowrap { " nowrap" } else { "" };
+    let source = matches!(
+        attributes.and_then(|attributes| attributes.get("style")),
+        Some(AttributeValueRef::Text("source"))
+    );
+    if let Some(lang) = language {
+        write!(
+            visitor.writer,
+            "<pre class=\"highlight{nowrap_class}\"><code class=\"language-{lang}\" data-lang=\"{lang}\">"
+        )?;
+    } else if source {
+        write!(visitor.writer, "<pre class=\"highlight{nowrap_class}\"><code>")?;
+    } else if nowrap {
+        write!(visitor.writer, "<pre class=\"nowrap\">")?;
+    } else {
+        write!(visitor.writer, "<pre>")?;
+    }
+    visitor.visit_inline_refs(traversal, inlines.iter().copied())?;
+    if language.is_some() || source {
+        writeln!(visitor.writer, "</code></pre>")?;
+    } else {
+        writeln!(visitor.writer, "</pre>")?;
+    }
+    Ok(())
 }
 
 fn attribute_content<'doc>(
