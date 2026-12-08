@@ -1310,6 +1310,33 @@ pub fn compose_document(
     }
 }
 
+/// The shell the converter draws around a block of `kind` (`shell::KINDS`) varying by `params`
+/// (`shell::ShellParams`): its slots and places as `shell::template` says.
+///
+/// Returns `{ ok: true, html }` or `{ ok: false, error }`.
+#[wasm_bindgen]
+pub fn shell_template(kind: &str, params: JsValue) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    let params: shell::ShellParams = if params.is_undefined() || params.is_null() {
+        shell::ShellParams::default()
+    } else {
+        match serde_wasm_bindgen::from_value(params) {
+            Ok(params) => params,
+            Err(e) => return err_envelope(e),
+        }
+    };
+    match shell::template(kind, &params) {
+        Ok(html) => to_js(&serde_json::json!({ "ok": true, "html": html })),
+        Err(e) => err_envelope(e),
+    }
+}
+
+/// The block kinds `shell_template` draws.
+#[wasm_bindgen]
+pub fn shell_kinds() -> Result<JsValue, JsValue> {
+    to_js(&shell::KINDS)
+}
+
 /// Parse a full AsciiDoc document and render it to HTML: embedded unless `embedded` is
 /// `false`, which renders the standalone page with its header.
 ///
