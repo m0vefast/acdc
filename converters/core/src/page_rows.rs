@@ -74,6 +74,23 @@ impl PageRow {
     fn new(start: u32, end: u32, kind: &'static str) -> Self {
         Self { start, end, kind, open: false, heading: None, block_ids: Vec::new(), place: None, table: None, span: None }
     }
+
+    /// The row as it stands `lines` lines and `offset` UTF-16 units later, its columns unchanged;
+    /// `None` when it would stand before the file.
+    #[must_use]
+    pub fn shifted(&self, lines: i64, offset: i64) -> Option<Self> {
+        let by = |n: u32, d: i64| u32::try_from(i64::from(n) + d).ok();
+        let point = |p: PagePoint| Some(PagePoint { line: by(p.line, lines)?, column: p.column, offset: by(p.offset, offset)? });
+        let place = match &self.place {
+            Some(place) => Some(PagePlace { start: point(place.start)?, end: point(place.end)? }),
+            None => None,
+        };
+        let table = match self.table {
+            Some(line) => Some(by(line, lines)?),
+            None => None,
+        };
+        Some(Self { start: by(self.start, lines)?, end: by(self.end, lines)?, place, table, ..self.clone() })
+    }
 }
 
 /// Every kind a row carries.

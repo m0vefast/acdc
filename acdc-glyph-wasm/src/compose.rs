@@ -56,20 +56,57 @@ pub struct Composed {
     pub lint: Vec<LintJson>,
     /// What a whole parse answers beside its tree (`document_fields`).
     pub fields: serde_json::Map<String, Value>,
-    /// The page's block table of this parse (`page_rows`).
-    pub rows: Vec<acdc_converters_core::page_rows::PageRow>,
+    /// The page's block table of this parse (`page_rows`), as a change of the base frame's.
+    pub rows: RowsDelta,
     /// The footnotes list, `nofootnotes` or not: the page decides whether to draw it.
     pub footnotes: Vec<Note>,
 }
 
+/// A block table as the change of the base frame's: rows `[from, to)` of that table replaced by
+/// `rows`, every row after them that row moved `shift` lines and `shift_offset` UTF-16 units,
+/// exactly. No `base`: `rows` is the whole table.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowsDelta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<u32>,
+    pub from: usize,
+    pub to: usize,
+    pub shift: i64,
+    pub shift_offset: i64,
+    pub rows: Vec<PageRow>,
+}
+
+use acdc_converters_core::page_rows::PageRow;
+
 /// The frames the page may name as its base: the last few composed, per document.
 const KEPT_FRAMES: usize = 4;
 
+#[derive(Clone)]
 struct Frame {
     doc_key: String,
     tick: u32,
     keys: Vec<(u64, u64)>,
     notes: Vec<String>,
+    rows: std::rc::Rc<Vec<PageRow>>,
+    /// The text's lines and UTF-16 length.
+    lines: usize,
+    length: usize,
+}
+
+/// `rows` as the change of `base`'s table: the rows equal before, the rows equal once moved after.
+fn rows_delta(base: Option<&Frame>, rows: &[PageRow], lines: usize, length: usize) -> RowsDelta {
+    let Some(base) = base else {
+        return RowsDelta { base: None, from: 0, to: 0, shift: 0, shift_offset: 0, rows: rows.to_vec() };
+    };
+    let signed = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    let (shift, shift_offset) = (signed(lines) - signed(base.lines), signed(length) - signed(base.length));
+    let old = &base.rows;
+    let head = old.iter().zip(rows).take_while(|(a, b)| a == b).count();
+    let tail = (0..old.len().min(rows.len()) - head)
+        .take_while(|&k| old[old.len() - 1 - k].shifted(shift, shift_offset).as_ref() == Some(&rows[rows.len() - 1 - k]))
+        .count();
+    RowsDelta { base: Some(base.tick), from: head, to: old.len() - tail, shift, shift_offset, rows: rows[head..rows.len() - tail].to_vec() }
 }
 
 thread_local! {
@@ -111,8 +148,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         }
     }
     let keyed = !input.doc_key.is_empty();
-    let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_keys(input.doc_key, tick));
-    let from = base.as_ref().map(|(old, _)| align(old, &keys));
+    let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.doc_key, tick));
+    let from = base.as_ref().map(|base| align(&base.keys, &keys));
     let units = raw
         .into_iter()
         .enumerate()
@@ -126,7 +163,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         .collect::<Result<_, String>>()?;
     let notes = footnote_entries(&html, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
-    let notes_from = base.as_ref().map(|(_, old)| align(old, &note_keys));
+    let notes_from = base.as_ref().map(|base| align(&base.notes, &note_keys));
     let footnotes = notes
         .into_iter()
         .enumerate()
@@ -135,8 +172,11 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             None => Note::Changed { number: note.number, id: note.id, html: note.html, start: note.start, end: note.end },
         })
         .collect();
+    let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
+    let (lines, length) = (input.source.split('\n').count(), input.source.encode_utf16().count());
+    let delta = rows_delta(base.as_ref(), &rows, lines, length);
     if keyed {
-        remember(input.doc_key, input.tick, keys, note_keys);
+        remember(Frame { doc_key: input.doc_key.to_string(), tick: input.tick, keys, notes: note_keys, rows, lines, length });
     }
     Ok(Composed {
         full: from.is_none(),
@@ -147,7 +187,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         warnings: parsed.warnings().iter().map(crate::warning_to_json).collect(),
         lint: lint(input.source, &parsed),
         fields: crate::document_fields(&parsed),
-        rows: acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file),
+        rows: delta,
         footnotes,
     })
 }
@@ -255,21 +295,15 @@ fn utf16_of(byte: usize, positions: &acdc_parser::SourcePositions<'_>) -> usize 
     positions.utf16_at(positions.input_byte(byte))
 }
 
-fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<(u64, u64)>, Vec<String>)> {
-    FRAMES.with(|frames| {
-        frames
-            .borrow()
-            .iter()
-            .find(|frame| frame.doc_key == doc_key && frame.tick == tick)
-            .map(|frame| (frame.keys.clone(), frame.notes.clone()))
-    })
+fn base_frame(doc_key: &str, tick: u32) -> Option<Frame> {
+    FRAMES.with(|frames| frames.borrow().iter().find(|frame| frame.doc_key == doc_key && frame.tick == tick).cloned())
 }
 
-fn remember(doc_key: &str, tick: u32, keys: Vec<(u64, u64)>, notes: Vec<String>) {
+fn remember(frame: Frame) {
     FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
-        frames.retain(|frame| !(frame.doc_key == doc_key && frame.tick == tick));
-        frames.push(Frame { doc_key: doc_key.to_string(), tick, keys, notes });
+        frames.retain(|old| !(old.doc_key == frame.doc_key && old.tick == frame.tick));
+        frames.push(frame);
         let excess = frames.len().saturating_sub(KEPT_FRAMES);
         frames.drain(..excess);
     });
@@ -1085,6 +1119,7 @@ mod tests {
             let mut text = original.clone();
             let Ok(first) = run(&text, &key, None, 0) else { continue };
             let mut shown = full_units(&first)?;
+            let mut shown_rows = applied_rows(&[], &first.rows, None)?;
             for tick in 1..=30u32 {
                 text = edit(&text, &mut rng);
                 let Ok(fresh) = run(&text, &format!("fresh-{n}-{tick}"), None, 0) else { continue };
@@ -1110,12 +1145,36 @@ mod tests {
                     }
                 }
                 assert_eq!(incremental.document, fresh.document);
+                let rows = applied_rows(&shown_rows, &incremental.rows, Some(tick - 1))?;
+                let fresh_rows = applied_rows(&[], &fresh.rows, None)?;
+                if rows != fresh_rows {
+                    let at = rows.iter().zip(&fresh_rows).position(|(a, b)| a != b);
+                    return Err(format!("doc {n} tick {tick}: the block table from the delta (from {} to {}) differs from the full one at row {at:?}: {:?} vs {:?}\n{text}", incremental.rows.from, incremental.rows.to, at.and_then(|at| rows.get(at)), at.and_then(|at| fresh_rows.get(at))));
+                }
                 shown = full;
+                shown_rows = fresh_rows;
                 checked += 1;
             }
         }
         assert!(checked > 10_000, "steps checked: {checked}");
         Ok(())
+    }
+
+    /// The block table a delta gives over `base`, the frame `tick` (`None`: a whole table): its
+    /// head kept, `[from, to)` replaced, its tail moved by the shifts.
+    fn applied_rows(base: &[PageRow], delta: &RowsDelta, tick: Option<u32>) -> Result<Vec<PageRow>, String> {
+        let Some(base_tick) = delta.base else {
+            return if delta.from == 0 && delta.to == 0 { Ok(delta.rows.clone()) } else { Err(format!("a whole table replaces [{}, {})", delta.from, delta.to)) };
+        };
+        if Some(base_tick) != tick {
+            return Err(format!("a delta over frame {base_tick}, asked over {tick:?}"));
+        }
+        let mut out = base.get(..delta.from).ok_or("from past the base table")?.to_vec();
+        out.extend(delta.rows.iter().cloned());
+        for row in base.get(delta.to..).ok_or("to past the base table")? {
+            out.push(row.shifted(delta.shift, delta.shift_offset).ok_or("a tail row moves before the file")?);
+        }
+        Ok(out)
     }
 
     fn footnote_numbers(tree: &Value, out: &mut Vec<Option<u64>>) {
