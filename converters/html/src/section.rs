@@ -15,32 +15,18 @@ use acdc_parser::{
 use crate::{Error, HtmlVariant, HtmlVisitor, build_class};
 
 impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
-    /// Render the section and its authored content, then any opted-in catalog.
+    /// Render the section and its authored content. An index section draws no catalog, as
+    /// asciidoctor's HTML converter draws none.
     pub(crate) fn render_section(
         &mut self,
         traversal: &mut TraversalContext<'a>,
         section: SectionRef<'a>,
     ) -> Result<(), Error> {
-        let converter = self.converter.clone();
-        let data = section;
-
-        let is_index_section = data.kind() == SectionKind::Index;
-        // Asciidoctor's HTML converter draws no catalog; Glyph's export follows it.
-        let render_catalog = is_index_section
-            && converter.generate_index()
-            && !self.render_options.glyph_export;
-
-        self.render_section_header(traversal, data)?;
-
-        // Keep authored content before the generated catalog.
+        self.render_section_header(traversal, section)?;
         for nested_block in section.blocks() {
             traversal.visit_block(self, nested_block)?;
         }
-        if render_catalog {
-            crate::index::render(self)?;
-        }
-
-        self.render_section_footer(data)?;
+        self.render_section_footer(section)?;
         Ok(())
     }
 

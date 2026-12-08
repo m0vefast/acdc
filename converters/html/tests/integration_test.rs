@@ -273,7 +273,8 @@ fn decoded_source_controls_keep_literal_quotes() -> Result<(), Error> {
             )?;
             let output = String::from_utf8(output)?;
             assert!(!output.contains("value '#'"), "{output}");
-            assert!(output.contains(">'Catalog'</a>"), "{output}");
+            assert!(output.contains("<title>'Catalog'</title>"), "{output}");
+            assert!(output.contains(">'Catalog'</h1>"), "{output}");
             assert!(warnings.is_empty(), "{warnings:?}");
         }
     }
@@ -636,8 +637,6 @@ fn plain_code_keeps_enabled_macros_and_literal_controls() -> Result<(), Error> {
         for text in [
             "href=\"https://example.org/highlight\"",
             "href=\"#target\"",
-            "href=\"#_indexterm_0\"",
-            "id=\"_indexterm_1\"",
             "Visible &#174;",
             "H04 &#169;",
             "<b class=\"conum\">(1)</b>",
@@ -647,7 +646,7 @@ fn plain_code_keeps_enabled_macros_and_literal_controls() -> Result<(), Error> {
         ] {
             assert!(output.contains(text), "missing {text}: {output}");
         }
-        assert!(!output.contains("href=\"#_indexterm_2\""), "{output}");
+        assert!(!output.contains("_indexterm"), "{output}");
     }
     Ok(())
 }
@@ -914,59 +913,12 @@ fn check_link_targets(output: &str, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-#[test]
-fn index_relationships_target_their_own_catalog() -> Result<(), Error> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/source/html/embedded/index_multiple_catalogs.adoc");
-    for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
-        let output = render_fixture(&path, variant, true)?;
-        let mut links = 0;
-        for tail in output.split("href=\"#_indextermdef_").skip(1) {
-            let (suffix, _) = tail.split_once('"').ok_or("missing link terminator")?;
-            assert_eq!(
-                output
-                    .matches(&format!("id=\"_indextermdef_{suffix}\""))
-                    .count(),
-                1
-            );
-            links += 1;
-        }
-        assert_eq!(links, 5);
-    }
-    Ok(())
-}
-
 #[cfg(feature = "highlighting")]
 #[test]
-fn highlighted_index_links_resolve_inside_code() -> Result<(), Error> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/source/html/embedded/subs_verbatim_index_highlighting.adoc");
-    for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
-        let output = render_fixture(&path, variant, true)?;
-        let mut count = 0;
-        for tail in output.split("href=\"#_indexterm_").skip(1) {
-            let (number, _) = tail.split_once('"').ok_or("missing link terminator")?;
-            let anchor = format!("id=\"_indexterm_{number}\"");
-            assert_eq!(output.matches(&anchor).count(), 1);
-            let (prefix, _) = output.split_once(&anchor).ok_or("missing anchor")?;
-            assert!(
-                prefix
-                    .rfind("<pre")
-                    .is_some_and(|start| { prefix.rfind("</pre>").is_none_or(|end| start > end) })
-            );
-            count += 1;
-        }
-        assert_eq!(count, 3);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "highlighting")]
-#[test]
-fn index_dash_context_keeps_highlighted_link_offsets_and_catalog_targets() -> Result<(), Error> {
+fn index_dash_context_keeps_highlighted_link_offsets_without_anchors() -> Result<(), Error> {
     for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
         for mode in ["inline", "class", "fallback"] {
-            let input = ":acdc-index:\n:source-highlighter: giallo\n\n\
+            let input = ":source-highlighter: giallo\n\n\
                 [source,text,subs=\"specialchars,macros,replacements\"]\n----\n\
                 prefixindexterm:[Hidden]indexterm2:[--]tail link:https://next.example/context[Next]\n\
                 prefixindexterm2:[--]tail link:https://next.example/second[Second]\n\
@@ -1005,10 +957,6 @@ fn index_dash_context_keeps_highlighted_link_offsets_and_catalog_targets() -> Re
                 assert_eq!(output.matches(label).count(), 1, "{mode}: {output}");
             }
             assert!(output.contains("—\u{200b}"), "{mode}: {output}");
-            let (_, catalog) = output
-                .split_once("class=\"indexterms\"")
-                .ok_or("missing index catalog")?;
-            assert!(catalog.contains(">--\n"), "{mode}: {output}");
             let mut in_tag = false;
             let visible = output
                 .chars()
@@ -1036,23 +984,7 @@ fn index_dash_context_keeps_highlighted_link_offsets_and_catalog_targets() -> Re
                 "{mode}: {output}"
             );
             assert!(visible.contains("Sam’s Apostrophe"), "{mode}: {output}");
-            for number in 0..8 {
-                assert_eq!(
-                    output
-                        .matches(&format!("id=\"_indexterm_{number}\""))
-                        .count(),
-                    1,
-                    "{mode}: {output}"
-                );
-                assert_eq!(
-                    catalog
-                        .matches(&format!("href=\"#_indexterm_{number}\""))
-                        .count(),
-                    1,
-                    "{mode}: {output}"
-                );
-            }
-            assert!(!output.contains("_indexterm_8"), "{mode}: {output}");
+            assert!(!output.contains("_indexterm"), "{mode}: {output}");
         }
     }
     Ok(())
@@ -1118,7 +1050,7 @@ fn highlight_attribute_fixtures_preserve_mode_and_targets(
 
 #[cfg(feature = "highlighting")]
 #[test]
-fn visible_index_typography_keeps_following_links_and_unique_targets() -> Result<(), Error> {
+fn visible_index_typography_keeps_following_links_without_anchors() -> Result<(), Error> {
     for stem in [
         "subs_visible_index_typography_highlighting",
         "subs_visible_index_typography_class",
@@ -1133,160 +1065,8 @@ fn visible_index_typography_keeps_following_links_and_unique_targets() -> Result
                 assert_eq!(output.matches(&link).count(), 1, "{stem}: {output}");
                 assert_eq!(output.matches(&label).count(), 1, "{stem}: {output}");
             }
-            let mut occurrences = HashSet::new();
-            for tail in output.split("href=\"#_indexterm_").skip(1) {
-                let (number, _) = tail
-                    .split_once('"')
-                    .ok_or("missing index link terminator")?;
-                assert!(
-                    occurrences.insert(number),
-                    "duplicate index entry: {output}"
-                );
-                let anchor = format!("id=\"_indexterm_{number}\"");
-                assert_eq!(output.matches(&anchor).count(), 1, "{stem}: {output}");
-            }
-            assert!(!occurrences.is_empty());
+            assert!(!output.contains("_indexterm"), "{stem}: {output}");
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn highlighted_index_catalog_follows_source_occurrences() -> Result<(), Error> {
-    let input = include_str!("fixtures/source/html/embedded/subs_index_occurrence_order.adoc");
-    for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
-        for attrs in [
-            vec![],
-            vec![("highlight-css", AttributeValue::String("class".into()))],
-            vec![(
-                "highlight-style",
-                AttributeValue::String("missing-theme".into()),
-            )],
-            vec![("source-highlighter", AttributeValue::Bool(false))],
-        ] {
-            let output = convert_string_with_variant(input, &attrs, variant)?;
-            check_link_structure(&output, "subs_index_occurrence_order")?;
-            for (case, occurrence) in [
-                (0, 0),
-                (1, 1),
-                (2, 2),
-                (3, 3),
-                (4, 4),
-                (5, 5),
-                (6, 6),
-                (7, 7),
-                (8, 8),
-                (9, 9),
-                (10, 10),
-                (12, 13),
-                (13, 14),
-                (14, 15),
-                (15, 16),
-                (17, 18),
-            ] {
-                let marker = format!("C{case:02}");
-                let line = output
-                    .lines()
-                    .find(|line| line.contains(&marker))
-                    .ok_or("missing case line")?;
-                assert!(
-                    line.contains(&format!("id=\"_indexterm_{occurrence}\"")),
-                    "{variant:?} {attrs:?}: {line}"
-                );
-            }
-            let multiline = output
-                .lines()
-                .find(|line| line.contains("label "))
-                .ok_or("missing multiline label")?;
-            for occurrence in [11, 12] {
-                assert!(
-                    multiline.contains(&format!("id=\"_indexterm_{occurrence}\"")),
-                    "{variant:?} {attrs:?}: {multiline}"
-                );
-            }
-            let (_, catalog) = output
-                .split_once("<dt>Shared")
-                .ok_or("missing Shared catalog entry")?;
-            let (catalog, _) = catalog
-                .split_once("</dt>")
-                .ok_or("unterminated catalog entry")?;
-            let occurrences = catalog
-                .split("href=\"#_indexterm_")
-                .skip(1)
-                .map(|tail| {
-                    tail.split_once('"')
-                        .ok_or("unterminated catalog link")?
-                        .0
-                        .parse::<usize>()
-                        .map_err(Error::from)
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            assert_eq!(
-                occurrences,
-                (0..19)
-                    .filter(|id| ![5, 17].contains(id))
-                    .collect::<Vec<_>>()
-            );
-            assert!(
-                !output.contains("_indexterm_19"),
-                "unexpected registration: {output}"
-            );
-
-            let mut attrs = attrs;
-            attrs.push(("acdc-index", AttributeValue::Bool(false)));
-            let disabled = convert_string_with_variant(input, &attrs, variant)?;
-            assert!(!disabled.contains("_indexterm_"), "{disabled}");
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "highlighting")]
-#[test]
-fn visible_index_typography_keeps_registration_labels_and_source_order() -> Result<(), Error> {
-    let input = ":source-highlighter: giallo\n:acdc-index:\n\n\
-        [source,rust,subs=\"+macros,+replacements\"]\n----\n\
-        (((Hidden first)))indexterm2:[One (C)] https://next.example[Next]\n\
-        indexterm2:[Two (R)](((Hidden last)))\n----\n\n[index]\n== Index\n";
-    for mode in ["inline", "class"] {
-        let output = convert_string(
-            input,
-            &[("highlight-css", AttributeValue::String(mode.into()))],
-        )?;
-        assert_eq!(
-            output.contains("class=\"syntax-"),
-            mode == "class",
-            "{mode}: {output}"
-        );
-        assert_eq!(
-            output.contains("style=\"color:"),
-            mode == "inline",
-            "{mode}: {output}"
-        );
-        let (_, catalog) = output
-            .split_once("class=\"indexterms\"")
-            .ok_or("missing index catalog")?;
-        for (number, label) in [
-            (0, "Hidden first"),
-            (1, "One (C)"),
-            (2, "Two (R)"),
-            (3, "Hidden last"),
-        ] {
-            let id = format!("id=\"_indexterm_{number}\"");
-            assert_eq!(output.matches(&id).count(), 1, "{output}");
-            let (_, entry) = catalog
-                .split_once(label)
-                .ok_or("missing registration label")?;
-            let (entry, _) = entry.split_once("</dt>").ok_or("missing index entry end")?;
-            assert!(
-                entry.contains(&format!("href=\"#_indexterm_{number}\"")),
-                "{output}"
-            );
-        }
-        assert!(
-            !output.contains("_indexterm_4"),
-            "unexpected registration: {output}"
-        );
     }
     Ok(())
 }
@@ -1333,24 +1113,6 @@ fn visible_index_typography_survives_missing_theme_fallback() -> Result<(), Erro
             assert!(display.contains(line), "{variant:?}: {output}");
         }
         assert!(output.contains("<b class=\"conum\">(1)</b>"), "{output}");
-    }
-    Ok(())
-}
-
-#[test]
-fn index_catalog_links_resolve_to_unique_occurrences() -> Result<(), Error> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/source/html/embedded/index_placement.adoc");
-    for variant in [HtmlVariant::Standard, HtmlVariant::Semantic] {
-        let output = render_fixture(&path, variant, true)?;
-        let mut links = 0;
-        for tail in output.split("href=\"#_indexterm_").skip(1) {
-            let (number, _) = tail.split_once('"').ok_or("missing link terminator")?;
-            let anchor = format!("id=\"_indexterm_{number}\"");
-            assert_eq!(output.matches(&anchor).count(), 1, "{output}");
-            links += 1;
-        }
-        assert!(links > 0, "the fixture must contain catalog links");
     }
     Ok(())
 }

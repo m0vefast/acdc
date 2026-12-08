@@ -643,18 +643,24 @@ fn sections_and_preamble_are_flat_in_glyph_export() -> Result<(), Error> {
 }
 
 /// Asciidoctor's HTML converter draws an index section's own blocks and no generated
-/// catalog; Glyph's export does the same.
+/// catalog and no index-term anchors, in either output.
 #[test]
-fn no_generated_index_catalog_in_glyph_export() -> Result<(), Error> {
-    let mut with_catalog = 0;
+fn no_generated_index_catalog() -> Result<(), Error> {
+    let mut with_index_section = 0;
     for (path, parsed) in corpus()? {
-        let html = render(parsed.document(), true)?;
-        assert!(!html.contains("class=\"indexterms\"") && !html.contains("class=\"indexletter\""), "{}: {html}", path.display());
-        if render(parsed.document(), false)?.contains("class=\"indexterms\"") {
-            with_catalog += 1;
+        for glyph_export in [true, false] {
+            let html = render(parsed.document(), glyph_export)?;
+            assert!(
+                !html.contains("class=\"indexterms\"") && !html.contains("class=\"indexletter\"") && !html.contains("_indexterm"),
+                "{}: {html}",
+                path.display()
+            );
+        }
+        if std::fs::read_to_string(&path)?.contains("[index]\n") {
+            with_index_section += 1;
         }
     }
-    assert!(with_catalog >= 10, "{with_catalog} documents draw a catalog in standard output");
+    assert!(with_index_section >= 10, "{with_index_section} documents have an index section");
     Ok(())
 }
 

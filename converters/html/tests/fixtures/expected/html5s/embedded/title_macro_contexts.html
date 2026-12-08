@@ -1,118 +1,15 @@
-<section class="doc-section level-1">
-<h2 id="_name">Name</h2>
-<p>title-contexts - verify title macros in nested blocks</p>
-</section>
-<section class="doc-section level-1">
-<h2 id="_synopsis">Synopsis</h2>
-<figure class="listing-block">
-<figcaption>Source title <sup class="footnote-ref" id="_footnoteref_1">[<a href="#_footnote_1" title="View footnote 1" role="doc-noteref">1</a>]</sup></figcaption>
-<pre class="highlight"><code class="language-rust" data-lang="rust">fn main() {}</code></pre>
-</figure>
-<section class="open-block">
-<h6 class="block-title">Open title <sup class="footnote-ref" id="_footnoteref_2">[<a href="#_footnote_2" title="View footnote 2" role="doc-noteref">2</a>]</sup></h6>
-<div class="content">
-<section class="paragraph">
-<h6 class="block-title">Nested title <sup class="footnote-ref" id="_footnoteref_3">[<a href="#_footnote_3" title="View footnote 3" role="doc-noteref">3</a>]</sup></h6>
-<p>Nested paragraph.</p>
-</section>
-</div>
-</section>
-<section class="ulist">
-<h6 class="block-title">List title <sup class="footnote-ref" id="_footnoteref_4">[<a href="#_footnote_4" title="View footnote 4" role="doc-noteref">4</a>]</sup></h6>
-<ul>
-<li>
-List item.<section class="paragraph">
-<h6 class="block-title">Attached title <sup class="footnote-ref" id="_footnoteref_5">[<a href="#_footnote_5" title="View footnote 5" role="doc-noteref">5</a>]</sup></h6>
-<p>Attached paragraph.</p>
-</section>
-</li>
-</ul>
-</section>
-<section class="dlist">
-<h6 class="block-title">Descriptions <sup class="footnote-ref" id="_footnoteref_6">[<a href="#_footnote_6" title="View footnote 6" role="doc-noteref">6</a>]</sup></h6>
-<dl>
-<dt>
-Term</dt>
-<dd>
-Description.</dd>
-</dl>
-</section>
-<div class="table-block">
-<table class="frame-all grid-all stretch">
-<colgroup>
-<col style="width: 100%;">
-</colgroup>
-<tbody>
-<tr>
-<td class="halign-left valign-top"><section id="cell-target" class="paragraph">
-<h6 class="block-title">Cell title <sup class="footnote-ref" id="_footnoteref_7">[<a href="#_footnote_7" title="View footnote 7" role="doc-noteref">7</a>]</sup></h6>
-<p>Cell paragraph.</p>
-</section>
-<section class="footnotes" aria-label="Footnotes" role="doc-endnotes">
-<hr>
-<ol class="footnotes">
-<li class="footnote" id="_footnote_7" role="doc-endnote" value="7">
-Cell title note. <a class="footnote-backref" href="#_footnoteref_7" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-</ol>
-</section>
-</td>
-</tr>
-<tr>
-<td class="halign-left valign-top"><p>Reused cell note <a class="footnote-ref broken" title="Unresolved footnote reference.">[cell]</a> and next <sup class="footnote-ref" id="_footnoteref_8">[<a href="#_footnote_8" title="View footnote 8" role="doc-noteref">8</a>]</sup>.</p>
-<section class="footnotes" aria-label="Footnotes" role="doc-endnotes">
-<hr>
-<ol class="footnotes">
-<li class="footnote" id="_footnote_8" role="doc-endnote" value="8">
-Next cell note. <a class="footnote-backref" href="#_footnoteref_8" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-</ol>
-</section>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<div class="table-block">
-<table class="frame-all grid-all stretch">
-<colgroup>
-<col style="width: 100%;">
-</colgroup>
-<tbody>
-<tr>
-<td class="halign-left valign-top">.Ordinary cell text <sup class="footnote-ref" id="_footnoteref_9">[<a href="#_footnote_9" title="View footnote 9" role="doc-noteref">9</a>]</sup>
+<section class="doc-section level-1"><h2 id="_name">Name</h2><p>title-contexts - verify title macros in nested blocks</p></section>
+<section class="doc-section level-1"><h2 id="_synopsis">Synopsis</h2><figure class="listing-block"><figcaption>Source title <a class="footnote-ref" id="_footnoteref_1" href="#_footnote_1" title="View footnote 1" role="doc-noteref">[1]</a></figcaption>
+<pre class="highlight"><code class="language-rust" data-lang="rust">fn main() {}</code></pre></figure>
+<section class="open-block"><h6 class="block-title">Open title footnote:[Open block title note.]</h6>
+<div class="content"><section class="paragraph"><h6 class="block-title">Nested title <a class="footnote-ref" id="_footnoteref_2" href="#_footnote_2" title="View footnote 2" role="doc-noteref">[2]</a></h6><p>Nested paragraph.</p></section></div></section>
+<section class="ulist"><h6 class="block-title">List title footnote:[List title note.]</h6>
+<ul><li><p>List item.</p><section class="paragraph"><h6 class="block-title">Attached title <a class="footnote-ref" id="_footnoteref_3" href="#_footnote_3" title="View footnote 3" role="doc-noteref">[3]</a></h6><p>Attached paragraph.</p></section></li></ul></section>
+<section class="dlist"><h6 class="block-title">Descriptions footnote:[Description title note.]</h6>
+<dl><dt>Term</dt><dd>Description.</dd></dl></section>
+<div class="table-block"><table class="frame-all grid-all stretch"><colgroup><col style="width: 100%;"></colgroup><tbody><tr><td class="halign-left valign-top"><section class="paragraph" id="cell-target"><h6 class="block-title">Cell title <a class="footnote-ref" id="_footnoteref_4" href="#_footnote_4" title="View footnote 4" role="doc-noteref">[4]</a></h6><p>Cell paragraph.</p></section><section class="footnotes" aria-label="Footnotes" role="doc-endnotes"><hr><ol class="footnotes"><li class="footnote" id="_footnote_4" role="doc-endnote">Cell title note. <a class="footnote-backref" href="#_footnoteref_4" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li></ol></section></td></tr><tr><td class="halign-left valign-top"><p>Reused cell note <a class="footnote-ref broken" title="Unresolved footnote reference.">[cell]</a> and next <a class="footnote-ref" id="_footnoteref_5" href="#_footnote_5" title="View footnote 5" role="doc-noteref">[5]</a>.</p><section class="footnotes" aria-label="Footnotes" role="doc-endnotes"><hr><ol class="footnotes"><li class="footnote" id="_footnote_5" role="doc-endnote">Next cell note. <a class="footnote-backref" href="#_footnoteref_5" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li></ol></section></td></tr></tbody></table></div>
+<div class="table-block"><table class="frame-all grid-all stretch"><colgroup><col style="width: 100%;"></colgroup><tbody><tr><td class="halign-left valign-top">.Ordinary cell text <a class="footnote-ref" id="_footnoteref_6" href="#_footnote_6" title="View footnote 6" role="doc-noteref">[6]</a>
 [example]
-Ordinary cell paragraph.</td>
-</tr>
-</tbody>
-</table>
-</div>
-<section class="doc-section level-2">
-<h3 id="discrete-target">Floating heading <sup class="footnote-ref" id="_footnoteref_10">[<a href="#_footnote_10" title="View footnote 10" role="doc-noteref">10</a>]</sup></h3>
-<p>Outside <sup class="footnote-ref" id="_footnoteref_11">[<a href="#_footnote_11" title="View footnote 11" role="doc-noteref">11</a>]</sup>, <a href="#cell-target">Cell title </a><sup class="footnote-ref">[<a href="#_footnote_7" title="View footnote 7" role="doc-noteref">7</a>]</sup>, and <sup class="footnote-ref">[<a href="#_footnote_1" title="View footnote 1" role="doc-noteref">1</a>]</sup>.</p>
-</section>
-</section>
-<section class="doc-section level-1">
-<h2 id="_index">Index</h2>
-</section>
-<section class="footnotes" aria-label="Footnotes" role="doc-endnotes">
-<hr>
-<ol class="footnotes">
-<li class="footnote" id="_footnote_1" role="doc-endnote">
-Source title note. <a class="footnote-backref" href="#_footnoteref_1" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_2" role="doc-endnote">
-Open block title note. <a class="footnote-backref" href="#_footnoteref_2" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_3" role="doc-endnote">
-Nested title note with <a id="_indexterm_0"></a>Nested note term. <a class="footnote-backref" href="#_footnoteref_3" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_4" role="doc-endnote">
-List title note. <a class="footnote-backref" href="#_footnoteref_4" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_5" role="doc-endnote">
-Attached title note. <a class="footnote-backref" href="#_footnoteref_5" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_6" role="doc-endnote">
-Description title note. <a class="footnote-backref" href="#_footnoteref_6" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_9" role="doc-endnote" value="9">
-Ordinary cell note. <a class="footnote-backref" href="#_footnoteref_9" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_10" role="doc-endnote">
-Floating heading note. <a class="footnote-backref" href="#_footnoteref_10" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-<li class="footnote" id="_footnote_11" role="doc-endnote">
-Final body note. <a class="footnote-backref" href="#_footnoteref_11" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li>
-</ol>
-</section>
+Ordinary cell paragraph.</td></tr></tbody></table></div>
+<section class="doc-section level-2"><h3 id="discrete-target">Floating heading <a class="footnote-ref" id="_footnoteref_7" href="#_footnote_7" title="View footnote 7" role="doc-noteref">[7]</a></h3><p>Outside <a class="footnote-ref" id="_footnoteref_8" href="#_footnote_8" title="View footnote 8" role="doc-noteref">[8]</a>, <a href="#cell-target">Cell title <a class="footnote-ref" id="_footnoteref_4" href="#_footnote_4" title="View footnote 4" role="doc-noteref">[4]</a></a>, and <a class="footnote-ref" href="#_footnote_1" title="View footnote 1" role="doc-noteref">[1]</a>.</p></section></section>
+<section class="doc-section level-1"><h2 id="_index">Index</h2></section><section class="footnotes" aria-label="Footnotes" role="doc-endnotes"><hr><ol class="footnotes"><li class="footnote" id="_footnote_1" role="doc-endnote">Source title note. <a class="footnote-backref" href="#_footnoteref_1" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li><li class="footnote" id="_footnote_2" role="doc-endnote">Nested title note with Nested note term. <a class="footnote-backref" href="#_footnoteref_2" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li><li class="footnote" id="_footnote_3" role="doc-endnote">Attached title note. <a class="footnote-backref" href="#_footnoteref_3" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li><li class="footnote" id="_footnote_6" role="doc-endnote">Ordinary cell note. <a class="footnote-backref" href="#_footnoteref_6" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li><li class="footnote" id="_footnote_7" role="doc-endnote">Floating heading note. <a class="footnote-backref" href="#_footnoteref_7" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li><li class="footnote" id="_footnote_8" role="doc-endnote">Final body note. <a class="footnote-backref" href="#_footnoteref_8" role="doc-backlink" title="Jump to the first occurrence in the text">&#8617;</a></li></ol></section>

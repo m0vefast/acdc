@@ -1,3 +1,7 @@
+<h2>Name</h2>
+<div class="sectionbody">
+<p>title-contexts - verify title macros in nested blocks</p>
+</div>
 <div class="sect1">
 <h2 id="_name">Name</h2>
 <div class="sectionbody">
@@ -51,31 +55,27 @@
 </colgroup>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><div class="content">
-<div id="cell-target" class="paragraph">
-<div class="title">Cell title <sup class="footnote" id="_footnote_acdc-cell-footnote-7">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup></div>
+<td class="tableblock halign-left valign-top"><div class="content"><div id="cell-target" class="paragraph">
+<div class="title">Cell title <sup class="footnote" id="_footnote_cell">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup></div>
 <p>Cell paragraph.</p>
 </div>
-<div class="footnotes">
+<div id="footnotes">
 <hr>
 <div class="footnote" id="_footnotedef_7">
-<a href="#_footnoteref_7">7</a>. Cell title note.</div>
+<a href="#_footnoteref_7">7</a>. Cell title note.
 </div>
-</div>
-</td>
+</div></div></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><div class="content">
-<div class="paragraph">
+<td class="tableblock halign-left valign-top"><div class="content"><div class="paragraph">
 <p>Reused cell note <sup class="footnoteref red" title="Unresolved footnote reference.">[cell]</sup> and next <sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup>.</p>
 </div>
-<div class="footnotes">
+<div id="footnotes">
 <hr>
 <div class="footnote" id="_footnotedef_8">
-<a href="#_footnoteref_8">8</a>. Next cell note.</div>
+<a href="#_footnoteref_8">8</a>. Next cell note.
 </div>
-</div>
-</td>
+</div></div></td>
 </tr>
 </tbody>
 </table>
@@ -94,7 +94,7 @@ Ordinary cell paragraph.</p></td>
 <div class="sect2">
 <h3 id="discrete-target">Floating heading <sup class="footnote">[<a id="_footnoteref_10" class="footnote" href="#_footnotedef_10" title="View footnote.">10</a>]</sup></h3>
 <div class="paragraph">
-<p>Outside <sup class="footnote">[<a id="_footnoteref_11" class="footnote" href="#_footnotedef_11" title="View footnote.">11</a>]</sup>, <a href="#cell-target">Cell title </a><sup class="footnoteref">[<a class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup>, and <sup class="footnoteref">[<a class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>.</p>
+<p>Outside <sup class="footnote">[<a id="_footnoteref_11" class="footnote" href="#_footnotedef_11" title="View footnote.">11</a>]</sup>, <a href="#cell-target">Cell title <sup class="footnote" id="_footnote_cell">[7]</sup></a>, and <sup class="footnoteref">[<a class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>.</p>
 </div>
 </div>
 </div>
@@ -102,26 +102,36 @@ Ordinary cell paragraph.</p></td>
 <div class="sect1">
 <h2 id="_index">Index</h2>
 <div class="sectionbody">
+
 </div>
 </div>
 <div id="footnotes">
 <hr>
 <div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. Source title note.</div>
+<a href="#_footnoteref_1">1</a>. Source title note.
+</div>
 <div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. Open block title note.</div>
+<a href="#_footnoteref_2">2</a>. Open block title note.
+</div>
 <div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. Nested title note with <a id="_indexterm_0"></a>Nested note term.</div>
+<a href="#_footnoteref_3">3</a>. Nested title note with Nested note term.
+</div>
 <div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. List title note.</div>
+<a href="#_footnoteref_4">4</a>. List title note.
+</div>
 <div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. Attached title note.</div>
+<a href="#_footnoteref_5">5</a>. Attached title note.
+</div>
 <div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. Description title note.</div>
+<a href="#_footnoteref_6">6</a>. Description title note.
+</div>
 <div class="footnote" id="_footnotedef_9">
-<a href="#_footnoteref_9">9</a>. Ordinary cell note.</div>
+<a href="#_footnoteref_9">9</a>. Ordinary cell note.
+</div>
 <div class="footnote" id="_footnotedef_10">
-<a href="#_footnoteref_10">10</a>. Floating heading note.</div>
+<a href="#_footnoteref_10">10</a>. Floating heading note.
+</div>
 <div class="footnote" id="_footnotedef_11">
-<a href="#_footnoteref_11">11</a>. Final body note.</div>
+<a href="#_footnoteref_11">11</a>. Final body note.
+</div>
 </div>

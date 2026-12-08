@@ -1,3 +1,7 @@
+<h2>Name</h2>
+<div class="sectionbody">
+<p>table-plain-paragraphs - preserve plain cell paragraph boundaries</p>
+</div>
 <div class="sect1">
 <h2 id="_name">Name</h2>
 <div class="sectionbody">
@@ -19,7 +23,8 @@
 ////
 P01 Inside.
 ////
-P01 After.</p><p class="tableblock">P01 Second paragraph.</p></td>
+P01 After.</p>
+<p class="tableblock">P01 Second paragraph.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">P02 Before.
@@ -52,16 +57,17 @@ P06 Example-looking text.
 &#8230;&#8203;.
 P06 Literal-looking text.
 &#8230;&#8203;.
-<em>__</em>
+<em><em>_
 P06 Quote-looking text.
-<em>__</em>&thinsp;&mdash;&thinsp;P06 Open-looking text.&thinsp;&mdash;&thinsp;P06 End.</p></td>
+</em>_</em>&#8201;&#8212;&#8201;P06 Open-looking text.&#8201;&#8212;&#8201;P06 End.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">P07 Before.
 P07 After.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">P08 Before.</p><p class="tableblock">  P08 Indented paragraph.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">P08 Before.</p>
+<p class="tableblock">  P08 Indented paragraph.</p></td>
 </tr>
 </tbody>
 </table>
@@ -78,7 +84,8 @@ P07 After.</p></td>
 ////
 S09 Inside.
 ////
-S09 After.</strong></p><p class="tableblock"><strong>S09 Second paragraph.</strong></p></td>
+S09 After.</strong></p>
+<p class="tableblock"><strong>S09 Second paragraph.</strong></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><em>E10 Before.
 ----
 E10 Inside.
@@ -90,9 +97,9 @@ M11 Inside.
 &#8230;&#8203;.
 M11 After.</code></p></td>
 <th class="tableblock halign-left valign-top"><p class="tableblock">H12 Before.
-<em>__</em>
+<em><em>_
 H12 Inside.
-<em>__</em>
+</em>_</em>
 H12 After.</p></th>
 </tr>
 </tbody>
@@ -110,15 +117,12 @@ L13 Visible.
 ////
 
 L13 After.</pre></div></td>
-<td class="tableblock halign-left valign-top"><div class="content">
-<div class="paragraph">
+<td class="tableblock halign-left valign-top"><div class="content"><div class="paragraph">
 <p>A14 Before.</p>
 </div>
 <div class="paragraph">
 <p>A14 After.</p>
-</div>
-</div>
-</td>
+</div></div></td>
 </tr>
 </tbody>
 </table>

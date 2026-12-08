@@ -22,7 +22,7 @@ use acdc_parser::{
     ast::{
         AnchorRef, AttributeValueRef, AttributesRef, AutolinkRef, BoldRef, ButtonRef,
         CalloutMarkerRef, ContentRef, CrossReferenceRef, DoubleQuotedSpanRef, ElementIdRef,
-        FootnoteRef, HighlightRef, IconRef, IndexTermRef, IndexTermRelationshipRef, InlineImageRef,
+        FootnoteRef, HighlightRef, IconRef, IndexTermRef, InlineImageRef,
         InlineKind, InlinePassthroughRef, InlineRef, ItalicRef, KeyboardShortcutRef, LinkRef,
         MailtoRef, MenuPathRef, MonospaceRef, PlainRef, RawRef, SingleQuotedSpanRef, StemRef,
         SubscriptRef, SuperscriptRef, TextPartRef, TokensRef, UrlMacroRef, VerbatimRef,
@@ -30,7 +30,7 @@ use acdc_parser::{
 };
 
 use crate::{
-    Error, HtmlVariant, HtmlVisitor, IndexCatalogRelationship, IndexTermLabel, RenderOptions,
+    Error, HtmlVariant, HtmlVisitor, RenderOptions,
     constants::{encode_html_entities, escape_ampersands},
     image::image_link_control_attributes,
     image_helpers::attribute_scalar,
@@ -267,7 +267,7 @@ impl InlineLink {
     }
 }
 
-fn link_label_needs_split(node: InlineRef<'_>, in_reference: bool, index: bool) -> bool {
+fn link_label_needs_split(node: InlineRef<'_>, in_reference: bool) -> bool {
     let children = match node.kind() {
         InlineKind::Footnote(_)
         | InlineKind::Link(_)
@@ -287,7 +287,6 @@ fn link_label_needs_split(node: InlineRef<'_>, in_reference: bool, index: bool) 
         InlineKind::Superscript(n) => n.content(),
         InlineKind::DoubleQuotedSpan(n) => n.content(),
         InlineKind::SingleQuotedSpan(n) => n.content(),
-        InlineKind::IndexTerm(_) if index && !in_reference => return true,
         InlineKind::IndexTerm(n) if n.is_visible() => n.term(),
         InlineKind::Plain(_)
         | InlineKind::Raw(_)
@@ -308,7 +307,7 @@ fn link_label_needs_split(node: InlineRef<'_>, in_reference: bool, index: bool) 
     };
     children
         .inlines()
-        .any(|node| link_label_needs_split(node, in_reference, index))
+        .any(|node| link_label_needs_split(node, in_reference))
 }
 
 impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
@@ -389,11 +388,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         subs: &[Substitution],
     ) -> Result<(), Error> {
         if let Some(mut link) = self.inline_link.take() {
-            if link_label_needs_split(
-                node,
-                self.converter.xref_guard.is_resolving(),
-                self.converter.generate_index(),
-            ) {
+            if link_label_needs_split(node, self.converter.xref_guard.is_resolving()) {
                 link.close(self.writer_mut())?;
                 self.inline_link = Some(link);
                 self.render_inline_node_content(traversal, node, options, subs)?;
@@ -1406,11 +1401,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                     write!(self.writer_mut(), "{}, ", escape_pcdata(&prefix))?;
                 }
                 let split = inlines.inlines().any(|node| {
-                    link_label_needs_split(
-                        node,
-                        self.converter.xref_guard.is_resolving(),
-                        self.converter.generate_index(),
-                    )
+                    link_label_needs_split(node, self.converter.xref_guard.is_resolving())
                 });
                 if split {
                     self.close_inline_link()?;
@@ -1609,57 +1600,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         Ok(String::from_utf8(visitor.into_writer()).map_err(io::Error::other)?)
     }
 
-    pub(crate) fn register_indexterm(
-        &mut self,
-        traversal: &mut TraversalContext<'a>,
-        it: IndexTermRef<'_>,
-        options: &RenderOptions,
-        subs: &[Substitution],
-    ) -> Result<Option<String>, Error> {
-        let it = it.catalog();
-        // Reference and TOC copies are not additional source occurrences.
-        if !options.toc_mode
-            && !self.converter.xref_guard.is_resolving()
-            && self.converter.generate_index()
-        {
-            let primary = self.render_index_term_label(traversal, it.term(), options, subs)?;
-            let secondary = it
-                .secondary()
-                .map(|inlines| self.render_index_term_label(traversal, inlines, options, subs))
-                .transpose()?;
-            let tertiary = it
-                .tertiary()
-                .map(|inlines| self.render_index_term_label(traversal, inlines, options, subs))
-                .transpose()?;
-            let relationship = match it.relationship() {
-                Some(IndexTermRelationshipRef::See { target }) => IndexCatalogRelationship::See(
-                    self.render_index_term_label(traversal, target, options, subs)?,
-                ),
-                Some(IndexTermRelationshipRef::SeeAlso { targets }) => {
-                    IndexCatalogRelationship::SeeAlso(
-                        targets
-                            .iter()
-                            .map(|target| {
-                                self.render_index_term_label(traversal, target, options, subs)
-                            })
-                            .collect::<Result<_, _>>()?,
-                    )
-                }
-                None | Some(_) => IndexCatalogRelationship::None,
-            };
-            let anchor_id = self.converter.clone().add_index_entry(
-                primary,
-                secondary,
-                tertiary,
-                relationship,
-                self.current_section_title.clone(),
-            );
-            return Ok(Some(anchor_id));
-        }
-
-        Ok(None)
-    }
-
+    /// asciidoctor's HTML converter draws an index term as its text (a flow term) or nothing
+    /// (a concealed term); it writes no anchor.
     fn render_indexterm(
         &mut self,
         traversal: &mut TraversalContext<'a>,
@@ -1667,10 +1609,6 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         options: &RenderOptions,
         subs: &[Substitution],
     ) -> Result<(), Error> {
-        if let Some(anchor_id) = self.register_indexterm(traversal, it, options, subs)? {
-            write!(self.writer_mut(), "<a id=\"{anchor_id}\"></a>")?;
-        }
-
         // Flow terms (visible): also output the term text.
         // Concealed terms: no visible text.
         if it.is_visible() {
@@ -1694,34 +1632,6 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             result?;
         }
         Ok(())
-    }
-
-    fn render_index_term_label(
-        &mut self,
-        traversal: &mut TraversalContext<'a>,
-        inlines: ContentRef<'_>,
-        options: &RenderOptions,
-        subs: &[Substitution],
-    ) -> Result<IndexTermLabel, Error> {
-        let mut catalog_options = options.clone();
-        catalog_options.toc_mode = true;
-        catalog_options.inlines_verbatim = false;
-        let mut visitor = HtmlVisitor::new(
-            Vec::new(),
-            Rc::clone(&self.converter),
-            catalog_options,
-            self.diagnostics.reborrow(),
-        );
-        visitor.current_subs = subs.to_vec();
-        visitor.glyph_markers = false;
-        visitor.visit_content(traversal, inlines)?;
-        let html = String::from_utf8(visitor.into_writer()).map_err(io::Error::other)?;
-        Ok(IndexTermLabel {
-            plain: InlineTextTransform::default()
-                .decode_char_refs(true)
-                .content_to_string(inlines),
-            html,
-        })
     }
 }
 

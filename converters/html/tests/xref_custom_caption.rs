@@ -5,11 +5,11 @@ use acdc_parser::{CompatibilityMode, Document, Options as ParserOptions, parse};
 type Error = Box<dyn std::error::Error>;
 
 #[rstest::rstest]
-fn copied_caption_content_keeps_single_ids_and_index_occurrences(
+fn copied_caption_content_keeps_single_ids_without_index_anchors(
     #[values(HtmlVariant::Standard, HtmlVariant::Semantic)] variant: HtmlVariant,
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
 ) -> Result<(), Error> {
-    let source = "= Captions\n:acdc-index:\n\n\
+    let source = "= Captions\n\n\
         Before: xref:target[xrefstyle=short] / xref:target[xrefstyle=full].\n\n\
         [#target,caption='[#caption-mark]*Mark* link:https://example.org[site,id=caption-link] ((Visible)) (((Hidden))) footnote:n[One note]. ']\n\
         .Title\n====\nBody.\n====\n\n\
@@ -43,7 +43,7 @@ fn copied_caption_content_keeps_single_ids_and_index_occurrences(
             "{id}: {output}"
         );
     }
-    assert_eq!(output.matches("id=\"_indexterm_").count(), 2, "{output}");
+    assert!(!output.contains("_indexterm"), "{output}");
     assert!(!output.contains("href=\"#target\"></a>"), "{output}");
     Ok(())
 }

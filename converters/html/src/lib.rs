@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
@@ -11,14 +11,14 @@ use std::{
 use acdc_converters_core::substitutions::TextBoundaries;
 use acdc_converters_core::{
     BackendProfile, Converter as _, Diagnostics, Options, TraversalContext, WarningSource,
-    section::contains_index_section, xref::XrefGuard,
+    xref::XrefGuard,
 };
 
 use acdc_parser::{
     AttributeValue, CaptionKind, DocumentAttributes, Options as ParserOptions, ReferenceTarget,
     Substitution, TocEntry,
     ast::{
-        AttributeValueRef, AttributesRef, ContentRef, DocumentAttributesRef, DocumentRef,
+        AttributeValueRef, AttributesRef, ContentRef, DocumentRef,
         ElementIdRef, InlineRef, SourceRef,
     },
 };
@@ -40,7 +40,6 @@ mod icon;
 mod image;
 mod image_assets;
 mod image_helpers;
-mod index;
 mod inlines;
 mod list;
 mod paragraph;
@@ -126,33 +125,6 @@ impl std::fmt::Display for HtmlVariant {
     }
 }
 
-/// An entry in the index catalog, collected during document traversal.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct IndexTermLabel {
-    plain: String,
-    html: String,
-}
-
-#[derive(Clone, Debug)]
-struct IndexTermEntry {
-    primary: IndexTermLabel,
-    secondary: Option<IndexTermLabel>,
-    tertiary: Option<IndexTermLabel>,
-    relationship: IndexCatalogRelationship,
-    anchor_id: String,
-    /// Plain-text title of the section the term occurs in, used as the
-    /// back-link label. `None` for terms outside any section (e.g. the
-    /// preamble), which fall back to the document title.
-    section_title: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-enum IndexCatalogRelationship {
-    None,
-    See(IndexTermLabel),
-    SeeAlso(Vec<IndexTermLabel>),
-}
-
 #[derive(Clone, Debug)]
 pub struct Converter<'a> {
     options: Options,
@@ -172,13 +144,6 @@ pub struct Converter<'a> {
     figure_counter: Rc<Cell<u32>>,
     /// Fallback counter for listing and source captions the parser did not number.
     listing_counter: Rc<Cell<u32>>,
-    /// Shared counter for generating unique index term anchor IDs.
-    index_term_counter: Rc<Cell<usize>>,
-    index_catalog_counter: Rc<Cell<usize>>,
-    /// Index occurrences collected during rendering, shared by nested visitors.
-    index_entries: Rc<RefCell<Vec<IndexTermEntry>>>,
-    /// Whether the header opts into a catalog and the section hierarchy has a seed.
-    generate_index: bool,
     /// HTML output variant (Standard or Semantic).
     variant: HtmlVariant,
 }
@@ -188,19 +153,6 @@ impl<'a> Converter<'a> {
     #[must_use]
     pub fn document_attributes(&self) -> &DocumentAttributes<'a> {
         self.parser_options.document_attributes()
-    }
-
-    /// Index occurrences collected up to the current rendering position.
-    #[must_use]
-    fn index_entries(&self) -> &Rc<RefCell<Vec<IndexTermEntry>>> {
-        &self.index_entries
-    }
-
-    /// Whether acdc's index catalog should be generated (the `:acdc-index:`
-    /// attribute is set and the document seeds an `[index]` section).
-    #[must_use]
-    fn generate_index(&self) -> bool {
-        self.generate_index
     }
 
     /// Get the HTML output variant.
@@ -241,33 +193,6 @@ impl<'a> Converter<'a> {
         let number = counter.get() + 1;
         counter.set(number);
         number
-    }
-
-    /// Generate a unique anchor ID for an index term and collect the entry,
-    /// recording the section it occurs in for the back-link label.
-    #[must_use]
-    fn add_index_entry(
-        &self,
-        primary: IndexTermLabel,
-        secondary: Option<IndexTermLabel>,
-        tertiary: Option<IndexTermLabel>,
-        relationship: IndexCatalogRelationship,
-        section_title: Option<String>,
-    ) -> String {
-        let count = self.index_term_counter.get();
-        self.index_term_counter.set(count + 1);
-        let anchor_id = format!("_indexterm_{count}");
-
-        self.index_entries.borrow_mut().push(IndexTermEntry {
-            primary,
-            secondary,
-            tertiary,
-            relationship,
-            anchor_id: anchor_id.clone(),
-            section_title,
-        });
-
-        anchor_id
     }
 
     /// Convert a document to HTML, writing to the provided writer.
@@ -311,8 +236,6 @@ impl<'a> Converter<'a> {
             xref_guard: XrefGuard::default(),
             parser_options: ParserOptions::default()
                 .with_document_attributes(document.attributes().into()),
-            generate_index: index_generation_enabled(document.attributes())
-                && contains_index_section(document.blocks()),
             options: self.options.clone(),
             example_counter: Rc::new(Cell::new(
                 document.highest_caption_number(CaptionKind::Example),
@@ -326,9 +249,6 @@ impl<'a> Converter<'a> {
             listing_counter: Rc::new(Cell::new(
                 document.highest_caption_number(CaptionKind::Listing),
             )),
-            index_term_counter: self.index_term_counter.clone(),
-            index_catalog_counter: self.index_catalog_counter.clone(),
-            index_entries: Rc::new(RefCell::new(Vec::new())),
             variant: self.variant,
         }
     }
@@ -445,14 +365,6 @@ const WEBFONTS_DEFAULT: &str = "";
 const STYLESHEET_ADVICE: &str =
     "Check stylesheet paths and filesystem permissions, then rerun the conversion.";
 
-/// Whether acdc's index generation is opted into via the `:acdc-index:`
-/// document attribute. Index generation is an acdc extension over asciidoctor's
-/// html5 backend (see `crate::index`), so it is off unless the author asks for
-/// it. Treated as a boolean attribute: present and not soft-unset (`:!acdc-index:`)
-/// turns it on.
-fn index_generation_enabled<'doc>(attributes: impl Into<DocumentAttributesRef<'doc>>) -> bool {
-    attributes.into().get("acdc-index").is_some()
-}
 
 fn load_css(dark_mode: bool, variant: HtmlVariant) -> &'static str {
     match (variant, dark_mode) {
@@ -641,10 +553,6 @@ impl<'a> Converter<'a> {
             table_counter: Rc::new(Cell::new(0)),
             figure_counter: Rc::new(Cell::new(0)),
             listing_counter: Rc::new(Cell::new(0)),
-            index_term_counter: Rc::new(Cell::new(0)),
-            index_catalog_counter: Rc::new(Cell::new(0)),
-            index_entries: Rc::new(RefCell::new(Vec::new())),
-            generate_index: false,
             variant,
         })
     }
@@ -978,29 +886,6 @@ fn capture_code_inlines<'a, W: std::io::Write>(
                 None,
             )
             .0;
-            // Captured labels register their own terms during rendering. Register
-            // ordinary terms in the same pass, at their displayed byte offsets;
-            // inserting anchors after line decoration can target the line gutter
-            // or split a multiline link.
-            acdc_converters_core::index::visit_index_inlines(
-                std::iter::once(node),
-                &mut |term, term_offset| {
-                    if let Some(id) = visitor.register_indexterm(
-                        traversal,
-                        term,
-                        &RenderOptions::default(),
-                        subs,
-                    )? {
-                        let start = offset + term_offset;
-                        links.push(syntax::HighlightedLink {
-                            range: start..start,
-                            html: format!("<a id=\"{}\"></a>", inlines::escape_attribute(&id)),
-                            outside_spans: false,
-                        });
-                    }
-                    Ok::<(), Error>(())
-                },
-            )?;
             offset += text.len();
         }
     }

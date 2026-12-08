@@ -21,9 +21,10 @@ use crate::{Converter, Error, HtmlVariant, RenderOptions, STYLESDIR_DEFAULT, doc
 
 /// asciidoctor `html5.rb` `generate_manname_section`: a manual page with a purpose draws its
 /// name section after its title, upper case when its first section's title is. A name taken
-/// from the document's own Name section leaves that section where it is written.
-fn manname_section(traversal: &TraversalContext<'_>, doc: DocumentRef<'_>) -> Option<String> {
-    if traversal.doctype().and_then(|value| value.as_str()) != Some("manpage") || doc.manname_from_section() {
+/// from the document's own Name section is drawn here too: `parse_manpage_header` consumed
+/// that section (`name_section` below). Glyph's export draws the written section instead.
+fn manname_section(traversal: &TraversalContext<'_>, doc: DocumentRef<'_>, glyph_export: bool) -> Option<String> {
+    if traversal.doctype().and_then(|value| value.as_str()) != Some("manpage") || (glyph_export && doc.manname_from_section()) {
         return None;
     }
     let attributes = traversal.header();
@@ -32,12 +33,15 @@ fn manname_section(traversal: &TraversalContext<'_>, doc: DocumentRef<'_>) -> Op
         .or_else(|| displayed_attribute_text(attributes, "manname"))
         .unwrap_or_default();
     let mut title = displayed_attribute_text(attributes, "manname-title").unwrap_or_else(|| "Name".to_owned());
-    let first = doc.blocks().find_map(|block| match block.kind() {
-        BlockKind::Section(section) => Some(section.title().map_or_else(String::new, |content| {
-            acdc_converters_core::InlineTextTransform::default().decode_char_refs(true).content_to_string(content)
-        })),
-        _ => None,
-    });
+    let first = doc
+        .blocks()
+        .filter_map(|block| match block.kind() {
+            BlockKind::Section(section) => Some(section.title().map_or_else(String::new, |content| {
+                acdc_converters_core::InlineTextTransform::default().decode_char_refs(true).content_to_string(content)
+            })),
+            _ => None,
+        })
+        .nth(usize::from(doc.manname_from_section()));
     if first.is_some_and(|first| first == first.to_uppercase()) {
         title = title.to_uppercase();
     }
@@ -309,6 +313,8 @@ pub(crate) struct HtmlVisitor<'a, 'd, W: Write> {
     docinfo: DocInfo,
     /// A manual page's name section, drawn after its title (`generate_manname_section`).
     manname_section: Option<String>,
+    /// The written Name section `parse_manpage_header` consumed, still to be passed over.
+    name_section_pending: bool,
     pub(crate) text_boundaries: TextBoundaries,
 }
 
@@ -347,6 +353,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
             inline_link: None,
             docinfo,
             manname_section: None,
+            name_section_pending: false,
             text_boundaries: TextBoundaries::BOTH,
         }
     }
@@ -866,7 +873,11 @@ impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVi
         traversal: &mut TraversalContext<'a>,
         doc: DocumentRef<'a>,
     ) -> Result<(), Self::Error> {
-        self.manname_section = manname_section(traversal, doc);
+        let glyph_export = self.render_options.glyph_export;
+        let section = manname_section(traversal, doc, glyph_export);
+        self.name_section_pending = section.is_some() && doc.manname_from_section();
+        // asciidoctor-html5s draws no name section; its parse consumes the written one all the same.
+        self.manname_section = section.filter(|_| self.converter.variant() == HtmlVariant::Standard);
         let attributes = doc.attributes();
         // In embedded mode, skip the document frame (DOCTYPE, html, head, body)
         if self.render_options.embedded {
@@ -1105,7 +1116,10 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             return Ok(());
         }
         if self.render_options.embedded {
-            // In embedded mode, render the TOC but skip the header chrome
+            // asciidoctor `convert_embedded`: a manual page's name section, then the TOC.
+            if let Some(section) = self.manname_section.take() {
+                write!(self.writer, "{section}")?;
+            }
             self.render_toc(traversal, None, "auto")?;
             return Ok(());
         }
@@ -1132,9 +1146,12 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 write!(self.writer, ": ")?;
                 self.visit_title(traversal, Some(subtitle))?;
             }
-            // asciidoctor `html5.rb` `convert_document`: `#{node.doctitle} Manual Page`.
+            // asciidoctor `html5.rb` `convert_document`: `#{node.doctitle} Manual Page`;
+            // asciidoctor-html5s draws the title alone.
             let doctype = traversal.header().get("doctype").and_then(|value| value.as_str().map(str::to_owned));
-            if doctype.unwrap_or_else(|| self.converter.options.doctype().to_string()) == "manpage" {
+            if self.converter.variant() == HtmlVariant::Standard
+                && doctype.unwrap_or_else(|| self.converter.options.doctype().to_string()) == "manpage"
+            {
                 write!(self.writer, " Manual Page")?;
             }
             writeln!(self.writer, "</h1>")?;
@@ -1220,6 +1237,14 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         traversal: &mut TraversalContext<'a>,
         section: SectionRef<'a>,
     ) -> Result<(), Error> {
+        if std::mem::take(&mut self.name_section_pending) {
+            // `parse_manpage_header` read the Name section's title and first paragraph; what
+            // follows them is body content.
+            for block in section.blocks().skip(1) {
+                traversal.visit_block(self, block)?;
+            }
+            return Ok(());
+        }
         let previous_style = self.section_style.clone();
         let data = section;
         self.section_style = data.style().map(str::to_owned);
