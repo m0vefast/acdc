@@ -41,13 +41,13 @@ fn assert_rejected_fast(src: &str) {
 #[test]
 fn hostile_duplication_with_explicit_cols_is_rejected_before_expansion() {
     assert_rejected_fast("[cols=\"2*\"]\n|===\n999999999*| x\n|===\n");
-    assert_rejected_fast("[cols=\"2*\"]\n|===\n1000001*| x\n|===\n");
+    assert_rejected_fast("[cols=\"2*\"]\n|===\n100001*| x\n|===\n");
 }
 
 #[test]
 fn hostile_duplication_without_cols_is_rejected_before_expansion() {
     assert_rejected_fast("|===\n999999999*| x\n|===\n");
-    assert_rejected_fast("|===\n1000001*| x\n|===\n");
+    assert_rejected_fast("|===\n100001*| x\n|===\n");
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::{
     DelimitedBlockType, DocumentAttribute, DocumentAttributeAssignment, Error, HorizontalAlignment,
     InlineNode, Location, Paragraph, Table, TableCell, TablePresentation, TableRow, Verbatim,
     VerticalAlignment, Warning, WarningKind,
-    blocks::table::{CellSpecifier, MAX_REQUESTED_CELLS, TableFormat},
+    blocks::table::{CellSpecifier, MAX_TABLE_CELLS, TableFormat},
     grammar::{
         ParserState,
         document::{content_origin::ContentOrigin, delimited::check_delimiters},
@@ -260,13 +260,13 @@ pub(super) fn parse_table_block_impl<'input>(
         if count_only {
             // A count past what fits is no count: the rows give it.
             let count = cols.parse::<usize>().unwrap_or(0);
-            if count > MAX_REQUESTED_CELLS {
+            if count > MAX_TABLE_CELLS {
                 return Err(table_limit_error(
                     state,
                     table_location.clone(),
                     "column count",
                     count,
-                    MAX_REQUESTED_CELLS,
+                    MAX_TABLE_CELLS,
                 ));
             }
             specs.resize(count, ColumnFormat::default());
@@ -292,13 +292,13 @@ pub(super) fn parse_table_block_impl<'input>(
                     ));
                 }
                 let column_count = specs.len().saturating_add(multiplier);
-                if column_count > MAX_REQUESTED_CELLS {
+                if column_count > MAX_TABLE_CELLS {
                     return Err(table_limit_error(
                         state,
                         table_location.clone(),
                         "column count",
                         column_count,
-                        MAX_REQUESTED_CELLS,
+                        MAX_TABLE_CELLS,
                     ));
                 }
                 specs.extend(std::iter::repeat_n(spec, multiplier));

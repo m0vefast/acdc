@@ -144,9 +144,9 @@ fn column_count_and_record_boundaries_follow_the_complete_value(
 }
 
 #[rstest::rstest]
-#[case("1000001")]
-#[case("1000001*a")]
-#[case("500000*a,500001*a")]
+#[case("100001")]
+#[case("100001*a")]
+#[case("50000*a,50001*a")]
 fn complete_counts_still_obey_the_resource_limit(
     #[case] cols: &str,
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
@@ -159,7 +159,7 @@ fn complete_counts_still_obey_the_resource_limit(
     .err()
     .ok_or("column limit error")?;
     assert!(
-        error.to_string().contains("exceeds the maximum of 1000000"),
+        error.to_string().contains("exceeds the maximum of 100000"),
         "{error}"
     );
     Ok(())
