@@ -1,9 +1,8 @@
 use crate::{ColumnStyle, HorizontalAlignment, Table, VerticalAlignment};
 
-/// The most cells a number the author writes (`cols`, `k*`, a span, a copy count) may ask for.
-/// Rows and cells written in the source have no bound, as in asciidoctor; a written number has
-/// nothing in the source behind it, so past this it is refused rather than run out of memory.
-pub(crate) const MAX_REQUESTED_CELLS: usize = 1_000_000;
+/// The most cells a table may hold: the cells written and the ones its numbers (`cols`, `k*`,
+/// a span, a copy count) ask for, together. Rows and columns have no bound of their own.
+pub(crate) const MAX_TABLE_CELLS: usize = 100_000;
 
 /// A cell part with its unescaped content and original start position.
 struct CellPart {
@@ -870,23 +869,22 @@ fn first_row_column_count(cells: &[ParsedCell], text: &str, base_offset: usize, 
 }
 
 fn validate_cell_specifiers(cells: &[ParsedCell]) -> Result<(), TableLimitViolation> {
-    // The grid positions the table's numbers ask for beyond the cells written.
-    let mut requested_cells: usize = 0;
+    let mut table_cells: usize = 0;
     for cell in cells {
         for (resource, requested) in [
             ("column span", cell.spec.colspan),
             ("row span", cell.spec.rowspan),
             ("cell duplication", cell.spec.duplication_count),
         ] {
-            if requested > MAX_REQUESTED_CELLS {
-                return Err(TableLimitViolation::new(resource, requested, MAX_REQUESTED_CELLS, cell.start, cell.end));
+            if requested > MAX_TABLE_CELLS {
+                return Err(TableLimitViolation::new(resource, requested, MAX_TABLE_CELLS, cell.start, cell.end));
             }
         }
         let copies = if cell.spec.is_duplication { cell.spec.duplication_count } else { 1 };
         let area = copies.saturating_mul(cell.spec.colspan.max(1)).saturating_mul(cell.spec.rowspan.max(1));
-        requested_cells = requested_cells.saturating_add(area.saturating_sub(1));
-        if requested_cells > MAX_REQUESTED_CELLS {
-            return Err(TableLimitViolation::new("cell count", requested_cells, MAX_REQUESTED_CELLS, cell.start, cell.end));
+        table_cells = table_cells.saturating_add(area);
+        if table_cells > MAX_TABLE_CELLS {
+            return Err(TableLimitViolation::new("cell count", table_cells, MAX_TABLE_CELLS, cell.start, cell.end));
         }
     }
     Ok(())
@@ -1045,7 +1043,9 @@ impl Table<'_> {
         // (asciidoctor `ParserContext#close_cell`), as PSV cells do.
         let by_column_count = |records: Vec<Vec<ParsedCell>>, dropped: &mut Drops| {
             let ncols = ncols.filter(|&n| n > 0).unwrap_or_else(|| records.first().map_or(1, Vec::len));
-            Ok(group_cells_into_rows(records.into_iter().flatten().collect(), ncols, dropped))
+            let cells: Vec<ParsedCell> = records.into_iter().flatten().collect();
+            validate_cell_specifiers(&cells)?;
+            Ok(group_cells_into_rows(cells, ncols, dropped))
         };
         if let (TableFormat::Csv, &[delimiter]) = (format, separator.as_bytes()) {
             let records = Self::parse_csv_rows_with_positions(
@@ -1092,11 +1092,11 @@ impl Table<'_> {
         let ncols = ncols
             .filter(|&n| n > 0)
             .unwrap_or_else(|| first_row_column_count(&cells, text, base_offset, separator));
-        if ncols > MAX_REQUESTED_CELLS {
+        if ncols > MAX_TABLE_CELLS {
             return Err(TableLimitViolation::new(
                 "column count",
                 ncols,
-                MAX_REQUESTED_CELLS,
+                MAX_TABLE_CELLS,
                 base_offset,
                 base_offset,
             ));

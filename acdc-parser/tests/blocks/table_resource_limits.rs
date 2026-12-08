@@ -1,7 +1,6 @@
-//! Rows and cells written in the source have no bound, as in asciidoctor. A number the author
-//! writes (`cols`, `k*`, a span, a copy count) asks for cells with nothing in the source behind
-//! them; past a million it is refused with a located error rather than run out of memory
-//! (Glyph DECISIONS D685).
+//! A table holds at most 100,000 cells: the cells written and the ones its numbers (`cols`,
+//! `k*`, a span, a copy count) ask for, together. Rows and columns have no bound of their own
+//! (Glyph DECISIONS D688). Past it the document is refused with a located error.
 
 use std::error::Error as StdError;
 
@@ -52,11 +51,11 @@ fn csv_table_with_columns(columns: usize) -> String {
 }
 
 #[test]
-fn column_multiplier_reads_past_one_hundred_and_refuses_past_a_million() -> TestResult {
+fn column_multiplier_reads_past_one_hundred_and_refuses_past_the_cell_bound() -> TestResult {
     assert_eq!(table_shape("[cols=\"101*\"]\n|===\n101*| A\n|===\n")?, (101, vec![101]));
     assert_table_limit(
-        "[cols=\"1000001*\"]\n|===\n| A\n|===\n",
-        "table column count request of 1000001 exceeds the maximum of 1000000",
+        "[cols=\"100001*\"]\n|===\n| A\n|===\n",
+        "table column count request of 100001 exceeds the maximum of 100000",
         2,
     )
 }
@@ -70,27 +69,27 @@ fn overflowing_column_multiplier_is_no_spec() -> TestResult {
 }
 
 #[test]
-fn cell_duplication_reads_past_one_hundred_and_refuses_past_a_million() -> TestResult {
+fn cell_duplication_reads_past_one_hundred_and_refuses_past_the_cell_bound() -> TestResult {
     assert_eq!(table_shape("|===\n101*| Same\n|===\n")?, (0, vec![101]));
     assert_table_limit(
-        "|===\n1000001*| Same\n|===\n",
-        "table cell duplication request of 1000001 exceeds the maximum of 1000000",
+        "|===\n100001*| Same\n|===\n",
+        "table cell duplication request of 100001 exceeds the maximum of 100000",
         2,
     )
 }
 
 #[test]
-fn column_span_reads_past_one_hundred_and_refuses_past_a_million() -> TestResult {
+fn column_span_reads_past_one_hundred_and_refuses_past_the_cell_bound() -> TestResult {
     assert_eq!(table_shape("|===\n101+| Spans\n|===\n")?, (0, vec![1]));
     assert_table_limit(
-        "|===\n1000001+| Too wide\n|===\n",
-        "table column span request of 1000001 exceeds the maximum of 1000000",
+        "|===\n100001+| Too wide\n|===\n",
+        "table column span request of 100001 exceeds the maximum of 100000",
         2,
     )
 }
 
 #[test]
-fn row_span_reads_past_one_thousand_and_refuses_past_a_million() -> TestResult {
+fn row_span_reads_past_one_thousand_and_refuses_past_the_cell_bound() -> TestResult {
     let mut tall = String::from("[cols=\"2*\"]\n|===\n.1001+| Spans | b0\n");
     for r in 1..1001 {
         tall.push_str(&format!("| b{r}\n"));
@@ -98,24 +97,40 @@ fn row_span_reads_past_one_thousand_and_refuses_past_a_million() -> TestResult {
     tall.push_str("|===\n");
     assert_eq!(table_shape(&tall)?, (2, [vec![2], vec![1; 1000]].concat()));
     assert_table_limit(
-        "|===\n.1000001+| Too tall\n|===\n",
-        "table row span request of 1000001 exceeds the maximum of 1000000",
+        "|===\n.100001+| Too tall\n|===\n",
+        "table row span request of 100001 exceeds the maximum of 100000",
         2,
     )
 }
 
 #[test]
-fn spans_and_copies_together_refused_past_a_million_cells() -> TestResult {
+fn spans_and_copies_together_refused_past_the_cell_bound() -> TestResult {
     assert_table_limit(
-        "|===\n1000.1001+| Too big\n|===\n",
-        "table cell count request of 1000999 exceeds the maximum of 1000000",
+        "|===\n317.317+| Too big\n|===\n",
+        "table cell count request of 100489 exceeds the maximum of 100000",
         2,
     )?;
     assert_table_limit(
-        "|===\n600000*| a\n400003*| b\n|===\n",
-        "table cell count request of 1000001 exceeds the maximum of 1000000",
+        "|===\n60000*| a\n40001*| b\n|===\n",
+        "table cell count request of 100001 exceeds the maximum of 100000",
         3,
     )
+}
+
+#[test]
+fn written_cells_count_toward_the_cell_bound() -> TestResult {
+    assert_table_limit(
+        &psv_table_with_rows(1_001, 100, "100*| Same"),
+        "table cell count request of 100100 exceeds the maximum of 100000",
+        1003,
+    )?;
+    let mut csv = String::from(",===\n");
+    for _ in 0..1_001 {
+        csv.push_str(&["cell"; 100].join(","));
+        csv.push('\n');
+    }
+    csv.push_str(",===\n");
+    assert_table_limit(&csv, "table cell count request of 100001 exceeds the maximum of 100000", 1002)
 }
 
 #[test]
@@ -131,7 +146,7 @@ fn csv_row_reads_every_column_past_one_hundred() -> TestResult {
 }
 
 #[test]
-fn table_reads_one_hundred_thousand_cells() -> TestResult {
+fn table_accepts_the_full_one_hundred_thousand_cell_boundary() -> TestResult {
     assert_eq!(table_shape(&psv_table_with_rows(1_000, 100, "100*| Same"))?, (100, vec![100; 1_000]));
     Ok(())
 }
