@@ -274,8 +274,9 @@ fn fence_near(text: &str, at: usize, end: usize, following: bool) -> bool {
 
 /// Whether `new`, the whole HTML of this parse, draws what `old` (the frame's) drew outside
 /// `allowed`, each marker's place moved by `edit`: the units kept beside the window are drawn as
-/// they were.
-fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range<usize>) -> bool {
+/// they were. A marker number is a place in the text the parser read (`input_byte` takes it to
+/// the source, whose bytes `edit` counts): `old_at` and `new_at` take each side's there.
+fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range<usize>, old_at: &dyn Fn(usize) -> usize, new_at: &dyn Fn(usize) -> usize) -> bool {
     // The footnotes list is kept entry by entry (`Note`).
     let body = |html: &str| html.find("<!--F ").unwrap_or(html.len());
     let (old, new) = (&old[..body(old)], &new[..body(new)]);
@@ -311,7 +312,7 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
             while p < x.len() && q < y.len() {
                 if x[p].is_ascii_digit() && x[p - 1] == b' ' && y[q].is_ascii_digit() && y[q - 1] == b' ' {
                     let ((m, pe), (k, qe)) = (number(x, p), number(y, q));
-                    if m.and_then(|m| place(m, false, false)) != k || k.is_none() {
+                    if m.and_then(|m| place(old_at(m), false, false)) != k.map(new_at) || k.is_none() {
                         return false;
                     }
                     (p, q) = (pe, qe);
@@ -323,14 +324,14 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
             }
             return p == x.len() && q == y.len();
         }
-        let mut numbers = inner(x).split(' ').filter_map(|p| p.parse::<usize>().ok());
+        let mut numbers = inner(x).split(' ').filter_map(|p| p.parse::<usize>().ok()).map(old_at);
         let holder = matches!((numbers.next(), numbers.next()), (Some(s), Some(e)) if s <= edit.at && e >= edit.old_end);
         let (mut xs, mut ys) = (inner(x).split(' '), inner(y).split(' '));
         loop {
             match (xs.next(), ys.next()) {
                 (None, None) => break true,
                 (Some(p), Some(q)) => match (p.parse::<usize>(), q.parse::<usize>()) {
-                    (Ok(m), Ok(k)) if place(m, before, holder) == Some(k) => {}
+                    (Ok(m), Ok(k)) if place(old_at(m), before, holder) == Some(new_at(k)) => {}
                     (Err(_), Err(_)) if p == q => {}
                     _ => break false,
                 },
@@ -354,14 +355,15 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
             while !new.is_char_boundary(j + k) {
                 k -= 1;
             }
-            // After the window a marker with a place left as it was is one the edit did not move.
-            if !before && shift != 0 {
+            // After the window a marker written the same stands where the edit moved it only when
+            // each side reads its number at the place the edit moved it to.
+            if !before {
                 let run = &new[j..j + k];
                 let mut from = 0;
                 while let Some(open) = run[from..].find("<!--").map(|at| at + from) {
                     let Some(close) = run[open..].find("-->").map(|at| open + at + 3) else { break };
                     let c = &run[open..close];
-                    if ours(c) && inner(c).split(' ').any(|p| p.parse::<usize>().is_ok()) {
+                    if ours(c) && inner(c).split(' ').filter_map(|p| p.parse::<usize>().ok()).any(|m| place(old_at(m), false, false) != Some(new_at(m))) {
                         return None;
                     }
                     from = close;
@@ -392,21 +394,23 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
     };
     let b0 = allowed.end;
     let back = |k: usize| if k >= edit.new_end { Some(k.saturating_add_signed(-shift)) } else { (k <= edit.at).then_some(k) };
-    let mut marker = String::from("<!--");
-    for (n, part) in inner(&new[b0..b1]).split(' ').enumerate() {
-        if n > 0 {
-            marker.push(' ');
+    // A marker's parts, each number the source place it stands for.
+    let parts = |c: &str, at: &dyn Fn(usize) -> Option<usize>| -> Option<Vec<String>> {
+        inner(c).split(' ').map(|part| match part.parse::<usize>() {
+            Ok(k) => at(k).map(|k| k.to_string()),
+            Err(_) => Some(part.to_string()),
+        }).collect()
+    };
+    let Some(marker) = parts(&new[b0..b1], &|k| back(new_at(k))) else { return false };
+    let mut from = i;
+    let start = loop {
+        let Some(open) = old.get(from..).and_then(|rest| rest.find("<!--")).map(|at| at + from) else { return false };
+        let Some(close) = old[open..].find("-->").map(|at| open + at + 3) else { return false };
+        if parts(&old[open..close], &|m| Some(old_at(m))).as_ref() == Some(&marker) {
+            break open;
         }
-        match part.parse::<usize>() {
-            Ok(k) => match back(k) {
-                Some(k) => marker.push_str(&k.to_string()),
-                None => return false,
-            },
-            Err(_) => marker.push_str(part),
-        }
-    }
-    marker.push_str("-->");
-    let Some(start) = old.get(i..).and_then(|rest| rest.find(&marker)).map(|at| at + i) else { return false };
+        from = close;
+    };
     walk(start, allowed.end, new.len(), false) == Some(old.len())
 }
 
@@ -1902,7 +1906,9 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     }
     // Until every state a unit reads across others has its own check here (D690), the whole
     // HTML vouches that the units kept beside the window are drawn as they were.
-    if !drawn_outside_same(&base.html, html, edit, drawn) {
+    let was = acdc_parser::SourcePositions::new(&base.text);
+    let now = context.places.positions;
+    if !drawn_outside_same(&base.html, html, edit, drawn, &|m| was.input_byte(m), &|k| now.input_byte(k)) {
         return Ok(Err("drawn outside"));
     }
     Ok(Ok(Near { edit, at: a, gone: b - a, units }))
@@ -2734,7 +2740,8 @@ mod tests {
             for (a, first) in top.iter().enumerate() {
                 for b in a..top.len() {
                     let span = first.open.at.start..top.get(b + 1).map_or(html.len(), |next| next.open.at.start);
-                    if !drawn_outside_same(&html, &html, still, span.clone()) {
+                    let positions = acdc_parser::SourcePositions::new(source);
+                    if !drawn_outside_same(&html, &html, still, span.clone(), &|m| positions.input_byte(m), &|k| positions.input_byte(k)) {
                         refused.push(format!("doc {n} {span:?} of {}", html.len()));
                     }
                     checked += 1;
@@ -2743,6 +2750,47 @@ mod tests {
         }
         assert!(refused.is_empty(), "{} of {checked} spans refused: {:?}", refused.len(), refused.iter().take(10).collect::<Vec<_>>());
         assert!(checked > 10_000, "fixture control: spans checked {checked}");
+        Ok(())
+    }
+
+    /// The whole-page check refuses a keystroke only for a unit drawn otherwise beside it: when
+    /// the full frames before and after differ in the unit holding the edit alone, it stands.
+    #[test]
+    fn the_whole_page_check_refuses_only_a_unit_drawn_otherwise_beside_the_edit() -> TestResult {
+        let mut wrong: Vec<String> = Vec::new();
+        let mut alone = 0;
+        for (n, original) in corpus().iter().enumerate() {
+            let key = format!("beside-{n}");
+            let mut rng = Lcg(n as u64 + 1);
+            let mut text = original.clone();
+            let Ok(first) = run(&text, &key, None, 0) else { continue };
+            let mut shown = first;
+            for tick in 1..=30u32 {
+                let was = text.clone();
+                let kind;
+                (text, kind) = edit(&text, &mut rng);
+                let changed = edit_between(&was, &text);
+                let Ok(fresh) = run(&text, &format!("bfresh-{n}-{tick}"), None, 0) else { break };
+                let incremental = run(&text, &key, Some(tick - 1), tick)?;
+                let (old, new) = (full_units(&shown)?, full_units(&fresh)?);
+                let at = text[..changed.at].encode_utf16().count();
+                let starts: Vec<Option<usize>> = fresh.units.iter().map(|u| match u {
+                    Unit::Changed { start, .. } => *start,
+                    Unit::Kept { .. } => None,
+                }).collect();
+                let differ: Vec<usize> = (0..new.len()).filter(|&i| old.get(i).is_none_or(|o| relative_key(&o.html) != relative_key(&new[i].html))).collect();
+                let holds = |i: usize| starts[i].is_some_and(|s| s <= at) && starts.get(i + 1).copied().flatten().is_none_or(|next| at < next);
+                if old.len() == new.len() && differ.len() == 1 && holds(differ[0]) {
+                    alone += 1;
+                    if incremental.whole_because == Some("drawn outside") {
+                        wrong.push(format!("doc {n} tick {tick} {}: {:?} -> {:?}", EDIT_KINDS[kind], &was[changed.at..changed.old_end], &text[changed.at..changed.new_end]));
+                    }
+                }
+                shown = fresh;
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {alone} keystrokes changing their own unit alone refused by the whole-page check:\n{}", wrong.len(), wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+        assert!(alone > 1000, "fixture control: keystrokes changing their own unit alone {alone}");
         Ok(())
     }
 
