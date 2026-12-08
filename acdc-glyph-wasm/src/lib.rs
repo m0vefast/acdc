@@ -1355,10 +1355,12 @@ pub fn lint_document(doc_key: &str, tick: u32, source: &str) -> Result<JsValue, 
 /// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
 /// - `doc_key`: names the document, so a frame of another document is never a base.
 ///
-/// Returns `{ ok: true, full, units, document, header, lists, warnings, ms }` and the
+/// Returns `{ ok: true, full, units, near, document, header, lists, warnings, ms }` and the
 /// fields a whole parse answers beside its tree (`document_fields`), each unit
-/// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html }`, each list
-/// `[first, end)` unit indices; or `{ ok: false, error }`.
+/// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html, start }`, each list
+/// `[first, end)` unit indices; or `{ ok: false, error }`. With `near` (`{ at, gone, shift }`)
+/// `units` are only those standing in place of the base frame's `at..at + gone`: every unit
+/// before them is the frame's, every one after the frame's moved `shift` when it has a start.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn compose_document(
@@ -1382,18 +1384,22 @@ pub fn compose_document(
     let input = compose::ComposeInput { source, file: file.as_deref(), doc_key, base_tick, tick };
     match compose::compose(&input, builder) {
         Ok(composed) => {
+            let sent = composed.near.map_or(0..composed.units.len(), |near| near.at..near.at + near.made);
             let units: Vec<serde_json::Value> = composed
                 .units
                 .into_iter()
+                .skip(sent.start)
+                .take(sent.len())
                 .map(|unit| match unit {
                     compose::Unit::Kept { index, from, start } => {
                         serde_json::json!({ "index": index, "kept": true, "from": from, "start": start })
                     }
-                    compose::Unit::Changed { index, tree, html } => {
-                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html })
+                    compose::Unit::Changed { index, tree, html, start } => {
+                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html, "start": start })
                     }
                 })
                 .collect();
+            let near = composed.near.map(|near| serde_json::json!({ "at": near.at, "gone": near.gone, "shift": near.shift }));
             let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
             let footnotes: Vec<serde_json::Value> = composed
                 .footnotes
@@ -1410,6 +1416,7 @@ pub fn compose_document(
                 ("ok", serde_json::Value::Bool(true)),
                 ("full", serde_json::Value::Bool(composed.full)),
                 ("units", serde_json::Value::Array(units)),
+                ("near", near.unwrap_or(serde_json::Value::Null)),
                 ("document", composed.document),
                 ("header", serde_json::json!(composed.header)),
                 ("lists", serde_json::json!(lists)),

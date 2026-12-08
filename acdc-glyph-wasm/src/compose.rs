@@ -28,7 +28,19 @@ pub enum Unit {
     /// Unchanged since the base frame: the page reuses that frame's unit `from`,
     /// which now starts at UTF-16 offset `start` (`None` for included content).
     Kept { index: usize, from: usize, start: Option<usize> },
-    Changed { index: usize, tree: Value, html: String },
+    /// `start`: where the unit starts (UTF-16), `None` for included content.
+    Changed { index: usize, tree: Value, html: String, start: Option<usize> },
+}
+
+/// A composition of only the units an edit touched: the base frame's units `at..at + gone`
+/// replaced by `units[at..at + made]`, every one before them kept where it stood and every one
+/// after kept, moved `shift` UTF-16 units when it has a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NearSpan {
+    pub at: usize,
+    pub gone: usize,
+    pub made: usize,
+    pub shift: isize,
 }
 
 /// One entry of the footnotes list, in number order.
@@ -65,6 +77,8 @@ pub struct Composed {
     pub work: Vec<(&'static str, usize)>,
     /// Why this compose made every unit again rather than only those its edit touched.
     pub whole_because: Option<&'static str>,
+    /// Set when only the units an edit touched were composed.
+    pub near: Option<NearSpan>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -325,10 +339,11 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let mut drawn = 0;
     let mut draw = |unit: RawUnit, index: usize| -> Result<Unit, String> {
         drawn += 1;
+        let start = unit.seen.start;
         let (html, tree) = unit.drawn(&annotations, &positions)?;
-        Ok(Unit::Changed { index, tree, html })
+        Ok(Unit::Changed { index, tree, html, start })
     };
-    let (units, seen, after, placed) = match (near, &base) {
+    let (units, seen, after, placed, near_span) = match (near, &base) {
         (Some(near), Some(base)) => {
             let old = &base.units;
             let shift16 = length.cast_signed() - base.length.cast_signed();
@@ -355,7 +370,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
                 units.push(Unit::Kept { index: near.at + made + k, from: near.at + near.gone + k, start: moved.start });
                 seen.push(moved);
             }
-            (units, seen, base.after, true)
+            let span = NearSpan { at: near.at, gone: near.gone, made, shift: shift16 };
+            (units, seen, base.after, true, Some(span))
         }
         _ => {
             context.attributes = (0, 0);
@@ -374,7 +390,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
                     None => draw(unit, index),
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            (units, seen, context.attributes, placed)
+            (units, seen, context.attributes, placed, None)
         }
     };
     let full = base.is_none();
@@ -446,7 +462,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         ("rows", rows_made),
         ("lines", input.source.len()),
     ];
-    Ok(Composed { full, units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because })
+    Ok(Composed { full, units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because, near: near_span })
 }
 
 /// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
@@ -2016,7 +2032,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(at, unit)| match unit {
-                Unit::Changed { index, tree, html } if *index == at => Ok(FullUnit { html: html.clone(), tree: tree.clone() }),
+                Unit::Changed { index, tree, html, .. } if *index == at => Ok(FullUnit { html: html.clone(), tree: tree.clone() }),
                 Unit::Kept { index, from, .. } if *index == at => {
                     previous.get(*from).cloned().ok_or_else(|| format!("kept unit {at} from {from} past {}", previous.len()))
                 }
@@ -2085,6 +2101,27 @@ mod tests {
                         && *start != unit_start(&full[*index].tree, &positions)
                     {
                         return Err(format!("doc {n} tick {tick}: kept unit {index} starts at {start:?}, full says {:?}", unit_start(&full[*index].tree, &positions)));
+                    }
+                }
+                // The page holds only the units of the near window (`compose_document` `near`):
+                // every other is the frame's, after the window moved by `shift` when it has a start.
+                if let Some(span) = incremental.near {
+                    let was_positions = acdc_parser::SourcePositions::new(&was);
+                    let was_start = |k: usize| shown.get(k).and_then(|u| unit_start(&u.tree, &was_positions));
+                    for (index, unit) in incremental.units.iter().enumerate() {
+                        let expected = if index < span.at {
+                            Some((index, was_start(index)))
+                        } else if index >= span.at + span.made {
+                            let from = index - span.made + span.gone;
+                            Some((from, was_start(from).map(|s| s.saturating_add_signed(span.shift))))
+                        } else {
+                            None
+                        };
+                        if let Some((from, start)) = expected
+                            && !matches!(unit, Unit::Kept { from: f, start: s, .. } if *f == from && *s == start)
+                        {
+                            return Err(format!("doc {n} tick {tick}: unit {index} outside the near window {span:?} is {unit:?}, the page takes the frame's {from} at {start:?}\n{edit_note}\n{text}"));
+                        }
                     }
                 }
                 assert_eq!(incremental.document, fresh.document);
