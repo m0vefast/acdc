@@ -356,7 +356,7 @@ fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Valu
 /// `marker`, and `attributeReference: true` on each inline standing for an attribute reference.
 struct Early<'a> {
     provenance: &'a Provenance,
-    blocks: &'a [(&'a str, &'a HashMap<SpanKey, String>)],
+    blocks: &'a [(&'static str, HashMap<SpanKey, String>)],
     guards: &'a HashMap<SpanKey, (usize, usize)>,
     media: &'a HashMap<SpanKey, serde_json::Value>,
     markers: &'a HashMap<SpanKey, serde_json::Value>,
@@ -979,52 +979,119 @@ fn document_envelope(
 /// media, markers, attribute references, table cell spans, unread includes) and
 /// UTF-16 offsets into `source`.
 pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> Result<serde_json::Value, String> {
-    let mut json = acdc_parser::with_include_lines(|| serde_json::to_value(result.document()))
-        .map_err(|e| format!("serialize document: {e}"))?;
-    let provenance = provenance(
-        result.document().content_occurrences().map(ContentFieldRef::content),
-        Some(result.document().references()),
-    );
-    let document = result.document();
-    let (numbering_classes, numbering_types) = ordered_list_numbering(document);
-    let media = media_targets(document).map_err(|e| format!("media: {e}"))?;
-    let early = Early {
-        provenance: &provenance,
-        blocks: &[
-            ("captionPrefix", &caption_prefixes(document)),
-            ("sectionNumber", &section_numbers(document)),
-            ("numberingClass", &numbering_classes),
-            ("numberingType", &numbering_types),
-            ("sectionKind", &section_kinds(document)),
-            ("sectionLevel", &section_levels(document)),
-        ],
-        guards: &callout_guards(document),
-        media: &media,
-        markers: &block_markers(document),
-        attribute_references: &attribute_reference_nodes(document),
-    };
-    annotate_unset_attributes(&mut json, document);
-    annotate_early(&mut json, &early, true);
-    // Where a manual page's name came from: `manname-id` says it only when the Name
-    // section has an id.
-    if document.manname_from_section()
-        && let Some(object) = json.as_object_mut()
-    {
-        object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
-    }
-    if let Some(object) = json.as_object_mut() {
-        object.insert("bodyEnd".into(), body_end_attributes(document));
-    }
+    let mut json = serialized_document(result)?;
     let positions = acdc_parser::SourcePositions::new(source);
-    let late = Late {
-        cells: &table_cell_locations(document),
-        doc_attrs: &block_attributes(document),
-        source,
-        directives: result.include_directives(),
-        positions: &positions,
-    };
-    annotate_late(&mut json, &late)?;
+    let annotations = Annotations::of(result, source, &positions)?;
+    annotations.annotate_document(&mut json, result.document())?;
     Ok(json)
+}
+
+/// The parser's serialized tree, before any annotation.
+pub(crate) fn serialized_document(result: &acdc_parser::ParseResult) -> Result<serde_json::Value, String> {
+    acdc_parser::with_include_lines(|| serde_json::to_value(result.document())).map_err(|e| format!("serialize document: {e}"))
+}
+
+/// What the page's annotations write, by where each node stands, for the whole document: any
+/// subtree of the serialized tree is annotated as it is in the whole.
+pub(crate) struct Annotations<'a> {
+    provenance: Provenance,
+    blocks: [(&'static str, HashMap<SpanKey, String>); 6],
+    guards: HashMap<SpanKey, (usize, usize)>,
+    media: HashMap<SpanKey, serde_json::Value>,
+    markers: HashMap<SpanKey, serde_json::Value>,
+    attribute_references: HashSet<SpanKey>,
+    cells: HashMap<SpanKey, TableExtra>,
+    doc_attrs: HashMap<SpanKey, serde_json::Value>,
+    /// Every place any of the above names.
+    pub(crate) noted: HashSet<SpanKey>,
+    source: &'a str,
+    directives: &'a [acdc_parser::IncludeDirective],
+    positions: &'a acdc_parser::SourcePositions<'a>,
+}
+
+impl<'a> Annotations<'a> {
+    pub(crate) fn of(result: &'a acdc_parser::ParseResult, source: &'a str, positions: &'a acdc_parser::SourcePositions<'a>) -> Result<Self, String> {
+        let document = result.document();
+        let (numbering_classes, numbering_types) = ordered_list_numbering(document);
+        let mut annotations = Self {
+            provenance: provenance(document.content_occurrences().map(ContentFieldRef::content), Some(document.references())),
+            blocks: [
+                ("captionPrefix", caption_prefixes(document)),
+                ("sectionNumber", section_numbers(document)),
+                ("numberingClass", numbering_classes),
+                ("numberingType", numbering_types),
+                ("sectionKind", section_kinds(document)),
+                ("sectionLevel", section_levels(document)),
+            ],
+            guards: callout_guards(document),
+            media: media_targets(document).map_err(|e| format!("media: {e}"))?,
+            markers: block_markers(document),
+            attribute_references: attribute_reference_nodes(document),
+            cells: table_cell_locations(document),
+            doc_attrs: block_attributes(document),
+            noted: HashSet::new(),
+            source,
+            directives: result.include_directives(),
+            positions,
+        };
+        let found = &annotations.provenance;
+        let noted: HashSet<SpanKey> = found
+            .xrefs
+            .keys()
+            .chain(found.link_targets.keys())
+            .chain(&found.hidden_schemes)
+            .chain(found.auto_texts.keys())
+            .chain(found.attribute_lists.keys())
+            .chain(annotations.blocks.iter().flat_map(|(_, values)| values.keys()))
+            .chain(annotations.guards.keys())
+            .chain(annotations.media.keys())
+            .chain(annotations.markers.keys())
+            .chain(&annotations.attribute_references)
+            .chain(annotations.cells.keys())
+            .chain(annotations.doc_attrs.keys())
+            .cloned()
+            .collect();
+        annotations.noted = noted;
+        Ok(annotations)
+    }
+
+    /// Both passes over `value`, a node of the serialized tree or a list of nodes.
+    pub(crate) fn annotate(&self, value: &mut serde_json::Value) -> Result<(), String> {
+        annotate_early(value, &self.early(), true);
+        annotate_late(value, &self.late())
+    }
+
+    /// The document node, its blocks taken out or not.
+    pub(crate) fn annotate_document(&self, json: &mut serde_json::Value, document: DocumentRef<'_>) -> Result<(), String> {
+        annotate_unset_attributes(json, document);
+        annotate_early(json, &self.early(), true);
+        // Where a manual page's name came from: `manname-id` says it only when the Name
+        // section has an id.
+        if document.manname_from_section()
+            && let Some(object) = json.as_object_mut()
+        {
+            object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
+        }
+        if let Some(object) = json.as_object_mut() {
+            object.insert("bodyEnd".into(), body_end_attributes(document));
+        }
+        annotate_late(json, &self.late())
+    }
+
+    fn early(&self) -> Early<'_> {
+        Early {
+            provenance: &self.provenance,
+            blocks: &self.blocks,
+            guards: &self.guards,
+            media: &self.media,
+            markers: &self.markers,
+            attribute_references: &self.attribute_references,
+        }
+    }
+
+    fn late(&self) -> Late<'_> {
+        Late { cells: &self.cells, doc_attrs: &self.doc_attrs, source: self.source, directives: self.directives, positions: self.positions }
+    }
 }
 
 /// What a parse answers beside its tree, for a whole parse and a composition alike.

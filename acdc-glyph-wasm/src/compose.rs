@@ -4,6 +4,7 @@
 //! frame the page shows are handed back.
 
 use std::cell::RefCell;
+use std::hash::{Hash as _, Hasher as _};
 
 use acdc_parser::OptionsBuilder;
 use serde_json::Value;
@@ -67,7 +68,7 @@ const KEPT_FRAMES: usize = 4;
 struct Frame {
     doc_key: String,
     tick: u32,
-    keys: Vec<String>,
+    keys: Vec<(u64, u64)>,
     notes: Vec<String>,
 }
 
@@ -89,12 +90,18 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     .map_err(|e| e.to_string())?;
     let positions = acdc_parser::SourcePositions::new(input.source);
     let html = utf16_markers(&glyph_html(&parsed, parser)?, &positions);
-    let mut document = crate::document_json(&parsed, input.source)?;
-    let (header, raw) = split_units(&html, &mut document, &Places { source: input.source, positions: &positions })?;
+    let annotations = crate::Annotations::of(&parsed, input.source, &positions)?;
+    let mut document = crate::serialized_document(&parsed)?;
+    let blocks = taken_array(&mut document, "blocks");
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
-    let keys: Vec<String> = raw.iter().map(|unit| unit_key(&unit.html, &unit.tree)).collect::<Result<_, _>>()?;
+    let mut whole = Digest::new(&annotations);
+    whole.value(&document, true);
+    let mut context = Context { annotations: &annotations, places: Places { source: input.source, positions: &positions }, document: whole.finish(), attributes: (0, 0) };
+    let (header, raw) = split_units(&html, blocks, &mut context)?;
+    annotations.annotate_document(&mut document, parsed.document())?;
+    let keys: Vec<(u64, u64)> = raw.iter().map(|unit| unit.key).collect();
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
     for (index, unit) in raw.iter().enumerate() {
         let Some(list) = unit.list else { continue };
@@ -110,10 +117,13 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         .into_iter()
         .enumerate()
         .map(|(index, unit)| match from.as_ref().and_then(|from| from[index]) {
-            Some(from) => Unit::Kept { index, from, start: unit_start(&unit.tree) },
-            None => Unit::Changed { index, tree: unit.tree, html: unit.html },
+            Some(from) => Ok(Unit::Kept { index, from, start: unit.start }),
+            None => {
+                let (html, tree) = unit.drawn(&annotations)?;
+                Ok(Unit::Changed { index, tree, html })
+            }
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     let notes = footnote_entries(&html, &parsed)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
     let notes_from = base.as_ref().map(|(_, old)| align(old, &note_keys));
@@ -237,7 +247,7 @@ fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> St
     out
 }
 
-fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<String>, Vec<String>)> {
+fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<(u64, u64)>, Vec<String>)> {
     FRAMES.with(|frames| {
         frames
             .borrow()
@@ -247,7 +257,7 @@ fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<String>, Vec<String>)> {
     })
 }
 
-fn remember(doc_key: &str, tick: u32, keys: Vec<String>, notes: Vec<String>) {
+fn remember(doc_key: &str, tick: u32, keys: Vec<(u64, u64)>, notes: Vec<String>) {
     FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
         frames.retain(|frame| !(frame.doc_key == doc_key && frame.tick == tick));
@@ -260,7 +270,7 @@ fn remember(doc_key: &str, tick: u32, keys: Vec<String>, notes: Vec<String>) {
 /// For each new unit, the old unit it reuses: equal leading and trailing runs
 /// first (as the page's `alignByKeys`), then, between them, an old unit with the
 /// same key not reused yet.
-fn align(old: &[String], new: &[String]) -> Vec<Option<usize>> {
+fn align<K: PartialEq>(old: &[K], new: &[K]) -> Vec<Option<usize>> {
     let max = old.len().min(new.len());
     let before = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let after = (0..max - before)
@@ -299,6 +309,13 @@ impl Comment<'_> {
     /// The kind as the marker writes it: `Kind/page`.
     fn kind_token(&self) -> String {
         self.page.map_or_else(|| self.kind.to_string(), |page| format!("{}/{page}", self.kind))
+    }
+}
+
+impl<'h> Comment<'h> {
+    /// `kind_token` in its three parts, written in a row.
+    fn kind_parts(&self) -> (&'h str, &'static str, &'h str) {
+        self.page.map_or((self.kind, "", ""), |page| (self.kind, "/", page))
     }
 }
 
@@ -382,7 +399,7 @@ impl Places<'_> {
     /// line's first character (`end`: its last), where what the include brought in stands.
     fn offset(&self, position: &Value, end: bool) -> Option<u64> {
         let Some(line) = position.get("includeLine").and_then(Value::as_u64) else {
-            return position.get("offset").and_then(Value::as_u64);
+            return position_offset(position, self.positions);
         };
         let line = usize::try_from(line).ok()?;
         let column = if end { self.source.lines().nth(line.checked_sub(1)?)?.trim_end().chars().count() } else { 1 };
@@ -390,16 +407,44 @@ impl Places<'_> {
     }
 }
 
-/// The UTF-16 offset a serialized location starts at, and its include chain.
-fn tree_start(tree: &Value) -> (Option<usize>, Vec<String>) {
-    let start = tree.get("location").and_then(|l| l.get(0));
-    let chain = start
+/// A position's line and column in this file; `None` in an included one.
+fn line_col(position: &Value) -> Option<(usize, usize)> {
+    if position.get("file").is_some() {
+        return None;
+    }
+    Some((usize::try_from(position.get("line")?.as_u64()?).ok()?, usize::try_from(position.get("col")?.as_u64()?).ok()?))
+}
+
+/// A position's UTF-16 `offset`, written or as the annotation writes it (`offset_at`).
+fn position_offset(position: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Option<u64> {
+    if let Some(offset) = position.get("offset").and_then(Value::as_u64) {
+        return Some(offset);
+    }
+    let (line, col) = line_col(position)?;
+    positions.utf16(line, col).and_then(|n| u64::try_from(n).ok())
+}
+
+/// The UTF-16 offset a serialized location starts at, as the annotation writes it: a location of
+/// nothing stands right after its end's character (`offset_empty_span`).
+fn location_start(location: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Option<usize> {
+    let start = location.get(0)?;
+    let empty = match (line_col(start), location.get(1).and_then(line_col)) {
+        (Some(s), Some(e)) if e < s && start.get("offset").is_none() => positions.utf16_span(s, e).map(|span| span.start),
+        _ => None,
+    };
+    empty.or_else(|| position_offset(start, positions).and_then(|n| usize::try_from(n).ok()))
+}
+
+/// The UTF-16 offset a serialized node starts at, and its include chain.
+fn tree_start(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> (Option<usize>, Vec<String>) {
+    let location = tree.get("location");
+    let chain = location
+        .and_then(|l| l.get(0))
         .and_then(|s| s.get("file"))
         .and_then(Value::as_array)
         .map(|files| files.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    let offset = start.and_then(|s| s.get("offset")).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
-    (offset, chain)
+    (location.and_then(|l| location_start(l, positions)), chain)
 }
 
 fn decode_chain(chain: &str) -> Vec<String> {
@@ -410,8 +455,8 @@ fn decode_chain(chain: &str) -> Vec<String> {
 }
 
 /// The marker and the tree node it is paired with stand at the same place.
-fn check_pair(marked: &Marked<'_>, tree: &Value) -> Result<(), String> {
-    let (offset, chain) = tree_start(tree);
+fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Result<(), String> {
+    let (offset, chain) = tree_start(tree, positions);
     let marker_chain = marked.open.chain.map(decode_chain).unwrap_or_default();
     let same = if chain.is_empty() {
         marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| s)
@@ -429,10 +474,283 @@ fn check_pair(marked: &Marked<'_>, tree: &Value) -> Result<(), String> {
 }
 
 struct RawUnit {
+    key: (u64, u64),
     html: String,
-    tree: Value,
+    tree: Shape,
     /// For a list item, which list of this frame it belongs to.
     list: Option<usize>,
+    /// The UTF-16 offset it starts at (`unit_start`).
+    start: Option<usize>,
+}
+
+/// A unit's tree as the parser serialized it, annotated only once it is drawn.
+enum Shape {
+    Whole(Value),
+    /// A list's own fields, at the list's place, and one of its items. `located`: the unit stands
+    /// at its item, the first taking the list's start.
+    Item { list: Value, item: Value, first: bool, located: bool },
+}
+
+impl RawUnit {
+    /// The unit's HTML and its annotated tree.
+    fn drawn(self, annotations: &crate::Annotations<'_>) -> Result<(String, Value), String> {
+        let tree = match self.tree {
+            Shape::Whole(mut tree) => {
+                annotations.annotate(&mut tree)?;
+                tree
+            }
+            Shape::Item { mut list, mut item, first, located } => {
+                annotations.annotate(&mut list)?;
+                annotations.annotate(&mut item)?;
+                if located {
+                    let from = if first { &list } else { &item };
+                    let start = from.get("location").and_then(|l| l.get(0)).cloned().unwrap_or(Value::Null);
+                    let end = item.get("location").and_then(|l| l.get(1)).cloned().unwrap_or(Value::Null);
+                    if let Some(object) = list.as_object_mut() {
+                        object.insert("location".into(), Value::Array(vec![start, end]));
+                    }
+                }
+                if let Some(object) = list.as_object_mut() {
+                    object.insert("items".into(), Value::Array(vec![item]));
+                }
+                list
+            }
+        };
+        Ok((self.html, tree))
+    }
+}
+
+/// What every unit's key reads beside the unit itself.
+struct Context<'a> {
+    annotations: &'a crate::Annotations<'a>,
+    places: Places<'a>,
+    /// The document without its blocks: its header and the attributes it sets.
+    document: (u64, u64),
+    /// Each attribute entry so far, in order: what a unit reads where it stands.
+    attributes: (u64, u64),
+}
+
+impl Context<'_> {
+    /// The key of the unit `digest` read and `html` draws: what it holds, the source lines it
+    /// stands on, the attributes in force where it stands, the document's own, and what acdc
+    /// drew for it, its places aside (what the converter counts across the document, as an
+    /// index term's anchor, is in no tree).
+    fn key(&mut self, digest: &Digest<'_>, html: &str) -> (u64, u64) {
+        let own = digest.finish();
+        let mut key = Digest::new(self.annotations);
+        key.write_u64(own.0);
+        key.write_u64(own.1);
+        let _ = write_relative(html, &mut Hashing(&mut key));
+        if let Some((first, last)) = digest.lines {
+            let positions = self.places.positions;
+            let from = positions.byte(first, 1).unwrap_or(self.places.source.len());
+            let to = positions.byte(last + 1, 1).unwrap_or(self.places.source.len());
+            self.places.source.get(from..to.max(from)).unwrap_or("").hash(&mut key);
+        }
+        for (a, b) in [self.attributes, self.document] {
+            key.write_u64(a);
+            key.write_u64(b);
+        }
+        if digest.sets_attributes {
+            let mut next = Digest::new(self.annotations);
+            for n in [self.attributes.0, self.attributes.1, own.0, own.1] {
+                next.write_u64(n);
+            }
+            self.attributes = next.finish();
+        }
+        key.finish()
+    }
+}
+
+/// What decides how a unit is drawn, where it stands aside: its tree with each position of this
+/// file left out, what the annotations write on its nodes (a caption's or a section's number, a
+/// reference's text, the attributes a block reads where it stands), and the lines of this file
+/// its positions stand on.
+struct Digest<'a> {
+    /// What is written, hashed once at the end: many small writes cost more than one long one.
+    bytes: Vec<u8>,
+    annotations: &'a crate::Annotations<'a>,
+    lines: Option<(usize, usize)>,
+    tracking: bool,
+    sets_attributes: bool,
+}
+
+impl std::hash::Hasher for Digest<'_> {
+    fn write(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        Digest::finish(self).0
+    }
+}
+
+impl<'a> Digest<'a> {
+    fn new(annotations: &'a crate::Annotations<'a>) -> Self {
+        Self { bytes: Vec::new(), annotations, lines: None, tracking: true, sets_attributes: false }
+    }
+
+    /// Two hashes of what was written, each of 64 bits.
+    fn finish(&self) -> (u64, u64) {
+        let mut first = std::collections::hash_map::DefaultHasher::new();
+        let mut second = std::collections::hash_map::DefaultHasher::new();
+        second.write_u8(0x5a);
+        first.write(&self.bytes);
+        second.write(&self.bytes);
+        (first.finish(), second.finish())
+    }
+
+    fn line(&mut self, line: usize) {
+        if self.tracking {
+            self.lines = Some(self.lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line))));
+        }
+    }
+
+    fn value(&mut self, value: &Value, provenance: bool) {
+        match value {
+            Value::Null => self.write_u8(0),
+            Value::Bool(b) => {
+                self.write_u8(1);
+                self.write_u8(u8::from(*b));
+            }
+            Value::Number(n) => {
+                self.write_u8(2);
+                match (n.as_u64(), n.as_i64()) {
+                    (Some(u), _) => self.write_u64(u),
+                    (None, Some(i)) => self.write_i64(i),
+                    _ => self.write_u64(n.as_f64().map_or(0, f64::to_bits)),
+                }
+            }
+            Value::String(s) => {
+                self.write_u8(3);
+                s.hash(self);
+            }
+            Value::Array(items) => {
+                self.write_u8(4);
+                self.write_usize(items.len());
+                for item in items {
+                    self.value(item, provenance);
+                }
+            }
+            Value::Object(map) => self.object(map, provenance, true),
+        }
+    }
+
+    /// `place_lines`: the node's own location counts toward its lines (a list's or a section's
+    /// spans its items or blocks, which are units of their own).
+    fn object(&mut self, map: &serde_json::Map<String, Value>, provenance: bool, place_lines: bool) {
+        if map.get("file").is_none()
+            && let (Some(line), Some(_)) = (map.get("line").and_then(Value::as_u64), map.get("col").and_then(Value::as_u64))
+        {
+            self.line(usize::try_from(line).unwrap_or(usize::MAX));
+            self.write_u8(5);
+            return;
+        }
+        self.write_u8(6);
+        self.write_usize(map.len());
+        if map.get("type").and_then(Value::as_str) == Some("attribute") {
+            self.sets_attributes = true;
+        }
+        for (field, value) in map {
+            field.hash(self);
+            if field == "location" && !place_lines {
+                let tracking = std::mem::replace(&mut self.tracking, false);
+                self.value(value, provenance);
+                self.tracking = tracking;
+            } else {
+                self.value(value, provenance && field != "autoText");
+            }
+        }
+        if let Some(key) = crate::json_span_key(map.get("location")) {
+            self.annotated(&key, map, provenance);
+        }
+    }
+
+    /// What `annotate_early` and `annotate_late` write on this node, places aside.
+    fn annotated(&mut self, key: &crate::SpanKey, map: &serde_json::Map<String, Value>, provenance: bool) {
+        if !self.annotations.noted.contains(key) {
+            return;
+        }
+        let tracking = std::mem::replace(&mut self.tracking, false);
+        let annotations = self.annotations;
+        let found = &annotations.provenance;
+        let name = map.get("name").and_then(Value::as_str);
+        let block = map.get("type").and_then(Value::as_str) == Some("block");
+        if provenance {
+            if name == Some("xref")
+                && let Some((form, target, location)) = found.xrefs.get(key)
+            {
+                self.write_u8(10);
+                self.value(&serde_json::to_value(form).unwrap_or_default(), false);
+                target.hash(self);
+                self.value(location, false);
+                if let Some(text) = found.auto_texts.get(key) {
+                    self.write_u8(11);
+                    self.value(text, false);
+                }
+            }
+            if let Some(location) = found.attribute_lists.get(key) {
+                self.write_u8(12);
+                self.value(location, false);
+            }
+            if name == Some("ref")
+                && let Some(location) = found.link_targets.get(key)
+            {
+                self.write_u8(13);
+                self.value(location, false);
+            }
+            if found.hidden_schemes.contains(key) {
+                self.write_u8(14);
+            }
+        }
+        if block {
+            for (k, (_, values)) in annotations.blocks.iter().enumerate() {
+                if let Some(value) = values.get(key) {
+                    self.write_usize(20 + k);
+                    value.hash(self);
+                }
+            }
+        }
+        if let Some(cut) = annotations.guards.get(key) {
+            self.write_u8(30);
+            cut.hash(self);
+        }
+        if matches!(name, Some("image" | "audio" | "video"))
+            && let Some(media) = annotations.media.get(key)
+        {
+            self.write_u8(31);
+            self.value(media, false);
+        }
+        if block
+            && name != Some("document")
+            && let Some(marker) = annotations.markers.get(key)
+        {
+            self.write_u8(32);
+            self.value(marker, false);
+        }
+        if !block && annotations.attribute_references.contains(key) {
+            self.write_u8(33);
+        }
+        if block {
+            if let Some((cells, format, separator, missing_lead)) = annotations.cells.get(key) {
+                self.write_u8(40);
+                for (location, spec, text, style, taken) in cells {
+                    for value in [location, spec, style, taken] {
+                        self.value(value, false);
+                    }
+                    text.hash(self);
+                }
+                format.hash(self);
+                separator.hash(self);
+                missing_lead.hash(self);
+            }
+            if let Some(attributes) = annotations.doc_attrs.get(key) {
+                self.write_u8(41);
+                self.value(attributes, false);
+            }
+        }
+        self.tracking = tracking;
+    }
 }
 
 /// `value[key]` taken out as an array, an empty one left in its place.
@@ -449,19 +767,13 @@ fn taken_array(value: &mut Value, key: &str) -> Vec<Value> {
 /// Each unit takes its own tree node: a section's heading unit its section without its
 /// blocks, a list item's unit its list holding that item alone. Nothing is copied but a
 /// list's own fields, once per item.
-fn units_of(
-    marked: &[Marked<'_>],
-    tree: Vec<Value>,
-    html: &str,
-    out: &mut Vec<RawUnit>,
-    lists: &mut usize,
-    places: &Places<'_>,
-) -> Result<(), String> {
+fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<RawUnit>, lists: &mut usize, context: &mut Context<'_>) -> Result<(), String> {
     if marked.len() != tree.len() {
         return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
     }
+    let positions = context.places.positions;
     for (node, mut block) in marked.iter().zip(tree) {
-        check_pair(node, &block)?;
+        check_pair(node, &block, positions)?;
         let whole = node.open.at.start..node.close.end;
         if node.open.kind == "Section" {
             let heading_end = node.children.first().map_or(node.close.start, |child| child.open.at.start);
@@ -471,8 +783,22 @@ fn units_of(
             if let (Some(title), Some(object)) = (children.first().and_then(|child| child.get("title")).cloned(), block.as_object_mut()) {
                 object.insert("firstTitle".to_string(), title);
             }
-            out.push(RawUnit { html: format!("{}<!--/B-->", &html[node.open.at.start..heading_end]), tree: block, list: None });
-            units_of(&node.children, children, html, out, lists, places)?;
+            let mut digest = Digest::new(context.annotations);
+            if let Some(map) = block.as_object() {
+                digest.object(map, true, false);
+            }
+            if let Some((line, _)) = block.get("location").and_then(|l| l.get(0)).and_then(line_col) {
+                digest.line(line);
+            }
+            let drawn = format!("{}<!--/B-->", &html[node.open.at.start..heading_end]);
+            out.push(RawUnit {
+                key: context.key(&digest, &drawn),
+                html: drawn,
+                start: unit_start(&block, positions),
+                tree: Shape::Whole(block),
+                list: None,
+            });
+            units_of(&node.children, children, html, out, lists, context)?;
         } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
             let items = taken_array(&mut block, "items");
             if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
@@ -482,121 +808,116 @@ fn units_of(
             let tail = &html[node.children[node.children.len() - 1].close.end..node.close.end];
             let list_start = block.get("location").and_then(|l| l.get(0)).cloned();
             for (k, (item, item_tree)) in node.children.iter().zip(items).enumerate() {
-                check_pair(item, &item_tree)?;
-                let mut list = block.clone();
+                check_pair(item, &item_tree, positions)?;
                 let mut open = html[node.open.at.clone()].to_string();
                 // A unit stands at its item; the first takes the list's title and attribute lines.
                 let item_place = item_tree.get("location").and_then(Value::as_array).filter(|_| node.open.chain.is_none());
+                let located = item_place.is_some() && list_start.is_some();
                 if let (Some(place), Some(list_start)) = (item_place, &list_start) {
-                    let start = if k == 0 { list_start.clone() } else { place.first().cloned().unwrap_or(Value::Null) };
-                    let end = place.get(1).cloned().unwrap_or(Value::Null);
-                    let (Some(s), Some(e)) = (places.offset(&start, false), places.offset(&end, true)) else {
+                    let start = if k == 0 { list_start } else { place.first().unwrap_or(&Value::Null) };
+                    let end = place.get(1).unwrap_or(&Value::Null);
+                    let (Some(s), Some(e)) = (context.places.offset(start, false), context.places.offset(end, true)) else {
                         return Err(format!("list item at {:?} without a place", item.open.numbers));
                     };
                     open = format!("<!--B {} {s} {e}-->", node.open.kind_token());
-                    if let Some(object) = list.as_object_mut() {
-                        object.insert("location".into(), Value::Array(vec![start, end]));
-                    }
                 }
-                if let Some(object) = list.as_object_mut() {
-                    object.insert("items".into(), Value::Array(vec![item_tree]));
+                let mut digest = Digest::new(context.annotations);
+                if let Some(map) = block.as_object() {
+                    digest.object(map, true, false);
                 }
+                if k == 0
+                    && let Some((line, _)) = list_start.as_ref().and_then(line_col)
+                {
+                    digest.line(line);
+                }
+                digest.write_u8(u8::from(k == 0));
+                digest.value(&item_tree, true);
+                let drawn = format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]);
                 out.push(RawUnit {
-                    html: format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]),
-                    tree: list,
+                    key: context.key(&digest, &drawn),
+                    html: drawn,
+                    start: unit_start(&item_tree, positions),
+                    tree: Shape::Item { list: block.clone(), item: item_tree, first: k == 0, located },
                     list: Some(*lists),
                 });
             }
             *lists += 1;
         } else {
-            out.push(RawUnit { html: html[whole].to_string(), tree: block, list: None });
+            let mut digest = Digest::new(context.annotations);
+            digest.value(&block, true);
+            let drawn = html[whole].to_string();
+            out.push(RawUnit {
+                key: context.key(&digest, &drawn),
+                html: drawn,
+                start: unit_start(&block, positions),
+                tree: Shape::Whole(block),
+                list: None,
+            });
         }
     }
     Ok(())
 }
 
 /// The header's marked HTML and the units, each paired with its tree node.
-/// The document's blocks are handed to the units: the document is left without them.
-fn split_units(html: &str, document: &mut Value, places: &Places<'_>) -> Result<(Option<String>, Vec<RawUnit>), String> {
+fn split_units(html: &str, blocks: Vec<Value>, context: &mut Context<'_>) -> Result<(Option<String>, Vec<RawUnit>), String> {
     let (header, marked) = marked_tree(html)?;
-    let blocks = taken_array(document, "blocks");
     let mut units = Vec::new();
-    units_of(&marked, blocks, html, &mut units, &mut 0, places)?;
+    units_of(&marked, blocks, html, &mut units, &mut 0, context)?;
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| html[range].to_string()).filter(|h| h.trim() != "<!--H--><!--/H-->");
     Ok((header, units))
-}
-
-/// A unit's comparison key: `relative_key` of its HTML, then its tree as `serde_json` writes it
-/// with its places written `null` (`Placeless`), straight from the tree.
-fn unit_key(html: &str, tree: &Value) -> Result<String, String> {
-    let mut key = relative_key(html);
-    key.push('\0');
-    key.push_str(&serde_json::to_string(&Placeless(tree)).map_err(|e| format!("unit key: {e}"))?);
-    Ok(key)
-}
-
-/// A tree written with its places as `null`: an object with a numeric `offset` and `line` and
-/// no `file`, which moves with the unit (Glyph `movePlaces`).
-struct Placeless<'a>(&'a Value);
-
-impl serde::Serialize for Placeless<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::{SerializeMap as _, SerializeSeq as _};
-        match self.0 {
-            Value::Array(items) => {
-                let mut seq = serializer.serialize_seq(Some(items.len()))?;
-                for item in items {
-                    seq.serialize_element(&Placeless(item))?;
-                }
-                seq.end()
-            }
-            Value::Object(map) if map.get("offset").is_some_and(Value::is_number) && map.get("line").is_some_and(Value::is_number) && !map.contains_key("file") => serializer.serialize_unit(),
-            Value::Object(map) => {
-                let mut out = serializer.serialize_map(Some(map.len()))?;
-                for (field, value) in map {
-                    out.serialize_entry(field, &Placeless(value))?;
-                }
-                out.end()
-            }
-            other => other.serialize(serializer),
-        }
-    }
 }
 
 /// A unit's HTML with main-file marker positions relative to the unit's start, so text typed
 /// before it leaves it equal. A section's or list's own marker carries no numbers: its end
 /// moves with any change inside.
 fn relative_key(html: &str) -> String {
-    let all: Vec<Comment<'_>> = comments(html).collect();
+    let mut key = String::with_capacity(html.len());
+    let _ = write_relative(html, &mut key);
+    key
+}
+
+/// `relative_key` written into `out`.
+fn write_relative(html: &str, out: &mut impl std::fmt::Write) -> std::fmt::Result {
     let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
-    let base = all
-        .iter()
+    let base = comments(html)
         .find(|c| matches!(c.tag, "B" | "L" | "F") && (!container(c) || c.kind == "Section"))
         .and_then(|c| c.numbers)
         .map_or(0, |(s, _)| s);
-    let mut key = String::with_capacity(html.len());
     let mut last = 0;
-    for c in &all {
-        key.push_str(&html[last..c.at.start]);
+    for c in comments(html) {
+        out.write_str(&html[last..c.at.start])?;
         last = c.at.end;
-        match (c.numbers, c.chain, container(c)) {
-            (Some(_), None, true) => key.push_str(&format!("<!--{} {}-->", c.tag, c.kind_token())),
-            (Some((s, e)), None, false) => {
-                key.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind_token(), s.wrapping_sub(base), e.wrapping_sub(base)));
+        match (c.numbers, c.chain, container(&c)) {
+            (Some(_), None, true) => {
+                let (k, slash, page) = c.kind_parts();
+                write!(out, "<!--{} {k}{slash}{page}-->", c.tag)?;
             }
-            _ => key.push_str(&html[c.at.clone()]),
+            (Some((s, e)), None, false) => {
+                let (k, slash, page) = c.kind_parts();
+                write!(out, "<!--{} {k}{slash}{page} {} {}-->", c.tag, s.wrapping_sub(base), e.wrapping_sub(base))?;
+            }
+            _ => out.write_str(&html[c.at.clone()])?,
         }
     }
-    key.push_str(&html[last..]);
-    key
+    out.write_str(&html[last..])
+}
+
+/// A `fmt::Write` that hashes what is written.
+struct Hashing<'h, H: std::hash::Hasher>(&'h mut H);
+
+impl<H: std::hash::Hasher> std::fmt::Write for Hashing<'_, H> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
 }
 
 /// UTF-16 offset a unit starts at: its first item for a list, else its node;
 /// `None` for included content.
-fn unit_start(tree: &Value) -> Option<usize> {
+fn unit_start(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Option<usize> {
     let node = tree.get("items").and_then(|items| items.get(0)).unwrap_or(tree);
-    node.get("location")?.get(0)?.get("offset")?.as_u64().and_then(|n| usize::try_from(n).ok())
+    location_start(node.get("location")?, positions)
 }
 
 #[cfg(test)]
@@ -609,7 +930,35 @@ mod tests {
 
     type TestResult = Result<(), String>;
 
-    /// A tree as the unit key writes it, whole.
+    /// A tree written with its places as `null`: an object with a numeric `offset` and `line` and
+    /// no `file`, which moves with the unit (Glyph `movePlaces`).
+    struct Placeless<'a>(&'a Value);
+
+    impl serde::Serialize for Placeless<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::{SerializeMap as _, SerializeSeq as _};
+            match self.0 {
+                Value::Array(items) => {
+                    let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                    for item in items {
+                        seq.serialize_element(&Placeless(item))?;
+                    }
+                    seq.end()
+                }
+                Value::Object(map) if map.get("offset").is_some_and(Value::is_number) && map.get("line").is_some_and(Value::is_number) && !map.contains_key("file") => serializer.serialize_unit(),
+                Value::Object(map) => {
+                    let mut out = serializer.serialize_map(Some(map.len()))?;
+                    for (field, value) in map {
+                        out.serialize_entry(field, &Placeless(value))?;
+                    }
+                    out.end()
+                }
+                other => other.serialize(serializer),
+            }
+        }
+    }
+
+    /// A tree with its places left out, whole.
     fn placeless(tree: &Value) -> Result<String, String> {
         serde_json::to_string(&Placeless(tree)).map_err(|e| e.to_string())
     }
@@ -728,17 +1077,20 @@ mod tests {
                 let rebuilt = reconstruct(&shown, &incremental)?;
                 let keys = |units: &[FullUnit]| units.iter().map(|u| relative_key(&u.html)).collect::<Vec<_>>();
                 if keys(&rebuilt) != keys(&full) {
-                    return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame\n{text}"));
+                    let at = keys(&rebuilt).iter().zip(keys(&full)).position(|(a, b)| *a != b);
+                    let drawn = |units: &[FullUnit]| at.and_then(|at| units.get(at)).map(|u| relative_key(&u.html));
+                    return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{text}", drawn(&rebuilt), drawn(&full)));
                 }
                 let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>();
                 if held(&rebuilt)? != held(&full)? {
                     return Err(format!("doc {n} tick {tick}: a kept unit's tree holds what the full frame's does not\n{text}"));
                 }
+                let positions = acdc_parser::SourcePositions::new(&text);
                 for unit in &incremental.units {
                     if let Unit::Kept { index, start, .. } = unit
-                        && *start != unit_start(&full[*index].tree)
+                        && *start != unit_start(&full[*index].tree, &positions)
                     {
-                        return Err(format!("doc {n} tick {tick}: kept unit {index} starts at {start:?}, full says {:?}", unit_start(&full[*index].tree)));
+                        return Err(format!("doc {n} tick {tick}: kept unit {index} starts at {start:?}, full says {:?}", unit_start(&full[*index].tree, &positions)));
                     }
                 }
                 assert_eq!(incremental.document, fresh.document);
@@ -905,6 +1257,59 @@ mod tests {
         Ok(())
     }
 
+    /// A unit whose own source is unchanged but whose drawing changes is never kept: what decides
+    /// its drawing outside its own text (a number counted across the document, a value set
+    /// elsewhere, an included file) counts as much as its text. The unit is the document's last.
+    #[test]
+    fn a_unit_drawn_anew_with_its_source_unchanged_is_not_kept() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("compose-drawn-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("main.adoc");
+        let at = |source: &str, key: &str, base: Option<u32>, tick: u32| {
+            compose(&ComposeInput { source, file: file.to_str(), doc_key: key, base_tick: base, tick }, builder())
+        };
+        // (name, before, after, the included part before and after)
+        let cases: &[(&str, &str, &str, (&str, &str))] = &[
+            ("footnote number", "Alpha footnote:[one]\n\nBravo footnote:[two]\n", "Zulu footnote:[new]\n\nAlpha footnote:[one]\n\nBravo footnote:[two]\n", ("", "")),
+            ("attribute", ":v: one\n\nAlpha\n\nBravo {v}\n", ":v: two\n\nAlpha\n\nBravo {v}\n", ("", "")),
+            ("conditional", ":flag:\n\nAlpha\n\nBravo\nifdef::flag[]\nmore\nendif::[]\n", "Alpha\n\nBravo\nifdef::flag[]\nmore\nendif::[]\n", ("", "")),
+            ("counter", "Alpha {counter:n}\n\nBravo {counter:n}\n", "Zulu {counter:n}\n\nAlpha {counter:n}\n\nBravo {counter:n}\n", ("", "")),
+            ("section number", "= T\n:sectnums:\n\n== Alpha\n\n== Bravo\n", "= T\n:sectnums:\n\n== Zulu\n\n== Alpha\n\n== Bravo\n", ("", "")),
+            ("caption number", ".Alpha\n====\na\n====\n\n.Bravo\n====\nb\n====\n", ".Zulu\n====\nz\n====\n\n.Alpha\n====\na\n====\n\n.Bravo\n====\nb\n====\n", ("", "")),
+            ("xref text", "[[target]]\n== Old\n\nSee <<target>>.\n", "[[target]]\n== New\n\nSee <<target>>.\n", ("", "")),
+            ("auto id", "== Bravo\n\n== Bravo\n", "== Bravo\n\n== Bravo\n\n== Bravo\n", ("", "")),
+            ("include", "Alpha\n\ninclude::part.adoc[]\n", "Alpha\n\ninclude::part.adoc[]\n", ("Bravo one\n", "Bravo two\n")),
+            ("header attribute", "= T\n\nAlpha\n\nSee https://example.org[]\n", "= T\n:hide-uri-scheme:\n\nAlpha\n\nSee https://example.org[]\n", ("", "")),
+            ("block attribute", ":source-language: ruby\n\nAlpha\n\n[source]\n----\nputs 1\n----\n", ":source-language: python\n\nAlpha\n\n[source]\n----\nputs 1\n----\n", ("", "")),
+            ("body attribute the converter reads", "Alpha\n\nSee https://example.org[]\n", ":hide-uri-scheme:\n\nAlpha\n\nSee https://example.org[]\n", ("", "")),
+            ("table of contents", "= T\n:toc: macro\n\n== Alpha\n\ntoc::[]\n", "= T\n:toc: macro\n\n== Alpha, longer\n\ntoc::[]\n", ("", "")),
+            ("xref to a numbered section", "= T\n:sectnums:\n:xrefstyle: full\n\n== Alpha\n\n[[b]]\n== Bravo\n\nSee <<b>>.\n", "= T\n:sectnums:\n:xrefstyle: full\n\n== Zulu\n\n== Alpha\n\n[[b]]\n== Bravo\n\nSee <<b>>.\n", ("", "")),
+        ];
+        let mut failed = Vec::new();
+        for (k, (name, before, after, (part_before, part_after))) in cases.iter().enumerate() {
+            let key = format!("drawn-{k}");
+            fs::write(dir.join("part.adoc"), part_before).map_err(|e| e.to_string())?;
+            let shown = full_units(&at(before, &key, None, 0)?)?;
+            fs::write(dir.join("part.adoc"), part_after).map_err(|e| e.to_string())?;
+            let incremental = at(after, &key, Some(0), 1)?;
+            let full = full_units(&at(after, &format!("drawn-full-{k}"), None, 0)?)?;
+            let last = |units: &[FullUnit]| units.last().map(|u| relative_key(&u.html));
+            if last(&shown).is_none() || last(&shown) == last(&full) {
+                failed.push(format!("{name}: fixture: the last unit is drawn the same\n  {:?}", last(&full)));
+                continue;
+            }
+            let rebuilt = reconstruct(&shown, &incremental)?;
+            let drawn = |units: &[FullUnit]| units.iter().map(|u| relative_key(&u.html)).collect::<Vec<_>>();
+            let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>();
+            if drawn(&rebuilt) != drawn(&full) || held(&rebuilt)? != held(&full)? {
+                failed.push(format!("{name}: a kept unit is drawn as before\n  kept {:?}\n  full {:?}", last(&rebuilt), last(&full)));
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+        Ok(())
+    }
+
     #[test]
     fn unchanged_text_returns_no_changed_unit() -> TestResult {
         let mut checked = 0;
@@ -1031,12 +1436,13 @@ mod tests {
     fn markers_count_the_callers_text_in_utf16() -> TestResult {
         let source = "\u{feff}中文 😀 one.  \r\n\r\n* item 😀 \r\n* two\t\r\n\r\nLast line\u{2028}same.";
         let composed = run(source, "utf16", None, 1)?;
+        let positions = acdc_parser::SourcePositions::new(source);
         let mut checked = 0;
         for unit in &composed.units {
             let Unit::Changed { tree, html, .. } = unit else { return Err("full frame".into()) };
             let first = comments(html).find(|c| c.tag == "L" || (c.tag == "B" && !LIST_KINDS.contains(&c.kind)));
             let at = first.and_then(|c| c.numbers).map(|(s, _)| s);
-            assert_eq!(at, unit_start(tree), "{html}");
+            assert_eq!(at, unit_start(tree, &positions), "{html}");
             for c in comments(html).filter(|c| c.tag == "T") {
                 let (s, e) = c.numbers.ok_or("run without numbers")?;
                 let text: String = source.encode_utf16().skip(s).take(e + 1 - s).map(|u| char::from_u32(u32::from(u)).unwrap_or('?')).collect();
@@ -1049,10 +1455,14 @@ mod tests {
     }
 
     #[test]
-    fn markers_that_do_not_pair_are_an_error() {
+    fn markers_that_do_not_pair_are_an_error() -> TestResult {
         let positions = acdc_parser::SourcePositions::new("x");
-        let places = Places { source: "x", positions: &positions };
-        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", &mut serde_json::json!({ "blocks": [] }), &places).is_err());
+        let options = builder().build().map_err(|e| e.to_string())?;
+        let parsed = acdc_parser::parse("x", &options).map_err(|e| e.to_string())?;
+        let annotations = crate::Annotations::of(&parsed, "x", &positions)?;
+        let mut context = Context { annotations: &annotations, places: Places { source: "x", positions: &positions }, document: (0, 0), attributes: (0, 0) };
+        assert!(split_units("<!--B Paragraph 0 3--><p>x</p>", Vec::new(), &mut context).is_err());
+        Ok(())
     }
 
     /// Every node with a place, as a whole parse annotates it (`document_json`), without the
