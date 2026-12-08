@@ -1563,7 +1563,7 @@ pub fn version() -> String {
 
 /// One `acdc-lint` diagnostic, flattened for the JS envelope. `lint` is the
 /// stable rule id (kebab-case, e.g. `one-sentence-per-line`).
-#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LintJson {
     lint: String,
     level: String,

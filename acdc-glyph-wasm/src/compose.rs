@@ -613,6 +613,7 @@ fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult, positions: &a
 fn lint(source: &str, parsed: &acdc_parser::ParseResult) -> Vec<LintJson> {
     let report = acdc_lint::lint_parsed(source, parsed, &acdc_lint::LintOptions::new(Vec::new()));
     let mut out: Vec<LintJson> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for diagnostic in report.diagnostics() {
         let json = crate::lint_diag_to_json(diagnostic);
         let at = diagnostic.location().and_then(|at| at.location.start.include_line);
@@ -620,7 +621,7 @@ fn lint(source: &str, parsed: &acdc_parser::ParseResult) -> Vec<LintJson> {
             Some(line) => LintJson { line: usize::try_from(line).ok(), column: Some(1), ..json },
             None => json,
         };
-        if !out.contains(&moved) {
+        if seen.insert(moved.clone()) {
             out.push(moved);
         }
     }
