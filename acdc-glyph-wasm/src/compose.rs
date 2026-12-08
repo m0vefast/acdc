@@ -279,6 +279,7 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
     // The footnotes list is kept entry by entry (`Note`).
     let body = |html: &str| html.find("<!--F ").unwrap_or(html.len());
     let (old, new) = (&old[..body(old)], &new[..body(new)]);
+    let allowed = allowed.start.min(new.len())..allowed.end.min(new.len());
     let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
     let after = |x: usize| x >= edit.old_end;
     // Before the window a place stands still, but the end of a marker holding the edit, which
@@ -2653,6 +2654,76 @@ mod tests {
         assert!(unhit.is_empty(), "guards no edit of theirs hit: {unhit:?}");
         assert!(checked > 10_000, "steps checked: {checked}");
         assert!(near > 2_000, "fixture control: steps that composed only what their edit changed: {near} of {checked}");
+        Ok(())
+    }
+
+    /// A page drawn as it was passes the whole-page check for every span a window draws: from a
+    /// block's start to the next block's start after any later block, or to the end of the HTML
+    /// when none follows (`near_window` `drawn`).
+    #[test]
+    fn the_whole_page_check_passes_a_page_left_as_it_was() -> TestResult {
+        let (mut checked, mut refused) = (0, Vec::new());
+        for (n, source) in corpus().iter().enumerate() {
+            let options = builder().build().map_err(|e| e.to_string())?;
+            let Ok(parsed) = crate::parse_text(source, None, &options) else { continue };
+            let html = glyph_html(&parsed, builder())?;
+            let (_, top) = marked_tree(&html)?;
+            let still = Edit { at: source.len(), old_end: source.len(), new_end: source.len() };
+            for (a, first) in top.iter().enumerate() {
+                for b in a..top.len() {
+                    let span = first.open.at.start..top.get(b + 1).map_or(html.len(), |next| next.open.at.start);
+                    if !drawn_outside_same(&html, &html, still, span.clone()) {
+                        refused.push(format!("doc {n} {span:?} of {}", html.len()));
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{} of {checked} spans refused: {:?}", refused.len(), refused.iter().take(10).collect::<Vec<_>>());
+        assert!(checked > 10_000, "fixture control: spans checked {checked}");
+        Ok(())
+    }
+
+    /// What the whole-page check refuses: per edit, the units the full frames differ in past their
+    /// common head and tail, so each refusal can be named as a row of `CROSS_BLOCK_STATE`.
+    #[test]
+    #[ignore = "diagnostic: cargo test --lib drawn_outside_samples -- --ignored --nocapture"]
+    fn drawn_outside_samples() -> TestResult {
+        let cut = |s: &str| s.chars().take(240).collect::<String>().replace('\n', "⏎");
+        for (n, original) in corpus().iter().enumerate() {
+            let key = format!("sample-{n}");
+            let mut rng = Lcg(n as u64 + 1);
+            let mut text = original.clone();
+            let Ok(first) = run(&text, &key, None, 0) else { continue };
+            let mut shown = full_units(&first)?;
+            for tick in 1..=30u32 {
+                let was = text.clone();
+                let kind;
+                (text, kind) = edit(&text, &mut rng);
+                let changed = edit_between(&was, &text);
+                let Ok(fresh) = run(&text, &format!("sfresh-{n}-{tick}"), None, 0) else { continue };
+                let incremental = run(&text, &key, Some(tick - 1), tick)?;
+                let full = full_units(&fresh)?;
+                if incremental.whole_because == Some("drawn outside") {
+                    let (old, new): (Vec<String>, Vec<String>) = (shown.iter().map(|u| relative_key(&u.html)).collect(), full.iter().map(|u| relative_key(&u.html)).collect());
+                    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+                    let tail = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(old.len().min(new.len()) - head);
+                    eprintln!(
+                        "== doc {n} tick {tick} {}: {:?} -> {:?}\n   units differ old {head}..{} new {head}..{}\n   old first {}\n   new first {}\n   old last  {}\n   new last  {}",
+                        EDIT_KINDS[kind],
+                        &was[changed.at..changed.old_end],
+                        &text[changed.at..changed.new_end],
+                        old.len() - tail,
+                        new.len() - tail,
+                        old.get(head).map_or(String::new(), |s| cut(s)),
+                        new.get(head).map_or(String::new(), |s| cut(s)),
+                        old.get(old.len() - tail - 1).filter(|_| old.len() - tail > head + 1).map_or(String::new(), |s| cut(s)),
+                        new.get(new.len() - tail - 1).filter(|_| new.len() - tail > head + 1).map_or(String::new(), |s| cut(s)),
+                    );
+                }
+                shown = full;
+            }
+        }
         Ok(())
     }
 
