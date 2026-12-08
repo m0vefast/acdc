@@ -125,8 +125,9 @@ pub(crate) fn with_tail(parent: &Node, i: usize) -> Result<Range<usize>, String>
     Ok(node.outer.start..end)
 }
 
+/// Where the `k`-th piece of content goes in a template.
 pub(crate) fn slot(k: usize) -> String {
-    format!("<glyph-slot data-k=\"{k}\"></glyph-slot>")
+    format!("<template data-k=\"{k}\"></template>")
 }
 
 /// `html[within]` with each cut's bytes replaced; cuts lie in `within`, apart, in order.

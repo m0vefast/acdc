@@ -2,8 +2,9 @@
 //!
 //! A template is the converter's own Glyph export of a block of that kind, its content cut out
 //! where the converter's markers bound it (a text run, a list item, a child block) or where a
-//! stand-in value stands (a formula's TeX, an image's target): `<glyph-slot data-k="k">` for the
-//! `k`-th piece of content, `{name}` for a value written into the shell itself (an id, a role,
+//! stand-in value stands (a formula's TeX, an image's target): `<template data-k="k">` for the
+//! `k`-th piece of content (a `template` stands wherever HTML puts it, a table row's place
+//! included), `{name}` for a value written into the shell itself (an id, a role,
 //! a code language). The page fills it; the converter stays the one source of every shell.
 
 use acdc_converters_core::Converter as _;
@@ -189,7 +190,7 @@ fn cut(html: &str) -> Result<(String, Vec<String>), String> {
         if m.open {
             if depth == 0 {
                 shell.push_str(&html[last..m.at.start]);
-                shell.push_str(&format!("<glyph-slot data-k=\"{}\"></glyph-slot>", pieces.len()));
+                shell.push_str(&crate::shell_table::slot(pieces.len()));
                 piece_from = m.at.start;
             }
             depth += 1;
@@ -239,7 +240,7 @@ pub fn template(kind: &str, params: &ShellParams) -> Result<String, String> {
     let v = &STAND_IN;
     let (mut shell, pieces) = cut(&glyph_html(&source_of(kind, params, v)?)?)?;
     if shell.contains(v.tex) {
-        shell = shell.replacen(v.tex, &format!("<glyph-slot data-k=\"{}\"></glyph-slot>", pieces.len()), 1);
+        shell = shell.replacen(v.tex, &crate::shell_table::slot(pieces.len()), 1);
     }
     if kind == "heading" && !params.id {
         shell = shell.replacen(&format!("id=\"{}\"", v.auto_id), "id=\"{id}\"", 1);
@@ -318,7 +319,7 @@ mod tests {
             out = out.replace(name, &escape(value));
         }
         for (k, piece) in pieces.iter().enumerate() {
-            out = out.replacen(&format!("<glyph-slot data-k=\"{k}\"></glyph-slot>"), piece, 1);
+            out = out.replacen(&crate::shell_table::slot(k), piece, 1);
         }
         out
     }
