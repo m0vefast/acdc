@@ -63,6 +63,8 @@ pub struct Composed {
     pub ms: Vec<(&'static str, f64)>,
     /// How many units (or rows, notes) each step past the parse worked over, in order.
     pub work: Vec<(&'static str, usize)>,
+    /// Why this compose made every unit again rather than only those its edit touched.
+    pub whole_because: Option<&'static str>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -277,8 +279,10 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
     let near = match &base {
         Some(base) => near_units(base, edit_between(&base.text, input.source), &marked, &mut blocks, &html, &mut context, &parse)?,
-        None => None,
+        None => Err("no frame"),
     };
+    let whole_because = near.as_ref().err().copied();
+    let near = near.ok();
     let mut drawn = 0;
     let mut draw = |unit: RawUnit, index: usize| -> Result<Unit, String> {
         drawn += 1;
@@ -396,7 +400,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         ("rows", rows_made),
         ("lines", input.source.len()),
     ];
-    Ok(Composed { full, units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work })
+    Ok(Composed { full, units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because })
 }
 
 /// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
@@ -1337,9 +1341,9 @@ struct Near {
 /// The units the edit made, when no unit past them can read what it changed: none of the units
 /// it touched, before or after, holds what another unit reads (`Digest::far`), it touched no
 /// include or conditional directive nor counter reference, the document's own key is the
-/// frame's, and the units on either side of it stand where the frame had them. `None` sends the
-/// keystroke to the whole composition.
-fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>, parse: &Read<'_>) -> Result<Option<Near>, String> {
+/// frame's, and the units on either side of it stand where the frame had them. `Err` names why
+/// the keystroke goes to the whole composition.
+fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>, parse: &Read<'_>) -> Result<Result<Near, &'static str>, String> {
     let old = &base.units;
     let mut a = old.partition_point(|u| u.seat.range.1 < edit.at);
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
@@ -1348,63 +1352,81 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
     if heading {
         a -= 1;
     }
-    if !base.placed
-        || base.document != context.document
-        || a == 0
-        || a > b
-        || old[a + usize::from(heading)..b].iter().any(|u| u.far)
-        || !same_outside(&base.directives, parse.directives, edit)
-        || !same_outside(&base.counters, parse.counters, edit)
-    {
-        return Ok(None);
+    let refused = if !base.placed {
+        Some("frame not placed")
+    } else if base.document != context.document || old.first().is_none_or(|first| edit.at < first.seat.range.0) {
+        // The document's attributes are the last value of each; the header's own lines are read
+        // by every unit after them.
+        Some("document header")
+    } else if a > b {
+        Some("between units")
+    } else if old[a + usize::from(heading)..b].iter().any(|u| u.far) {
+        Some("old unit far")
+    } else if !same_outside(&base.directives, parse.directives, edit) {
+        Some("directives")
+    } else if !same_outside(&base.counters, parse.counters, edit) {
+        Some("counters")
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        return Ok(Err(why));
     }
     let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
-    let before = old[a - 1].seat;
+    let before = a.checked_sub(1).map(|i| old[i].seat);
     let after = old.get(b).map(|u| u.seat.moved(shift));
-    let mut walk = Walk { places: &context.places, from: before.range.0, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
+    let from = before.map_or(0, |seat| seat.range.0);
+    let mut walk = Walk { places: &context.places, from, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
     if !walk.window(marked, blocks)? {
-        return Ok(None);
+        return Ok(Err("window"));
     }
     let mut found = walk.out;
-    if found.first().map(|f| f.seat) != Some(before) {
-        return Ok(None);
+    if let Some(before) = before {
+        if found.first().map(|f| f.seat) != Some(before) {
+            return Ok(Err("unit before moved"));
+        }
+        found.remove(0);
     }
     let positions = context.places.positions;
     let line = |byte: usize| u32::try_from(positions.line_of(byte)).unwrap_or(u32::MAX);
     let line_shift = parse.lines.cast_signed() - base.lines.cast_signed();
     let last_new = after.map_or(u32::MAX, |seat| line(seat.range.0));
     let last_old = after.map_or(u32::MAX, |_| last_new.saturating_add_signed(i32::try_from(-line_shift).unwrap_or(i32::MIN)));
-    if !rows_within(&base.rows[parse.rows.from..parse.rows.to], &parse.rows.rows, line(before.range.0), (last_old, last_new), line_shift) {
-        return Ok(None);
+    let first_line = before.map_or(0, |seat| line(seat.range.0));
+    if !rows_within(&base.rows[parse.rows.from..parse.rows.to], &parse.rows.rows, first_line, (last_old, last_new), line_shift) {
+        return Ok(Err("rows outside"));
     }
     if let Some(after) = after {
-        if found.last().map(|f| f.seat) != Some(after) || found.len() < 2 {
-            return Ok(None);
+        if found.last().map(|f| f.seat) != Some(after) {
+            return Ok(Err("unit after moved"));
         }
         found.pop();
     }
     context.attributes = old.get(a).map_or(base.after, |u| u.before);
-    let mut units = Vec::with_capacity(found.len() - 1);
-    for (k, found) in found[1..].iter().enumerate() {
+    let mut units = Vec::with_capacity(found.len());
+    for (k, found) in found.iter().enumerate() {
         let unit = build(found, marked, blocks, html, context, false)?;
         let kept_heading = heading && k == 0 && found.part == Part::Heading && found.seat.range.0 == old[a].seat.range.0;
         if unit.seen.far && !kept_heading {
-            return Ok(None);
+            return Ok(Err("new unit far"));
         }
         units.push(unit);
     }
     if heading && units.first().is_none_or(|u| !u.seen.heading) {
-        return Ok(None);
+        return Ok(Err("heading gone"));
     }
     // An item made again reads its list's own fields, as every item of that list beside it does.
-    let beside = [Some(old[a - 1]), old.get(b).map(|u| Seen { seat: u.seat.moved(shift), ..*u })];
+    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| Seen { seat: u.seat.moved(shift), ..*u })];
     let list_changed = units.iter().any(|unit| {
         beside.iter().flatten().any(|other| matches!((unit.seen.seat.item, other.seat.item), (Some((l, _)), Some((m, _))) if l == m) && other.list != unit.seen.list)
     });
-    if list_changed || !ordered(beside[..1].iter().flatten().chain(units.iter().map(|u| &u.seen)).chain(beside[1..].iter().flatten())) {
-        return Ok(None);
+    if list_changed {
+        return Ok(Err("list fields"));
     }
-    Ok(Some(Near { edit, at: a, gone: b - a, units }))
+    if !ordered(beside[..1].iter().flatten().chain(units.iter().map(|u| &u.seen)).chain(beside[1..].iter().flatten())) {
+        return Ok(Err("seats unordered"));
+    }
+    Ok(Ok(Near { edit, at: a, gone: b - a, units }))
 }
 
 /// Each include and conditional directive line of this file the preprocessor read.
@@ -1637,12 +1659,15 @@ mod tests {
         std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i <= text.len()).collect()
     }
 
-    /// One random edit of the kinds a person makes while typing.
-    fn edit(text: &str, rng: &mut Lcg) -> String {
+    const EDIT_KINDS: [&str; 7] = ["replace char", "blank lines", "attribute entry", "title", "delimiter", "delete line", "insert char"];
+
+    /// One random edit of the kinds a person makes while typing, and its kind.
+    fn edit(text: &str, rng: &mut Lcg) -> (String, usize) {
         let starts = line_starts(text);
         let line = starts[rng.next(starts.len())];
         let mut out = text.to_string();
-        match rng.next(7) {
+        let kind = rng.next(EDIT_KINDS.len());
+        match kind {
             0 => {
                 let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
                 if let Some(&at) = chars.get(rng.next(chars.len())) {
@@ -1665,7 +1690,7 @@ mod tests {
                 }
             }
         }
-        out
+        (out, kind)
     }
 
     /// The previous frame's units plus this result give exactly the full result.
@@ -1701,6 +1726,7 @@ mod tests {
     #[test]
     fn kept_plus_changed_equals_full() -> TestResult {
         let (mut checked, mut near) = (0, 0);
+        let mut whole: std::collections::BTreeMap<(usize, &'static str), usize> = std::collections::BTreeMap::new();
         for (n, original) in corpus().iter().enumerate() {
             let key = format!("kept-{n}");
             let mut rng = Lcg(n as u64 + 1);
@@ -1710,7 +1736,8 @@ mod tests {
             let mut shown_rows = applied_rows(&[], &first.rows, None)?;
             for tick in 1..=30u32 {
                 let was = text.clone();
-                text = edit(&text, &mut rng);
+                let kind;
+                (text, kind) = edit(&text, &mut rng);
                 let changed = edit_between(&was, &text);
                 let edit_note = format!(
                     "-- edit at {}: {:?} -> {:?} after {:?}",
@@ -1727,7 +1754,7 @@ mod tests {
                 if keys(&rebuilt) != keys(&full) {
                     let at = keys(&rebuilt).iter().zip(keys(&full)).position(|(a, b)| *a != b);
                     let drawn = |units: &[FullUnit]| at.and_then(|at| units.get(at)).map(|u| relative_key(&u.html));
-                    return Err(format!("doc {n} tick {tick}: rebuilt units differ from the full frame at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{edit_note}\n{text}", drawn(&rebuilt), drawn(&full)));
+                    return Err(format!("doc {n} tick {tick} ({:?}, {:?}): rebuilt units differ from the full frame at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{edit_note}\n{text}", incremental.whole_because, incremental.units.get(at.unwrap_or(0)), drawn(&rebuilt), drawn(&full)));
                 }
                 let held = |units: &[FullUnit]| units.iter().map(|u| placeless(&u.tree)).collect::<Result<Vec<_>, _>>();
                 let (rebuilt_held, full_held) = (held(&rebuilt)?, held(&full)?);
@@ -1753,10 +1780,14 @@ mod tests {
                 }
                 let keyed = incremental.work.iter().find(|(step, _)| *step == "keys").map_or(0, |&(_, n)| n);
                 near += usize::from(keyed < incremental.units.len());
+                *whole.entry((kind, incremental.whole_because.unwrap_or("local"))).or_default() += 1;
                 shown = full;
                 shown_rows = fresh_rows;
                 checked += 1;
             }
+        }
+        for ((kind, why), count) in &whole {
+            eprintln!("{:>16} {why:>18} {count}", EDIT_KINDS[*kind]);
         }
         assert!(checked > 10_000, "steps checked: {checked}");
         assert!(near > 2_000, "fixture control: steps that composed only what their edit changed: {near} of {checked}");
