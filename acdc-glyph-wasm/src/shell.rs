@@ -67,10 +67,14 @@ const STAND_IN: Values = Values {
 
 /// `kind`'s block written with `v`.
 fn source_of(kind: &str, p: &ShellParams, v: &Values) -> Result<String, String> {
-    let shorthand = format!("{}{}", if p.id { format!("#{}", v.id) } else { String::new() }, if p.role { format!(".{}", v.role) } else { String::new() });
+    // An id is written as a named attribute: in the shorthand a `.` in it would start a role.
+    let shorthand = if p.role { format!(".{}", v.role) } else { String::new() };
     let attrs = |first: &str, rest: &[String]| -> String {
         let mut list = vec![format!("{first}{shorthand}")];
         list.extend(rest.iter().cloned());
+        if p.id {
+            list.push(format!("id=\"{}\"", v.id));
+        }
         let list: Vec<String> = list.into_iter().filter(|a| !a.is_empty()).collect();
         if list.is_empty() { String::new() } else { format!("[{}]\n", list.join(",")) }
     };
