@@ -232,15 +232,26 @@ pub fn page_rows_near(parsed: &acdc_parser::ParseResult, source: &str, positions
         sections.push(only.clone());
         level = section.blocks().collect();
     };
-    for b in &touched {
-        (from, to) = (from.min(span(b).0), to.max(span(b).1));
+    // A touched block's lines may hold a sibling's (an attribute entry inside a block's leading
+    // lines): every block of the level the widened lines meet is made again.
+    let mut touched = touched;
+    loop {
+        for b in &touched {
+            (from, to) = (from.min(span(b).0), to.max(span(b).1));
+        }
+        let met: Vec<BlockRef<'_>> = level.iter().filter(|b| b.location().start().include_chain().is_none() && span(b).0 <= to && span(b).1 >= from).cloned().collect();
+        if met.len() == touched.len() {
+            break;
+        }
+        touched = met;
     }
     if from <= header_end {
         return None;
     }
     let shift = i64::from(edit.new_last) - i64::from(edit.old_last);
     let old_to = u32::try_from(i64::from(to) - shift).ok()?;
-    let holding = |r: &PageRow| r.kind == "section" && r.start < from && r.end >= old_to;
+    let held_starts: Vec<u32> = sections.iter().map(|s| s.location().start().line()).collect();
+    let holding = |r: &PageRow| r.kind == "section" && held_starts.contains(&r.start);
     let mut made = Vec::new();
     for section in &sections {
         push(&mut made, section.location(), "section");

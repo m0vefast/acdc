@@ -487,15 +487,17 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         }
         _ => None,
     };
-    let (rows, rows_made) = match near_rows {
-        Some((rows, made)) => (std::rc::Rc::new(rows), made),
-        None => {
-            let rows = acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file);
-            let made = rows.len();
-            (std::rc::Rc::new(rows), made)
-        }
+    let rows_near = near_rows.is_some();
+    let whole_rows = || {
+        let rows = acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file);
+        let made = rows.len();
+        (std::rc::Rc::new(rows), made)
     };
-    let delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
+    let (mut rows, mut rows_made) = match near_rows {
+        Some((rows, made)) => (std::rc::Rc::new(rows), made),
+        None => whole_rows(),
+    };
+    let mut delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
     clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
     let window = match (&base, edit) {
@@ -533,6 +535,13 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     }
     let whole_because = near.as_ref().err().copied();
     let near = near.ok();
+    // The rows made near the edit stand only where the units did: what reaches past the edit
+    // (a counter, a note's number, an id's suffix) is the guards' to see, and they saw it.
+    if rows_near && near.is_none() {
+        (rows, rows_made) = whole_rows();
+        delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
+        clock.lap("page rows");
+    }
     let annotations = match annotations {
         Some(local) => local,
         None => {
