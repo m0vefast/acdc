@@ -969,6 +969,12 @@ impl<'a> SourcePositions<'a> {
         })
     }
 
+    /// The byte where the 1-based line `line` starts.
+    #[must_use]
+    pub fn line_start(&self, line: usize) -> Option<usize> {
+        self.starts.get(line.checked_sub(1)?).copied()
+    }
+
     /// The 1-based number of the line holding byte `at` (a byte in its break belongs to it).
     #[must_use]
     pub fn line_of(&self, at: usize) -> usize {

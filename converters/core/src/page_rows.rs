@@ -121,15 +121,10 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, end, "heading") });
         }
     }
-    let line_starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
-    let includes = Includes { source, line_starts: &line_starts };
-    collect(doc.blocks(), &mut out, 0, refs, &includes, true);
     let positions = acdc_parser::SourcePositions::new(source);
-    for row in &mut out {
-        if let Some(span) = row.span.take() {
-            row.place = Some(place_of(span, source, &line_starts, &positions));
-        }
-    }
+    let includes = Includes { source, positions: &positions };
+    collect(doc.blocks(), &mut out, 0, refs, &includes, true);
+    place_rows(&mut out, &includes);
     // acdc warns at the opening delimiter of each block left unclosed; that block is the
     // innermost delimited row holding the delimiter's line (its ancestors start before it).
     for warning in parsed.warnings() {
@@ -170,6 +165,19 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     for line in (1..=last).filter(|&line| within(line)) {
         out.push(PageRow::new(line, line, "inactive"));
     }
+    order(&mut out);
+    out
+}
+
+fn place_rows(rows: &mut [PageRow], includes: &Includes<'_>) {
+    for row in rows {
+        if let Some(span) = row.span.take() {
+            row.place = Some(place_of(span, includes));
+        }
+    }
+}
+
+fn order(out: &mut Vec<PageRow>) {
     out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
     // Two rows of one table on one line are not nested: they stand in the order they are written,
     // in the slots the rows of that table took.
@@ -187,7 +195,81 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
         }
     }
     out.dedup();
-    out
+}
+
+/// The lines an edit touched: the first, and the last in the text before it and after it.
+#[derive(Debug, Clone, Copy)]
+pub struct LinesEdited {
+    pub first: u32,
+    pub old_last: u32,
+    pub new_last: u32,
+}
+
+/// The table `page_rows` gives for `parsed`, made from `base`, the table of the text before the
+/// edit: its rows above the blocks the edit touches kept, its rows below them moved, those blocks'
+/// rows and the rows of the sections holding them made again, and how many rows were made.
+/// `None` when the edit reaches what rows outside those blocks read: the header, a directive, an
+/// include, a delimited block left open, or a block that ran past them before the edit.
+#[must_use]
+pub fn page_rows_near(parsed: &acdc_parser::ParseResult, source: &str, positions: &acdc_parser::SourcePositions<'_>, base: &[PageRow], edit: LinesEdited, shift_offset: i64) -> Option<(Vec<PageRow>, usize)> {
+    let doc = parsed.document();
+    let open = parsed.warnings().iter().any(|w| matches!(w.kind, WarningKind::UnterminatedTable { .. } | WarningKind::UnterminatedDelimitedBlock { .. }));
+    if open || !parsed.include_directives().is_empty() || parsed.conditionals().next().is_some() {
+        return None;
+    }
+    let header_end = doc.header().map_or(0, |header| header.location().end().line().max(header.heading_location().map_or(0, |at| at.end().line())));
+    let span = |b: &BlockRef<'_>| (b.location().start().line(), b.location().end().line());
+    let (mut from, mut to) = (edit.first, edit.new_last);
+    let mut sections = Vec::new();
+    let mut level: Vec<BlockRef<'_>> = doc.blocks().collect();
+    let touched = loop {
+        let touched: Vec<BlockRef<'_>> = level.iter().filter(|b| b.location().start().include_chain().is_none() && span(b).0 <= to && span(b).1 >= from).cloned().collect();
+        let [only] = touched.as_slice() else { break touched };
+        let BlockKind::Section(section) = only.kind() else { break touched };
+        if from <= section.heading_location().end().line() {
+            break touched;
+        }
+        sections.push(only.clone());
+        level = section.blocks().collect();
+    };
+    for b in &touched {
+        (from, to) = (from.min(span(b).0), to.max(span(b).1));
+    }
+    if from <= header_end {
+        return None;
+    }
+    let shift = i64::from(edit.new_last) - i64::from(edit.old_last);
+    let old_to = u32::try_from(i64::from(to) - shift).ok()?;
+    let holding = |r: &PageRow| r.kind == "section" && r.start < from && r.end >= old_to;
+    let mut made = Vec::new();
+    for section in &sections {
+        push(&mut made, section.location(), "section");
+    }
+    let includes = Includes { source, positions };
+    collect(touched.into_iter(), &mut made, sections.len(), doc.references(), &includes, true);
+    place_rows(&mut made, &includes);
+    let (mut out, mut after) = (Vec::with_capacity(base.len() + made.len()), Vec::new());
+    for row in base {
+        if row.end < from || holding(row) {
+            if !holding(row) {
+                out.push(row.clone());
+            }
+        } else if row.start > old_to {
+            after.push(row.shifted(shift, shift_offset)?);
+        } else if row.start < from || row.end > old_to {
+            return None;
+        }
+    }
+    let count = made.len();
+    let held = made.drain(..sections.len()).collect::<Vec<_>>();
+    order(&mut made);
+    for row in held {
+        let at = out.partition_point(|r| (r.start, std::cmp::Reverse(r.end), r.kind) < (row.start, std::cmp::Reverse(row.end), row.kind));
+        out.insert(at, row);
+    }
+    out.extend(made);
+    out.extend(after);
+    Some((out, count))
 }
 
 /// A heading's row: the line its title is written on, after any attribute lines above it.
@@ -399,37 +481,43 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>) -> Option<(u32, u32, 
 /// The file's lines, for the places of what is written in it and what its includes brought in.
 struct Includes<'a> {
     source: &'a str,
-    line_starts: &'a [usize],
+    positions: &'a acdc_parser::SourcePositions<'a>,
 }
 
 impl Includes<'_> {
+    fn line_start(&self, line: usize) -> usize {
+        self.positions.line_start(line).unwrap_or(self.source.len())
+    }
+
     /// The byte of a line and column (characters, 1-based). A place's line and column are where
     /// it is written; its absolute offset counts the text as the parser read it
     /// (`SourcePositions::input_byte`).
     fn byte_at(&self, line: u32, column: u32) -> usize {
-        let from = self.line_starts[line as usize - 1];
+        let from = self.line_start(line as usize);
         from + self.source[from..].chars().take(column as usize - 1).map(char::len_utf8).sum::<usize>()
     }
 
     /// A line's bytes, its end before its line feed.
     fn line_span(&self, line: usize) -> (usize, usize) {
-        let from = self.line_starts[line - 1];
+        let from = self.line_start(line);
         (from, self.source[from..].find('\n').map_or(self.source.len(), |at| from + at))
     }
 }
 
 /// A table row's place: from its first cell's opener to the end of its last line, or to where
 /// the next row of its table starts when that is sooner.
-fn place_of(span: RowSpan, source: &str, line_starts: &[usize], positions: &acdc_parser::SourcePositions<'_>) -> PagePlace {
+fn place_of(span: RowSpan, includes: &Includes<'_>) -> PagePlace {
+    let source = includes.source;
     let content_end = if span.inclusive { source[span.end..].chars().next().map_or(span.end, |c| span.end + c.len_utf8()) } else { span.end };
     let line_end = source[content_end..].find('\n').map_or(source.len(), |at| content_end + at);
     let end = span.next.map_or(line_end, |next| line_end.min(next));
-    PagePlace { start: point_at(span.start, source, line_starts, positions), end: point_at(end, source, line_starts, positions) }
+    PagePlace { start: point_at(span.start, includes), end: point_at(end, includes) }
 }
 
-fn point_at(byte: usize, source: &str, line_starts: &[usize], positions: &acdc_parser::SourcePositions<'_>) -> PagePoint {
-    let line = line_starts.partition_point(|&s| s <= byte);
-    let from = line_starts[line - 1];
+fn point_at(byte: usize, includes: &Includes<'_>) -> PagePoint {
+    let (source, positions) = (includes.source, includes.positions);
+    let line = positions.line_of(byte);
+    let from = includes.line_start(line);
     PagePoint {
         line: u32::try_from(line).unwrap_or(u32::MAX),
         column: u32::try_from(source[from..byte].chars().count() + 1).unwrap_or(u32::MAX),

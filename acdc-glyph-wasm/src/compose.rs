@@ -471,10 +471,30 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("marks");
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.doc_key, tick));
-    let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
     let lines = input.source.split('\n').count();
     let edit = base.as_ref().map(|base| edit_between(&base.text, input.source));
     let edit_line = edit.map_or(0, |edit| u32::try_from(positions.line_of(edit.at)).unwrap_or(u32::MAX));
+    let near_rows = match (&base, edit) {
+        (Some(base), Some(edit)) if input.file.is_none() => {
+            let breaks = |text: &str| u32::try_from(text.bytes().filter(|&b| b == b'\n').count()).unwrap_or(u32::MAX);
+            let lines_edited = acdc_converters_core::page_rows::LinesEdited {
+                first: edit_line,
+                old_last: edit_line.saturating_add(breaks(&base.text[edit.at..edit.old_end])),
+                new_last: edit_line.saturating_add(breaks(&input.source[edit.at..edit.new_end])),
+            };
+            let shift_offset = i64::try_from(length).unwrap_or(i64::MAX) - i64::try_from(base.length).unwrap_or(i64::MAX);
+            acdc_converters_core::page_rows::page_rows_near(&parsed, input.source, &positions, &base.rows, lines_edited, shift_offset)
+        }
+        _ => None,
+    };
+    let (rows, rows_made) = match near_rows {
+        Some((rows, made)) => (std::rc::Rc::new(rows), made),
+        None => {
+            let rows = acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file);
+            let made = rows.len();
+            (std::rc::Rc::new(rows), made)
+        }
+    };
     let delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
     clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
@@ -608,7 +628,6 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         })
         .collect();
     clock.lap("footnotes");
-    let rows_made = rows.len();
     let text: std::rc::Rc<str> = std::rc::Rc::from(input.source);
     let (all_units, keys_made, annotated, serialized) = (units.len(), keys_made + context.keyed, annotations.nodes, blocks.made);
     if keyed {
