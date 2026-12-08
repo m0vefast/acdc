@@ -241,6 +241,35 @@ fn same_outside(old: &[Mark], new: &[Mark], edit: Edit) -> bool {
         && old.iter().map(moved).eq(new.iter().copied())
 }
 
+/// Whether a line of `text` from the one holding `at` through the one holding `end` could open
+/// or close a block for acdc's preprocessor, whose fence state reaches every line after it
+/// (`CommentScanner::at_verbatim_delimiter`, `at_table_delimiter`); with `following`, the line
+/// after them too, which a line break written or taken away above it can make a fence or not.
+fn fence_near(text: &str, at: usize, end: usize, following: bool) -> bool {
+    let fence = |line: &str| {
+        let t = line.trim().as_bytes();
+        let same = |from: usize| t[from..].iter().all(|&b| b == t[from]);
+        t.starts_with(b"```")
+            || t == b"--"
+            || (t.len() >= 4 && b"-.+_=*/".contains(&t[0]) && same(0))
+            || (t.len() >= 4 && b"|,:!".contains(&t[0]) && t[1] == b'=' && same(1))
+    };
+    let mut pos = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    for line in text[pos..].split('\n') {
+        if pos > end && !following {
+            break;
+        }
+        if fence(line) {
+            return true;
+        }
+        if pos > end {
+            break;
+        }
+        pos += line.len() + 1;
+    }
+    false
+}
+
 /// `rows` as the change of `base`'s table: the rows equal before, the rows equal once moved after.
 fn rows_delta(base: Option<&Frame>, rows: &[PageRow], lines: usize, length: usize) -> RowsDelta {
     let Some(base) = base else {
@@ -1483,6 +1512,9 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
             if let Some(map) = list.as_object() {
                 digest.object(map, true, false);
             }
+            // What the list draws around its items reads every item (a checklist's class).
+            let _ = write_relative(head, &mut Hashing(&mut digest));
+            let _ = write_relative(tail, &mut Hashing(&mut digest));
             let fields = digest.finish();
             if k == 0
                 && let Some((line, _)) = list_start.as_ref().and_then(line_col)
@@ -1517,16 +1549,25 @@ struct Read<'r> {
     lines: usize,
 }
 
-/// The rows the edit changed stand between line `first` and `last` (the frame's, this parse's),
-/// but a row holding the edit whose end only moved with it (a section, a list).
+/// The rows the edit changed stand between line `first` and `last` (the frame's, this parse's);
+/// every other row of the changed range stands as it was, in order, or holds the edit and only
+/// its end moved with it (a section, a list).
 fn rows_within(old: &[PageRow], new: &[PageRow], first: u32, last: (u32, u32), line_shift: isize) -> bool {
-    let holds = |o: &PageRow, n: &PageRow| {
+    let shift = i32::try_from(line_shift).unwrap_or(i32::MAX);
+    let same = |o: &PageRow, n: &PageRow| {
         let mut moved = o.clone();
-        moved.end = moved.end.saturating_add_signed(i32::try_from(line_shift).unwrap_or(i32::MAX));
-        moved == *n && o.start < first
+        moved.end = moved.end.saturating_add_signed(shift);
+        o == n || moved == *n
     };
-    old.iter().all(|o| new.iter().any(|n| holds(o, n)) || (o.start >= first && o.end <= last.0))
-        && new.iter().all(|n| old.iter().any(|o| holds(o, n)) || (n.start >= first && n.end <= last.1))
+    let mut old = old.iter().filter(|o| !(o.start >= first && o.end <= last.0));
+    let mut new = new.iter().filter(|n| !(n.start >= first && n.end <= last.1));
+    loop {
+        match (old.next(), new.next()) {
+            (None, None) => return true,
+            (Some(o), Some(n)) if same(o, n) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The units of this parse that stand in place of the base frame's `at..at + gone`, every other
@@ -1561,7 +1602,12 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
     // The heading right before the edit reads the block after it: made again with it.
     let heading = a > 0 && old[a - 1].heading;
-    if heading {
+    // A line written right under a unit, no blank line between, may be one more line of it.
+    let joins = |u: &Seen| {
+        let gap: Vec<&str> = base.text[u.seat.range.1..edit.at].split('\n').collect();
+        gap.len() < 3 || !gap[1..gap.len() - 1].iter().any(|line| line.trim().is_empty())
+    };
+    if heading || (a > 0 && a <= b && joins(&old[a - 1])) {
         a -= 1;
     }
     let refused = if !base.placed {
@@ -1576,6 +1622,11 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         Some("directives")
     } else if !same_outside(&base.counters, parse.counters, edit) {
         Some("counters")
+    } else if {
+        let breaks = base.text[edit.at..edit.old_end].contains('\n') || places.source[edit.at..edit.new_end].contains('\n');
+        fence_near(&base.text, edit.at, edit.old_end, breaks) || fence_near(places.source, edit.at, edit.new_end, breaks)
+    } {
+        Some("fence")
     } else {
         None
     };
@@ -1904,24 +1955,34 @@ mod tests {
             let items = doc.matches("* entry ").count();
             doc.find(&format!("* entry {} text", items / 2)).map(|i| i + 2)
         };
-        let cases: [(&str, &dyn Fn(&str) -> Option<usize>); 2] = [("paragraph", &in_paragraph), ("list item", &in_item)];
+        let item_start = |doc: &str| in_item(doc).map(|at| at - 2);
+        let item_end = |doc: &str| in_item(doc).and_then(|at| doc[at..].find('\n').map(|i| at + i));
+        let paragraph_end = |doc: &str| in_paragraph(doc).and_then(|at| doc[at..].find('\n').map(|i| at + i));
+        let cases: [(&str, &dyn Fn(&str) -> Option<usize>, &str); 7] = [
+            ("paragraph", &in_paragraph, "x"),
+            ("list item", &in_item, "x"),
+            ("Return splitting a paragraph", &in_paragraph, "\n"),
+            ("Return after a paragraph", &paragraph_end, "\n"),
+            ("Return before a list item", &item_start, "\n"),
+            ("Return continuing a list", &item_end, "\n* "),
+            ("Return ending a list item", &item_end, "\n"),
+        ];
         let mut wrong = Vec::new();
-        for (name, place) in cases {
-            let work_of = |kb: usize| -> Result<Vec<(&'static str, usize)>, String> {
+        for (name, place, typed) in cases {
+            let work_of = |kb: usize| -> Result<(Option<&'static str>, Vec<(&'static str, usize)>), String> {
                 let doc = doc_of(kb);
                 let key = format!("work-{name}-{kb}");
                 run(&doc, &key, None, 1)?;
                 let at = place(&doc).ok_or("no place for the edit")?;
-                let edited = format!("{}x{}", &doc[..at], &doc[at..]);
+                let edited = format!("{}{typed}{}", &doc[..at], &doc[at..]);
                 let composed = run(&edited, &key, Some(1), 2)?;
-                let changed = composed.units.iter().filter(|u| matches!(u, Unit::Changed { .. })).count();
-                assert_eq!(changed, 1, "fixture control: the keystroke changes one unit ({name}, {kb} kb)");
-                assert_eq!(composed.whole_because, None, "fixture control: the keystroke composes locally ({name}, {kb} kb)");
-                Ok(composed.work)
+                Ok((composed.whole_because, composed.work))
             };
-            let (small, large) = (work_of(20)?, work_of(200)?);
+            let ((whole_small, small), (whole_large, large)) = (work_of(20)?, work_of(200)?);
             assert!(!small.is_empty(), "fixture control: compose counts its work");
-            if small != large {
+            if whole_small.is_some() || whole_large.is_some() {
+                wrong.push(format!("{name}: composed whole: 20 kb {whole_small:?}, 200 kb {whole_large:?}"));
+            } else if small != large {
                 wrong.push(format!("{name}: 20 kb {small:?}\n{name}: 200 kb {large:?}"));
             }
         }
@@ -1991,7 +2052,7 @@ mod tests {
         std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i <= text.len()).collect()
     }
 
-    const EDIT_KINDS: [&str; 7] = ["replace char", "blank lines", "attribute entry", "title", "delimiter", "delete line", "insert char"];
+    const EDIT_KINDS: [&str; 9] = ["replace char", "blank lines", "attribute entry", "title", "delimiter", "delete line", "Return", "list continued", "insert char"];
 
     /// One random edit of the kinds a person makes while typing, and its kind.
     fn edit(text: &str, rng: &mut Lcg) -> (String, usize) {
@@ -2014,6 +2075,16 @@ mod tests {
             5 => {
                 let end = text[line..].find('\n').map_or(text.len(), |n| line + n + 1);
                 out.replace_range(line..end, "");
+            }
+            6 => {
+                let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                if let Some(&at) = chars.get(rng.next(chars.len())) {
+                    out.insert(at, '\n');
+                }
+            }
+            7 => {
+                let end = text[line..].find('\n').map_or(text.len(), |n| line + n);
+                out.insert_str(end, "\n* ");
             }
             _ => {
                 let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
@@ -2093,7 +2164,7 @@ mod tests {
                 if rebuilt_held != full_held {
                     let at = rebuilt_held.iter().zip(&full_held).position(|(a, b)| a != b);
                     let tree = |held: &[String]| at.and_then(|at| held.get(at).cloned());
-                    return Err(format!("doc {n} tick {tick}: a kept unit's tree holds what the full frame's does not, at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{edit_note}\n{text}", tree(&rebuilt_held), tree(&full_held)));
+                    return Err(format!("doc {n} tick {tick} ({:?}): a kept unit's tree holds what the full frame's does not, at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{edit_note}\n{text}", incremental.whole_because, tree(&rebuilt_held), tree(&full_held)));
                 }
                 let positions = acdc_parser::SourcePositions::new(&text);
                 for unit in &incremental.units {
