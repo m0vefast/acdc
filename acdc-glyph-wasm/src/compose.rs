@@ -296,9 +296,10 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
         c.get(4..c.len().saturating_sub(3)).unwrap_or("")
     }
     let ours = |c: &str| inner(c).split(' ').next().is_some_and(|tag| matches!(tag, "B" | "L" | "T" | "I" | "H" | "F" | "/B" | "/L" | "/T" | "/I" | "/H" | "/F"));
+    let ends = std::cell::RefCell::new(Vec::new());
     // Two markers say the same once the old one's places are moved (`place`); another comment
     // is text.
-    let same = |x: &str, y: &str, before: bool| {
+    let same = |x: &str, y: &str, before: bool, (a1, b1): (usize, usize)| {
         if !ours(x) {
             return x == y;
         }
@@ -332,6 +333,8 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
                 (None, None) => break true,
                 (Some(p), Some(q)) => match (p.parse::<usize>(), q.parse::<usize>()) {
                     (Ok(m), Ok(k)) if place(old_at(m), before, holder) == Some(new_at(k)) => {}
+                    // A marker holding the window ends where what it holds ends.
+                    (Ok(m), Ok(k)) if xs.clone().next().is_none() && ys.clone().next().is_none() => ends.borrow_mut().push((old_at(m), new_at(k), a1, b1)),
                     (Err(_), Err(_)) if p == q => {}
                     _ => break false,
                 },
@@ -380,7 +383,7 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
             let a0 = i - (j - b0);
             let b1 = new[b0..].find("-->")? + b0 + 3;
             let a1 = old[a0..].find("-->")? + a0 + 3;
-            if b1 > end || !same(&old[a0..a1], &new[b0..b1], before) {
+            if b1 > end || !same(&old[a0..a1], &new[b0..b1], before, (a1, b1)) {
                 return None;
             }
             (i, j) = (a1, b1);
@@ -388,9 +391,34 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
     };
     // Before the window: this parse's HTML up to it against the frame's from its start.
     let Some(i) = walk(0, 0, allowed.start, true) else { return false };
+    let drawn_end = |html: &str, at: &dyn Fn(usize) -> usize| {
+        let (mut end, mut from) = (None, 0);
+        while let Some(open) = html[from..].find("<!--").map(|n| n + from) {
+            let Some(close) = html[open..].find("-->").map(|n| open + n + 3) else { break };
+            if ours(&html[open..close]) {
+                end = end.max(inner(&html[open..close]).rsplit(' ').next().and_then(|p| p.parse::<usize>().ok()).map(at));
+            }
+            from = close;
+        }
+        end
+    };
+    // Past the last thing it draws, in the window or before it once the window's content left it,
+    // and short of the next thing drawn: lines that draw nothing may end it.
+    let first_start = |html: &str, at: &dyn Fn(usize) -> usize| {
+        let c = &html[..html.find("-->").map_or(0, |n| n + 3)];
+        if ours(c) { inner(c).split(' ').find_map(|p| p.parse::<usize>().ok()).map_or(usize::MAX, at) } else { usize::MAX }
+    };
+    let holders_end = |old_to: usize| {
+        let (old_next, new_next) = (first_start(&old[old_to..], old_at), first_start(&new[allowed.end..], new_at));
+        let ends_at = |x: usize, held: Option<usize>, left: Option<usize>, next: usize| Some(x) == left || (held.is_some_and(|h| x >= h) && x < next);
+        ends.borrow().iter().all(|&(m, k, a1, b1)| {
+            ends_at(m, drawn_end(&old[a1..old_to], old_at), drawn_end(&old[a1..i], old_at), old_next)
+                && ends_at(k, drawn_end(&new[b1..allowed.end], new_at), drawn_end(&new[b1..allowed.start], new_at), new_next)
+        })
+    };
     // After it: from the marker of the unit after the window, its places taken back to the frame's.
     let Some(b1) = new.get(allowed.end..).filter(|rest| rest.starts_with("<!--")).and_then(|rest| rest.find("-->")).map(|at| allowed.end + at + 3) else {
-        return allowed.end == new.len();
+        return allowed.end == new.len() && holders_end(old.len());
     };
     let b0 = allowed.end;
     let back = |k: usize| if k >= edit.new_end { Some(k.saturating_add_signed(-shift)) } else { (k <= edit.at).then_some(k) };
@@ -411,7 +439,7 @@ fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range
         }
         from = close;
     };
-    walk(start, allowed.end, new.len(), false) == Some(old.len())
+    holders_end(start) && walk(start, allowed.end, new.len(), false) == Some(old.len())
 }
 
 /// Where `found` is drawn in the HTML its markers were read from.
@@ -3378,8 +3406,6 @@ mod tests {
         Ok(())
     }
 
-    /// D337: every parse this crate makes goes through `parse_text`, the one place that counts
-    /// them (`parse_count`), and the page's compose calls it once. A scan of every source file.
     #[test]
     fn the_written_document_is_read_once_as_the_parser_read_it() -> TestResult {
         // The preprocessor's `origin` is the input as written; the parser's places count the text
@@ -3413,6 +3439,8 @@ mod tests {
         Ok(())
     }
 
+    /// D337: every parse this crate makes goes through `parse_text`, the one place that counts
+    /// them (`parse_count`), and the page's compose calls it once. A scan of every source file.
     #[test]
     fn every_parse_goes_through_parse_text() -> TestResult {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
