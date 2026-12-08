@@ -2657,6 +2657,38 @@ mod tests {
         Ok(())
     }
 
+    /// The same document and keystrokes as the wasm timing (`wasm-timing.mjs`), timed natively:
+    /// each step's milliseconds, to set the wasm build against.
+    #[test]
+    #[ignore = "timing: GLYPH_TIMING_KB=1000 cargo test --release --lib native_compose_timing -- --ignored --nocapture"]
+    fn native_compose_timing() -> TestResult {
+        let kb: usize = std::env::var("GLYPH_TIMING_KB").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+        let mut doc = String::from("= zqadoc Large Note\n:product: Glyph\n:stem: latexmath\n\nThe note opens with {product}.\n");
+        let mut i = 0usize;
+        while doc.len() < kb * 1000 {
+            let back = if i == 0 { String::new() } else { format!(" See <<sec-{}>>.", i - 1) };
+            let mark: String = i.to_string().bytes().map(|d| char::from(b'a' + (d - b'0'))).collect();
+            doc.push_str(&format!(
+                "\n[[sec-{i}]]\n== zqsec{i} Section {i}\n\nParagraph {i} with *bold*, _italic_, `code` and {{product}}.{back} Inline stem:[x^{{{}}} + y_{i}] here. Mark zqmark{mark}.\n\n* item {i} one\n* item {i} two\n\n[source,js]\n----\nconst value{i} = {i} * 2\n----\n\n[cols=\"1,1\"]\n|===\n| name {i} | value\n| row {i} | {}\n|===\n",
+                i % 9 + 1,
+                i * 3
+            ));
+            i += 1;
+        }
+        let show = |ms: &[(&str, f64)]| ms.iter().map(|(k, v)| format!("{k}:{v:.0}")).collect::<Vec<_>>().join(" ");
+        let opened = run(&doc, "timing", None, 1)?;
+        eprintln!("open {} {}", doc.len(), show(&opened.ms));
+        let half = doc.len() / 2;
+        let at = doc[half..].find("Paragraph").map_or(half, |n| half + n);
+        for tick in 2..6u32 {
+            let edited = format!("{}{}{}", &doc[..at], "x".repeat(tick as usize - 1), &doc[at..]);
+            let started = std::time::Instant::now();
+            let composed = run(&edited, "timing", Some(tick - 1), tick)?;
+            eprintln!("key {tick} total {:.0} {}", started.elapsed().as_secs_f64() * 1000.0, show(&composed.ms));
+        }
+        Ok(())
+    }
+
     /// A page drawn as it was passes the whole-page check for every span a window draws: from a
     /// block's start to the next block's start after any later block, or to the end of the HTML
     /// when none follows (`near_window` `drawn`).
