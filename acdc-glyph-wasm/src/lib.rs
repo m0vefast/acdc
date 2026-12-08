@@ -1303,6 +1303,7 @@ pub fn compose_document(
                 ("lint", serde_json::json!(composed.lint)),
                 ("rows", serde_json::json!(composed.rows)),
                 ("footnotes", serde_json::Value::Array(footnotes)),
+                ("ms", serde_json::json!(composed.ms)),
             ] {
                 envelope.insert(key.into(), value);
             }

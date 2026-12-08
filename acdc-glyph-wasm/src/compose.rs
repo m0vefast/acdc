@@ -60,6 +60,37 @@ pub struct Composed {
     pub rows: RowsDelta,
     /// The footnotes list, `nofootnotes` or not: the page decides whether to draw it.
     pub footnotes: Vec<Note>,
+    /// Milliseconds each step of this compose took, in order.
+    pub ms: Vec<(&'static str, f64)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn now_ms() -> f64 {
+    use std::sync::OnceLock;
+    static ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+pub(crate) struct Clock {
+    last: f64,
+    pub(crate) ms: Vec<(&'static str, f64)>,
+}
+
+impl Clock {
+    pub(crate) fn new() -> Self {
+        Self { last: now_ms(), ms: Vec::new() }
+    }
+
+    pub(crate) fn lap(&mut self, step: &'static str) {
+        let now = now_ms();
+        self.ms.push((step, now - self.last));
+        self.last = now;
+    }
 }
 
 /// A block table as the change of the base frame's: rows `[from, to)` of that table replaced by
@@ -119,16 +150,22 @@ thread_local! {
 ///
 /// A parse or render failure, or HTML markers that do not pair with the tree.
 pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Result<Composed, String> {
+    let mut clock = Clock::new();
     let options = parser.clone().build().map_err(|e| e.to_string())?;
     let parsed = match input.file {
         Some(file) => acdc_parser::parse_file_text(input.source, file, &options),
         None => acdc_parser::parse(input.source, &options),
     }
     .map_err(|e| e.to_string())?;
+    clock.lap("parse");
     let positions = acdc_parser::SourcePositions::new(input.source);
+    clock.lap("positions");
     let html = glyph_html(&parsed, parser)?;
+    clock.lap("html");
     let annotations = crate::Annotations::of(&parsed, input.source, &positions)?;
+    clock.lap("annotations");
     let mut document = crate::serialized_document(&parsed)?;
+    clock.lap("tree");
     let blocks = taken_array(&mut document, "blocks");
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
@@ -137,6 +174,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     whole.value(&document, true);
     let mut context = Context { annotations: &annotations, places: Places { source: input.source, positions: &positions }, document: whole.finish(), attributes: (0, 0) };
     let (header, raw) = split_units(&html, blocks, &mut context)?;
+    clock.lap("keys");
     annotations.annotate_document(&mut document, parsed.document())?;
     let keys: Vec<(u64, u64)> = raw.iter().map(|unit| unit.key).collect();
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
@@ -161,6 +199,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             }
         })
         .collect::<Result<_, String>>()?;
+    clock.lap("drawn");
     let notes = footnote_entries(&html, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
     let notes_from = base.as_ref().map(|base| align(&base.notes, &note_keys));
@@ -172,24 +211,21 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             None => Note::Changed { number: note.number, id: note.id, html: note.html, start: note.start, end: note.end },
         })
         .collect();
+    clock.lap("footnotes");
     let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
     let (lines, length) = (input.source.split('\n').count(), input.source.encode_utf16().count());
     let delta = rows_delta(base.as_ref(), &rows, lines, length);
     if keyed {
         remember(Frame { doc_key: input.doc_key.to_string(), tick: input.tick, keys, notes: note_keys, rows, lines, length });
     }
-    Ok(Composed {
-        full: from.is_none(),
-        units,
-        document,
-        header,
-        lists,
-        warnings: parsed.warnings().iter().map(crate::warning_to_json).collect(),
-        lint: lint(input.source, &parsed),
-        fields: crate::document_fields(&parsed),
-        rows: delta,
-        footnotes,
-    })
+    clock.lap("rows");
+    let warnings = parsed.warnings().iter().map(crate::warning_to_json).collect();
+    let lint = lint(input.source, &parsed);
+    clock.lap("lint");
+    let fields = crate::document_fields(&parsed);
+    drop(parsed);
+    clock.lap("rest");
+    Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, lint, fields, rows: delta, footnotes, ms: clock.ms })
 }
 
 struct RawNote {
@@ -1019,6 +1055,42 @@ mod tests {
 
     fn run(source: &str, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
         compose(&ComposeInput { source, file: None, doc_key: key, base_tick: base, tick }, builder())
+    }
+
+    /// The focus driver's `bigAdocDoc(kb:)`.
+    fn big_adoc_doc(kb: usize) -> String {
+        let mut out = String::from("= zqadoc Large Note\n:product: Glyph\n:stem: latexmath\n\nThe note opens with {product}.\n");
+        let mut i = 0usize;
+        while out.len() < kb * 1000 {
+            let back = if i == 0 { String::new() } else { format!(" See <<sec-{}>>.", i - 1) };
+            let mark: String = i.to_string().chars().map(|d| char::from(b'a' + d.to_digit(10).unwrap_or(0) as u8)).collect();
+            out += &format!(
+                "\n[[sec-{i}]]\n== zqsec{i} Section {i}\n\nParagraph {i} with *bold*, _italic_, `code` and {{product}}.{back} Inline stem:[x^{{{}}} + y_{i}] here. Mark zqmark{mark}.\n\n* item {i} one\n* item {i} two\n\n[source,js]\n----\nconst value{i} = {i} * 2\n----\n\n[cols=\"1,1\"]\n|===\n| name {i} | value\n| row {i} | {}\n|===\n",
+                i % 9 + 1,
+                i * 3
+            );
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "timing: cargo test --release -p acdc-glyph-wasm --lib compose_steps_of_one_keystroke -- --ignored --nocapture"]
+    fn compose_steps_of_one_keystroke() -> TestResult {
+        let doc = big_adoc_doc(1000);
+        let first = run(&doc, "timing", None, 1)?;
+        println!("open bytes:{} {:?}", doc.len(), first.ms);
+        let at = doc.len() / 2;
+        let at = doc[at..].find("Paragraph").map(|i| at + i).ok_or("no paragraph")?;
+        for tick in 2..5u32 {
+            let edited = format!("{}{}{}", &doc[..at], "x".repeat(tick as usize - 1), &doc[at..]);
+            let t0 = now_ms();
+            let composed = run(&edited, "timing", Some(tick - 1), tick)?;
+            let total = now_ms() - t0;
+            let changed = composed.units.iter().filter(|u| matches!(u, Unit::Changed { .. })).count();
+            println!("key tick:{tick} total:{total:.1} changed:{changed}/{} {:?}", composed.units.len(), composed.ms);
+        }
+        Ok(())
     }
 
     /// Each unit of a full frame: (key, html, tree).
