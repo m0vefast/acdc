@@ -119,18 +119,18 @@ fn run(parent: &Node, names: &[&str], count: usize) -> Result<Range<usize>, Stri
 }
 
 /// The end of `parent`'s `i`-th child with the text after it, up to the next child or the end tag.
-fn with_tail(parent: &Node, i: usize) -> Result<Range<usize>, String> {
+pub(crate) fn with_tail(parent: &Node, i: usize) -> Result<Range<usize>, String> {
     let node = parent.children.get(i).ok_or("no such child")?;
     let end = parent.children.get(i + 1).map_or(parent.inner.end, |next| next.outer.start);
     Ok(node.outer.start..end)
 }
 
-fn slot(k: usize) -> String {
+pub(crate) fn slot(k: usize) -> String {
     format!("<glyph-slot data-k=\"{k}\"></glyph-slot>")
 }
 
 /// `html[within]` with each cut's bytes replaced; cuts lie in `within`, apart, in order.
-fn splice(html: &str, within: Range<usize>, cuts: &[(Range<usize>, String)]) -> Result<String, String> {
+pub(crate) fn splice(html: &str, within: Range<usize>, cuts: &[(Range<usize>, String)]) -> Result<String, String> {
     let mut out = String::new();
     let mut last = within.start;
     for (at, with) in cuts {
@@ -143,7 +143,7 @@ fn splice(html: &str, within: Range<usize>, cuts: &[(Range<usize>, String)]) -> 
 }
 
 /// `text` with `from` replaced by `to` exactly once, or an error naming what was not drawn.
-fn swap(text: &str, from: &str, to: &str) -> Result<String, String> {
+pub(crate) fn swap(text: &str, from: &str, to: &str) -> Result<String, String> {
     match text.matches(from).count() {
         1 => Ok(text.replacen(from, to, 1)),
         n => Err(format!("`{from}` drawn {n} times in `{text}`")),

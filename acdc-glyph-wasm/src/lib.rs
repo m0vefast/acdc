@@ -33,6 +33,7 @@ use wasm_bindgen::prelude::*;
 
 mod compose;
 mod shell;
+mod shell_doc;
 mod shell_table;
 
 /// Where a node stands: start and end line and column, and the include chain.
@@ -1335,7 +1336,7 @@ pub fn shell_template(kind: &str, params: JsValue) -> Result<JsValue, JsValue> {
 /// The block kinds `shell_template` draws.
 #[wasm_bindgen]
 pub fn shell_kinds() -> Result<JsValue, JsValue> {
-    to_js(&shell::KINDS.iter().chain(shell_table::KINDS).collect::<Vec<_>>())
+    to_js(&shell::KINDS.iter().chain(shell_table::KINDS).chain(shell_doc::KINDS).collect::<Vec<_>>())
 }
 
 /// Parse a full AsciiDoc document and render it to HTML: embedded unless `embedded` is

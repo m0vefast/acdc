@@ -45,6 +45,8 @@ pub struct ShellParams {
     pub rowspan: bool,
     /// A table cell holding AsciiDoc blocks (`a|`).
     pub asciidoc: bool,
+    /// A document title's subtitle.
+    pub subtitle: bool,
 }
 
 /// The block kinds a template is drawn for.
@@ -131,6 +133,11 @@ fn source_of(kind: &str, p: &ShellParams, v: &Values) -> Result<String, String> 
 
 /// The converter's Glyph export of `source`, markers in.
 pub(crate) fn glyph_html(source: &str) -> Result<String, String> {
+    html(source, true)
+}
+
+/// The converter's embedded HTML of `source`, its Glyph export or not.
+pub(crate) fn html(source: &str, glyph_export: bool) -> Result<String, String> {
     let converter = acdc_converters_html::Converter::new(
         acdc_converters_core::Options::builder().embedded(true).build(),
         crate::options_builder(None),
@@ -140,18 +147,18 @@ pub(crate) fn glyph_html(source: &str) -> Result<String, String> {
     converter
         .convert_to_string(
             parsed.document(),
-            &acdc_converters_html::RenderOptions { embedded: true, glyph_export: true, ..Default::default() },
+            &acdc_converters_html::RenderOptions { embedded: true, glyph_export, ..Default::default() },
         )
         .map_err(|e| format!("render: {e}"))
 }
 
 /// A marker the converter writes: `<!--X …-->` opens, `<!--/X-->` closes.
-struct Marker {
-    at: std::ops::Range<usize>,
-    open: bool,
+pub(crate) struct Marker {
+    pub at: std::ops::Range<usize>,
+    pub open: bool,
 }
 
-fn markers(html: &str) -> Vec<Marker> {
+pub(crate) fn markers(html: &str) -> Vec<Marker> {
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = html[from..].find("<!--") {
@@ -225,6 +232,9 @@ pub(crate) fn strip(html: &str) -> String {
 pub fn template(kind: &str, params: &ShellParams) -> Result<String, String> {
     if crate::shell_table::KINDS.contains(&kind) {
         return crate::shell_table::template(kind, params);
+    }
+    if crate::shell_doc::KINDS.contains(&kind) {
+        return crate::shell_doc::template(kind, params);
     }
     let v = &STAND_IN;
     let (mut shell, pieces) = cut(&glyph_html(&source_of(kind, params, v)?)?)?;
