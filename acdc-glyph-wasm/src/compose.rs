@@ -151,11 +151,7 @@ thread_local! {
 pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Result<Composed, String> {
     let mut clock = Clock::new();
     let options = parser.clone().build().map_err(|e| e.to_string())?;
-    let parsed = match input.file {
-        Some(file) => acdc_parser::parse_file_text(input.source, file, &options),
-        None => acdc_parser::parse(input.source, &options),
-    }
-    .map_err(|e| e.to_string())?;
+    let parsed = crate::parse_text(input.source, input.file, &options).map_err(|e| e.to_string())?;
     clock.lap("parse");
     let positions = acdc_parser::SourcePositions::new(input.source);
     clock.lap("positions");
@@ -220,21 +216,33 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("rows");
     let warnings = parsed.warnings().iter().map(crate::warning_to_json).collect();
     let fields = crate::document_fields(&parsed);
-    drop(parsed);
+    if keyed {
+        LAST_PARSE.with(|last| *last.borrow_mut() = Some(LastParse { doc_key: input.doc_key.to_string(), tick: input.tick, source: input.source.to_string(), parsed }));
+    }
     clock.lap("rest");
     Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms })
 }
 
-/// `acdc-lint`'s findings for `source`, a problem inside an included file shown on the line that
-/// includes it. Kept out of `compose`: a keystroke does not wait for it (D680).
-pub fn lint_text(source: &str, file: Option<&str>, parser: OptionsBuilder<'static>) -> Result<Vec<LintJson>, String> {
-    let options = parser.build().map_err(|e| e.to_string())?;
-    let parsed = match file {
-        Some(file) => acdc_parser::parse_file_text(source, file, &options),
-        None => acdc_parser::parse(source, &options),
-    }
-    .map_err(|e| e.to_string())?;
-    Ok(lint(source, &parsed))
+/// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
+struct LastParse {
+    doc_key: String,
+    tick: u32,
+    source: String,
+    parsed: acdc_parser::ParseResult,
+}
+
+thread_local! { static LAST_PARSE: std::cell::RefCell<Option<LastParse>> = const { std::cell::RefCell::new(None) }; }
+
+/// `acdc-lint`'s findings for the parse the last compose made of `source` at `tick` (a problem
+/// inside an included file shown on the line that includes it); `None` when the last compose
+/// was of other text, another tick or another document. Never parses (D680: no keystroke waits
+/// for it; D337: one parse).
+pub fn lint_last(doc_key: &str, tick: u32, source: &str) -> Option<Vec<LintJson>> {
+    LAST_PARSE.with(|last| {
+        let last = last.borrow();
+        let last = last.as_ref().filter(|last| !doc_key.is_empty() && last.doc_key == doc_key && last.tick == tick && last.source == source)?;
+        Some(lint(&last.source, &last.parsed))
+    })
 }
 
 struct RawNote {
@@ -410,8 +418,9 @@ fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
     let mut from = 0;
     std::iter::from_fn(move || {
         loop {
-            let open = from + html.get(from..)?.find("<!--")?;
-            let close = open + html.get(open..)?.find("-->")? + 3;
+            let bytes = html.as_bytes();
+            let open = from + bytes.get(from..)?.windows(4).position(|w| w == b"<!--")?;
+            let close = open + bytes.get(open..)?.windows(3).position(|w| w == b"-->")? + 3;
             from = close;
             let body = html.get(open + 4..close - 3)?;
             let mut parts = body.split(' ');
@@ -1091,7 +1100,8 @@ mod tests {
         println!("open bytes:{} {:?}", doc.len(), first.ms);
         let at = doc.len() / 2;
         let at = doc[at..].find("Paragraph").map(|i| at + i).ok_or("no paragraph")?;
-        for tick in 2..5u32 {
+        let ticks: u32 = std::env::var("COMPOSE_TICKS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+        for tick in 2..2 + ticks {
             let edited = format!("{}{}{}", &doc[..at], "x".repeat(tick as usize - 1), &doc[at..]);
             let t0 = now_ms();
             let composed = run(&edited, "timing", Some(tick - 1), tick)?;
@@ -1719,12 +1729,77 @@ mod tests {
         Ok(())
     }
 
+    /// D337: every parse this crate makes goes through `parse_text`, the one place that counts
+    /// them (`parse_count`), and the page's compose calls it once. A scan of every source file.
+    #[test]
+    fn every_parse_goes_through_parse_text() -> TestResult {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut outside = Vec::new();
+        let mut compose_calls = 0;
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            let mut in_parse_text = false;
+            for (n, line) in code.lines().enumerate() {
+                if line.starts_with("pub(crate) fn parse_text(") {
+                    in_parse_text = true;
+                } else if line.starts_with('}') {
+                    in_parse_text = false;
+                }
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for call in ["acdc_parser::parse(", "acdc_parser::parse_file_text(", "Lintable::lint(", "parse_file_text(source"] {
+                    if line.contains(call) && !in_parse_text {
+                        outside.push(format!("{}:{}: {}", path.display(), n + 1, trimmed));
+                    }
+                }
+                if path.ends_with("compose.rs") && line.contains("parse_text(") && !line.contains("fn parse_text") {
+                    compose_calls += 1;
+                }
+            }
+        }
+        outside.dedup();
+        assert!(outside.is_empty(), "parses outside parse_text:\n{}", outside.join("\n"));
+        assert_eq!(compose_calls, 1, "compose.rs calls parse_text once (compose's own parse)");
+        Ok(())
+    }
+
+    /// D337 / D680: lint reads the parse the last compose made, and only for the text, tick and
+    /// document it was made of; anything else is no answer, never a parse of its own.
+    #[test]
+    fn lint_reads_only_the_last_compose() -> TestResult {
+        let one = "= Doc\n\npara one   \n\n# A Markdown heading\n";
+        let two = "= Doc\n\npara two\n";
+        run(one, "last-a", None, 1)?;
+        let linted = lint_last("last-a", 1, one).ok_or("no lint for the text just composed")?;
+        assert!(!linted.is_empty(), "fixture control: the text has lint findings");
+        let cases: [(&str, u32, &str); 4] = [("last-a", 1, two), ("last-a", 2, one), ("last-b", 1, one), ("", 1, one)];
+        for (key, tick, text) in cases {
+            assert_eq!(lint_last(key, tick, text), None, "{key} {tick} {text:?}");
+        }
+        run(two, "last-a", Some(1), 2)?;
+        assert_eq!(lint_last("last-a", 1, one), None, "a later compose replaces the kept parse");
+        assert!(lint_last("last-a", 2, two).is_some());
+        run(two, "", None, 3)?;
+        assert!(lint_last("last-a", 2, two).is_some(), "an unkeyed compose keeps nothing");
+        Ok(())
+    }
+
     #[test]
     fn lint_equals_separate_lint() -> TestResult {
         let mut differences = Vec::new();
         let mut checked = 0;
         for (n, text) in corpus().iter().enumerate() {
-            let Ok(linted) = lint_text(text, None, builder()) else { continue };
+            if run(text, &format!("lint-{n}"), None, 1).is_err() {
+                continue;
+            }
+            let linted = lint_last(&format!("lint-{n}"), 1, text).ok_or("the parse just composed is not kept")?;
             let options = acdc_lint::LintOptions::new(Vec::new());
             let Ok(report) = acdc_lint::Lintable::lint(text.as_str(), &options) else { continue };
             checked += 1;
@@ -1756,7 +1831,8 @@ mod tests {
         fs::write(dir.join("outer.adoc"), "Outer.\n\ninclude::inner.adoc[]\n").map_err(|e| e.to_string())?;
         fs::write(dir.join("inner.adoc"), "image::deep.png[]\n").map_err(|e| e.to_string())?;
         let file = dir.join("main.adoc");
-        let linted = lint_text(main, file.to_str(), builder())?;
+        compose(&ComposeInput { source: main, file: file.to_str(), doc_key: "lint-include", base_tick: None, tick: 1 }, builder())?;
+        let linted = lint_last("lint-include", 1, main).ok_or("the parse just composed is not kept")?;
         let report = acdc_lint::Lintable::lint(main, &acdc_lint::LintOptions::new(Vec::new())).map_err(|e| e.to_string())?;
         let mut expected: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
         let alt = |line| LintJson {

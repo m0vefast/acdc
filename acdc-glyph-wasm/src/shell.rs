@@ -144,7 +144,7 @@ pub(crate) fn html(source: &str, glyph_export: bool) -> Result<String, String> {
         crate::options_builder(None),
     )
     .map_err(|e| e.to_string())?;
-    let parsed = acdc_parser::parse(source, converter.parser_options()).map_err(|e| e.to_string())?;
+    let parsed = crate::parse_text(source, None, converter.parser_options()).map_err(|e| e.to_string())?;
     converter
         .convert_to_string(
             parsed.document(),

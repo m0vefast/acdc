@@ -949,6 +949,23 @@ fn offset_empty_span(items: &mut [serde_json::Value], positions: &acdc_parser::S
     }
 }
 
+thread_local! { static PARSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
+/// Every parse this crate makes, counted (`parse_count`); `file` places it as that file's text.
+pub(crate) fn parse_text(source: &str, file: Option<&str>, options: &Options<'_>) -> Result<acdc_parser::ParseResult, acdc_parser::Error> {
+    PARSES.with(|n| n.set(n.get().wrapping_add(1)));
+    match file {
+        Some(file) => acdc_parser::parse_file_text(source, file, options),
+        None => acdc_parser::parse(source, options),
+    }
+}
+
+/// How many parses this module has made since it loaded (D337: one per keystroke, none for lint).
+#[wasm_bindgen]
+pub fn parse_count() -> u32 {
+    PARSES.with(std::cell::Cell::get)
+}
+
 fn document_envelope(
     source: &str,
     file: Option<&str>,
@@ -958,11 +975,7 @@ fn document_envelope(
         Ok(options) => options,
         Err(e) => return err_envelope(e),
     };
-    let parsed = match file {
-        Some(file) => acdc_parser::parse_file_text(source, file, &options),
-        None => acdc_parser::parse(source, &options),
-    };
-    match parsed {
+    match parse_text(source, file, &options) {
         Ok(result) => {
             let warnings: Vec<WarningJson> =
                 result.warnings().iter().map(warning_to_json).collect();
@@ -1234,41 +1247,29 @@ pub fn include_directives(
     }
 }
 
-/// One parse per keystroke for the page: the tree, acdc's marked HTML and lint,
-/// cut into units, handing back only the units whose HTML changed since the frame
-/// the page shows (`base_tick`, from the page's `renderedTick`).
+/// `acdc-lint`'s findings for the parse the last `compose_document` of `doc_key` made of `source`
+/// at `tick` (`compose::lint_last`): `{ ok: true, diagnostics }`, or `{ ok: true, stale: true }`
+/// when that compose was of other text. Never parses.
+#[wasm_bindgen]
+pub fn lint_document(doc_key: &str, tick: u32, source: &str) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    match compose::lint_last(doc_key, tick, source) {
+        Some(diagnostics) => to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics })),
+        None => to_js(&serde_json::json!({ "ok": true, "stale": true })),
+    }
+}
+
+/// One parse per keystroke for the page: the tree and acdc's marked HTML, cut into units,
+/// handing back only the units whose HTML changed since the frame the page shows (`base_tick`,
+/// from the page's `renderedTick`). Lint reads this parse later (`lint_document`).
 ///
 /// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
 /// - `doc_key`: names the document, so a frame of another document is never a base.
 ///
-/// Returns `{ ok: true, full, units, document, header, lists, warnings, lint }` and the
+/// Returns `{ ok: true, full, units, document, header, lists, warnings, ms }` and the
 /// fields a whole parse answers beside its tree (`document_fields`), each unit
 /// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html }`, each list
 /// `[first, end)` unit indices; or `{ ok: false, error }`.
-/// `acdc-lint`'s findings for the document `compose_document` composes from the same arguments
-/// (`compose::lint_text`): `{ ok: true, diagnostics }` or `{ ok: false, error }`.
-#[wasm_bindgen]
-pub fn lint_document(
-    source: &str,
-    safe_mode: Option<String>,
-    attributes: Option<js_sys::Object>,
-    file: Option<String>,
-    resolver: Option<js_sys::Function>,
-) -> Result<JsValue, JsValue> {
-    ensure_panic_hook();
-    let mut builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
-        Ok(builder) => builder,
-        Err(e) => return err_envelope(e),
-    };
-    if let Some(callback) = resolver {
-        builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
-    }
-    match compose::lint_text(source, file.as_deref(), builder) {
-        Ok(diagnostics) => to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics })),
-        Err(e) => err_envelope(e),
-    }
-}
-
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn compose_document(
@@ -1382,7 +1383,7 @@ pub fn render_html(
         Ok(converter) => converter,
         Err(e) => return err_envelope(e),
     };
-    let result = match acdc_parser::parse(source, converter.parser_options()) {
+    let result = match parse_text(source, None, converter.parser_options()) {
         Ok(result) => result,
         Err(e) => return err_envelope(e),
     };
@@ -1498,8 +1499,13 @@ pub(crate) fn lint_diag_to_json(d: &acdc_lint::LintDiagnostic) -> LintJson {
 pub fn lint_block(source: &str) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
     let options = acdc_lint::LintOptions::new(Vec::new());
-    match acdc_lint::Lintable::lint(source, &options) {
-        Ok(report) => {
+    let parser = Options::builder()
+        .with_safe_mode(acdc_parser::SafeMode::default())
+        .with_compatibility_mode(acdc_parser::CompatibilityMode::default())
+        .build();
+    match parser.and_then(|parser| parse_text(source, None, &parser)) {
+        Ok(parsed) => {
+            let report = acdc_lint::lint_parsed(source, &parsed, &options);
             let diagnostics: Vec<LintJson> =
                 report.diagnostics().iter().map(lint_diag_to_json).collect();
             to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics }))
