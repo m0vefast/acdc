@@ -1240,9 +1240,11 @@ fn run_fixture_test(
     Ok(())
 }
 
-/// Tags and text in document order. A text run between tags that is only a line
-/// break and indentation is layout, not content, and is left out, except inside `pre`.
-fn html_tokens(html: &str) -> Vec<&str> {
+/// Tags and text in document order, character references decoded as the HTML tree
+/// holds them. A text run
+/// between tags that is only a line break and indentation is layout, not content, and
+/// is left out, except inside `pre`.
+fn html_tokens(html: &str) -> Vec<std::borrow::Cow<'_, str>> {
     let mut tokens = Vec::new();
     let mut pre_depth = 0usize;
     let mut rest = html;
@@ -1265,7 +1267,7 @@ fn html_tokens(html: &str) -> Vec<&str> {
         {
             continue;
         }
-        tokens.push(token);
+        tokens.push(html_escape::decode_html_entities(token));
     }
     tokens
 }
@@ -1283,6 +1285,12 @@ fn html_tokens(html: &str) -> Vec<&str> {
 #[case::text_with_leading_break("<p>\na</p>", "<p>a</p>", false)]
 #[case::tag_name("<p>a</p>", "<div>a</div>", false)]
 #[case::missing_tag("<p>a</p><hr>", "<p>a</p>", false)]
+#[case::named_and_numeric_reference("<p>don&#8217;t</p>", "<p>don&rsquo;t</p>", true)]
+#[case::hex_and_decimal_reference("<p>&#x1F600;</p>", "<p>&#128512;</p>", true)]
+#[case::reference_in_attribute("<a title=\"Tip &#169;\">x</a>", "<a title=\"Tip ©\">x</a>", true)]
+#[case::different_attribute_characters("<a title=\"&#169;\">x</a>", "<a title=\"&#174;\">x</a>", false)]
+#[case::different_characters("<p>&#8217;</p>", "<p>&lsquo;</p>", false)]
+#[case::escaped_markup_is_text("<p>&lt;b&gt;</p>", "<p><b></b></p>", false)]
 fn fixture_comparison_ignores_only_layout_between_tags(
     #[case] expected: &str,
     #[case] actual: &str,
