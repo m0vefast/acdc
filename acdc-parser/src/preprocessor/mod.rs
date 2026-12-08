@@ -1071,7 +1071,7 @@ impl Preprocessor {
     /// `Cow::Borrowed` (optionally trimming a single trailing newline to match
     /// `str::lines`'s drop-trailing-empty behavior). Slow path: rebuild the
     /// buffer line-by-line as before.
-    fn normalize(input: &str) -> Cow<'_, str> {
+    pub(crate) fn normalize(input: &str) -> Cow<'_, str> {
         // Match the original behavior of `input.lines()`: a single trailing
         // newline (`\n` or `\r\n`) is dropped.
         let trimmed = input

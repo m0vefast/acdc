@@ -2794,6 +2794,64 @@ mod tests {
         Ok(())
     }
 
+    /// A space written at a line's end is read as no byte (the preprocessor trims it): every unit
+    /// not holding that line parses to what it did, and every one after it stands one further on.
+    #[test]
+    fn a_trailing_space_changes_no_unit_but_its_own() -> TestResult {
+        let mut wrong: Vec<String> = Vec::new();
+        let mut checked = 0;
+        for (n, source) in corpus().iter().enumerate() {
+            let Ok(plain) = run(source, "", None, 0) else { continue };
+            let ends: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
+            for (k, &end) in ends.iter().enumerate().step_by(ends.len().div_ceil(12).max(1)) {
+                let spaced = format!("{} {}", &source[..end], &source[end..]);
+                let Ok(moved) = run(&spaced, "", None, 0) else { continue };
+                let at = source[..end].encode_utf16().count();
+                let facts = |composed: &Composed| -> Result<Vec<(Option<usize>, String, String)>, String> {
+                    composed.units.iter().map(|u| match u {
+                        Unit::Changed { start, html, tree, .. } => Ok((*start, relative_key(html), placeless(tree)?)),
+                        Unit::Kept { .. } => Err("a full frame has a kept unit".to_string()),
+                    }).collect()
+                };
+                let (was, now) = (facts(&plain)?, facts(&moved)?);
+                if was.len() != now.len() {
+                    wrong.push(format!("doc {n} line {}: {} units, then {}", k + 1, was.len(), now.len()));
+                    continue;
+                }
+                // A unit holds the line when its places reach it: a titled list's every item draws
+                // the title above the item.
+                let reach: Vec<Option<(usize, usize)>> = plain.units.iter().map(|u| match u {
+                    Unit::Changed { html, .. } => comments(html).filter(|c| c.chain.is_none()).filter_map(|c| c.numbers).fold(None, |r, (s, e)| Some(r.map_or((s, e), |(a, b): (usize, usize)| (a.min(s), b.max(e))))),
+                    Unit::Kept { .. } => None,
+                }).collect();
+                let holds = |i: usize| {
+                    reach[i].is_some_and(|(s, e)| s <= at && at <= e)
+                        || was[i].0.is_some_and(|s| s <= at) && was.get(i + 1).and_then(|u| u.0).is_none_or(|next| at < next)
+                };
+                for i in (0..was.len()).filter(|&i| !holds(i)) {
+                    let after = was[i].0.is_some_and(|s| s > at);
+                    let start = was[i].0.map(|s| if after { s + 1 } else { s });
+                    if (start, &was[i].1, &was[i].2) != (now[i].0, &now[i].1, &now[i].2) {
+                        let (field, a, b) = if start != now[i].0 {
+                            ("start", format!("{start:?}"), format!("{:?}", now[i].0))
+                        } else if was[i].1 != now[i].1 {
+                            ("html", was[i].1.clone(), now[i].1.clone())
+                        } else {
+                            ("tree", was[i].2.clone(), now[i].2.clone())
+                        };
+                        let from = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count().saturating_sub(40);
+                        let cut = |s: &str| s.get(from.min(s.len())..).unwrap_or("").chars().take(120).collect::<String>().replace('\n', "⏎");
+                        wrong.push(format!("doc {n} line {} {:?} unit {i}: its {field} differs\n    was {}\n    now {}", k + 1, source[..end].rsplit('\n').next().unwrap_or(""), cut(&a), cut(&b)));
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {checked} units changed by a space at another unit's line end:\n{}", wrong.len(), wrong.iter().take(15).cloned().collect::<Vec<_>>().join("\n"));
+        assert!(checked > 10_000, "fixture control: units checked {checked}");
+        Ok(())
+    }
+
     /// What the whole-page check refuses: per edit, the units the full frames differ in past their
     /// common head and tail, so each refusal can be named as a row of `CROSS_BLOCK_STATE`.
     #[test]
@@ -3322,6 +3380,39 @@ mod tests {
 
     /// D337: every parse this crate makes goes through `parse_text`, the one place that counts
     /// them (`parse_count`), and the page's compose calls it once. A scan of every source file.
+    #[test]
+    fn the_written_document_is_read_once_as_the_parser_read_it() -> TestResult {
+        // The preprocessor's `origin` is the input as written; the parser's places count the text
+        // as read (trailing blanks dropped). One reader slices it, through `normalize`.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../acdc-parser/src");
+        let mut stack = vec![root];
+        let mut readers = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") || path.file_name().is_some_and(|n| n.to_string_lossy().contains("test")) {
+                    continue;
+                }
+                let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let code = text.split("#[cfg(test)]").next().unwrap_or("");
+                for (n, line) in code.lines().enumerate() {
+                    let trimmed = line.trim_start();
+                    if !trimmed.starts_with("//") && (line.contains("result.origin") || line.contains("apply_written_texts(&")) {
+                        readers.push(format!("{}:{}: {trimmed}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), n + 1));
+                    }
+                }
+            }
+        }
+        let through = readers.iter().filter(|r| r.contains("apply_written_texts(") && r.contains("Preprocessor::normalize(origin)")).count();
+        let taken = readers.iter().filter(|r| r.contains("let origin = result.origin")).count();
+        assert!(through == 1 && taken == 1 && readers.len() == 2, "the written document's readers: {readers:#?}");
+        Ok(())
+    }
+
     #[test]
     fn every_parse_goes_through_parse_text() -> TestResult {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

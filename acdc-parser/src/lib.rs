@@ -629,8 +629,10 @@ fn parse_input(
             }
             let result = match grammar::document_parser::document(&owner.source, &mut state) {
                 Ok(Ok(mut doc)) => {
+                    // A written span counts the text as read (`SourcePositions::input_byte` takes
+                    // it to the input), each line's trailing blanks dropped.
                     if let Some(origin) = &origin {
-                        grammar::apply_written_texts(&mut doc.blocks, &state, origin);
+                        grammar::apply_written_texts(&mut doc.blocks, &state, &Preprocessor::normalize(origin));
                     }
                     grammar::reference_text::finish_document(&mut state, &mut doc)?;
                     (doc.attribute_references, doc.counter_references) = state.reference_locations()?;
