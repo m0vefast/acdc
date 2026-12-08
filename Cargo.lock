@@ -68,6 +68,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "giallo",
+ "html-escape",
  "percent-encoding",
  "pretty_assertions",
  "quick-xml 0.42.0",

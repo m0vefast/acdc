@@ -36,6 +36,7 @@ sha2 = "0.11"
 
 [dev-dependencies]
 acdc-converters-dev.workspace = true
+html-escape.workspace = true
 pretty_assertions.workspace = true
 rstest.workspace = true
 sha2 = "0.11"

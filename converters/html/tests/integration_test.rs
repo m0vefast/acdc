@@ -1471,11 +1471,70 @@ fn run_fixture_test(
     let actual_normalized = remove_lines_trailing_whitespace(&actual);
 
     pretty_assertions::assert_eq!(
-        expected_normalized,
-        actual_normalized,
+        html_tokens(&expected_normalized).join("\n"),
+        html_tokens(&actual_normalized).join("\n"),
         "HTML output mismatch for fixture: {file_name}",
     );
     Ok(())
+}
+
+/// Tags and text in document order, character references decoded as the HTML tree
+/// holds them. A text run
+/// between tags that is only a line break and indentation is layout, not content, and
+/// is left out, except inside `pre`.
+fn html_tokens(html: &str) -> Vec<std::borrow::Cow<'_, str>> {
+    let mut tokens = Vec::new();
+    let mut pre_depth = 0usize;
+    let mut rest = html;
+    while !rest.is_empty() {
+        let end = if rest.starts_with('<') {
+            rest.find('>').map_or(rest.len(), |i| i + 1)
+        } else {
+            rest.find('<').unwrap_or(rest.len())
+        };
+        let (token, tail) = rest.split_at(end);
+        rest = tail;
+        if token == "<pre>" || token.starts_with("<pre ") {
+            pre_depth += 1;
+        } else if token == "</pre>" {
+            pre_depth = pre_depth.saturating_sub(1);
+        } else if pre_depth == 0
+            && !token.starts_with('<')
+            && token.contains('\n')
+            && token.trim().is_empty()
+        {
+            continue;
+        }
+        tokens.push(html_escape::decode_html_entities(token));
+    }
+    tokens
+}
+
+#[rstest::rstest]
+#[case::line_break_between_blocks("<p>a</p>\n<p>b</p>", "<p>a</p><p>b</p>", true)]
+#[case::indentation_between_blocks("<div>\n  <p>a</p>\n</div>", "<div><p>a</p></div>", true)]
+#[case::line_break_inside_pre("<pre>a\n</pre>", "<pre>a</pre>", false)]
+#[case::blank_line_inside_pre_code("<pre><code>\n</code></pre>", "<pre><code></code></pre>", false)]
+#[case::pre_with_attributes("<pre class=\"x\"><code>\n</code></pre>", "<pre class=\"x\"><code></code></pre>", false)]
+#[case::space_between_inline_tags("<b>a</b> <i>b</i>", "<b>a</b><i>b</i>", false)]
+#[case::attribute_value("<p class=\"a\">x</p>", "<p class=\"b\">x</p>", false)]
+#[case::attribute_order("<p id=\"i\" class=\"a\">x</p>", "<p class=\"a\" id=\"i\">x</p>", false)]
+#[case::text_spacing("<p>a b</p>", "<p>a  b</p>", false)]
+#[case::text_with_leading_break("<p>\na</p>", "<p>a</p>", false)]
+#[case::tag_name("<p>a</p>", "<div>a</div>", false)]
+#[case::missing_tag("<p>a</p><hr>", "<p>a</p>", false)]
+#[case::named_and_numeric_reference("<p>don&#8217;t</p>", "<p>don&rsquo;t</p>", true)]
+#[case::hex_and_decimal_reference("<p>&#x1F600;</p>", "<p>&#128512;</p>", true)]
+#[case::reference_in_attribute("<a title=\"Tip &#169;\">x</a>", "<a title=\"Tip ©\">x</a>", true)]
+#[case::different_attribute_characters("<a title=\"&#169;\">x</a>", "<a title=\"&#174;\">x</a>", false)]
+#[case::different_characters("<p>&#8217;</p>", "<p>&lsquo;</p>", false)]
+#[case::escaped_markup_is_text("<p>&lt;b&gt;</p>", "<p><b></b></p>", false)]
+fn fixture_comparison_ignores_only_layout_between_tags(
+    #[case] expected: &str,
+    #[case] actual: &str,
+    #[case] equal: bool,
+) {
+    assert_eq!(html_tokens(expected) == html_tokens(actual), equal);
 }
 
 fn render_fixture(path: &Path, variant: HtmlVariant, embedded: bool) -> Result<String, Error> {
