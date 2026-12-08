@@ -151,8 +151,11 @@ struct Seat {
 }
 
 impl Seat {
-    fn moved(self, by: isize) -> Self {
-        let at = |n: usize| n.saturating_add_signed(by);
+    /// Where a seat of the frame stands after `edit`: a place before it stays (the list an item
+    /// after the edit is in may start before it).
+    fn moved(self, edit: Edit) -> Self {
+        let by = edit.new_end.cast_signed() - edit.old_end.cast_signed();
+        let at = |n: usize| if n < edit.at { n } else { n.saturating_add_signed(by) };
         Self { range: (at(self.range.0), at(self.range.1)), item: self.item.map(|(list, k)| (at(list), k)) }
     }
 }
@@ -276,7 +279,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
     let window = match &base {
-        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &mut blocks, &places, &parse)?,
+        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &html, &mut blocks, &places, &parse)?,
         None => Err("no frame"),
     };
     let scope = match (&window, &base) {
@@ -328,7 +331,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let (units, seen, after, placed) = match (near, &base) {
         (Some(near), Some(base)) => {
             let old = &base.units;
-            let (shift, shift16) = (near.edit.new_end.cast_signed() - near.edit.old_end.cast_signed(), length.cast_signed() - base.length.cast_signed());
+            let shift16 = length.cast_signed() - base.length.cast_signed();
             let old_keys: Vec<(u64, u64)> = old[near.at..near.at + near.gone].iter().map(|u| u.key).collect();
             let new_keys: Vec<(u64, u64)> = near.units.iter().map(|u| u.seen.key).collect();
             let from = align(&old_keys, &new_keys);
@@ -348,7 +351,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
                 });
             }
             for (k, unit) in old[near.at + near.gone..].iter().enumerate() {
-                let moved = Seen { seat: unit.seat.moved(shift), start: unit.start.map(|s| s.saturating_add_signed(shift16)), ..*unit };
+                let moved = Seen { seat: unit.seat.moved(near.edit), start: unit.start.map(|s| s.saturating_add_signed(shift16)), ..*unit };
                 units.push(Unit::Kept { index: near.at + made + k, from: near.at + near.gone + k, start: moved.start });
                 seen.push(moved);
             }
@@ -1163,9 +1166,12 @@ struct Tree<'d> {
     made: usize,
 }
 
-fn tree_of(node: Option<impl serde::Serialize>) -> Result<Value, String> {
+/// A node serialized, and how many nodes that took: a list counts each of its items.
+fn tree_of(node: Option<impl serde::Serialize>) -> Result<(Value, usize), String> {
     let node = node.ok_or("a path past the parse's blocks")?;
-    acdc_parser::with_include_lines(|| serde_json::to_value(node)).map_err(|e| format!("serialize block: {e}"))
+    let value = acdc_parser::with_include_lines(|| serde_json::to_value(node)).map_err(|e| format!("serialize block: {e}"))?;
+    let items = value.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+    Ok((value, 1 + items))
 }
 
 impl<'d> Tree<'d> {
@@ -1208,16 +1214,18 @@ impl<'d> Tree<'d> {
         let document = self.document;
         let mut node = self.blocks.get_mut(first).ok_or("a path past the tree")?;
         if node.is_null() {
-            *node = tree_of(document.block_shallow(first))?;
-            self.made += 1;
+            let (value, made) = tree_of(document.block_shallow(first))?;
+            *node = value;
+            self.made += made;
         }
         let mut block = document.block(first).ok_or("a path past the parse's blocks")?;
         for &i in rest {
             let acdc_parser::ast::BlockKind::Section(section) = block.kind() else { return Err("a path through a block that is no section".into()) };
             node = node.get_mut("blocks").and_then(|b| b.get_mut(i)).ok_or("a path past a section's tree")?;
             if node.is_null() {
-                *node = tree_of(section.block_shallow(i))?;
-                self.made += 1;
+                let (value, made) = tree_of(section.block_shallow(i))?;
+                *node = value;
+                self.made += made;
             }
             block = section.block(i).ok_or("a path past a section's blocks")?;
         }
@@ -1379,12 +1387,17 @@ impl Walk<'_> {
 
 /// The marker and tree node at `path`.
 fn located<'m, 'h, 'b>(marked: &'m [Marked<'h>], tree: &'b mut Tree<'_>, path: &[usize]) -> Result<(&'m Marked<'h>, &'b mut Value), String> {
+    Ok((located_marker(marked, path)?, tree.at(path)?))
+}
+
+/// The marker at `path`.
+fn located_marker<'m, 'h>(marked: &'m [Marked<'h>], path: &[usize]) -> Result<&'m Marked<'h>, String> {
     let (&first, rest) = path.split_first().ok_or("a unit with no path")?;
     let mut node = marked.get(first).ok_or("a path past the blocks")?;
     for &i in rest {
         node = node.children.get(i).ok_or("a path past a section's blocks")?;
     }
-    Ok((node, tree.at(path)?))
+    Ok(node)
 }
 
 /// `value` without `field`'s contents (an empty array in their place).
@@ -1526,7 +1539,7 @@ struct Window {
 /// had them (here); the document's own key is the frame's, and what the units it touched hold that
 /// another unit reads (`Digest::facts`) and the attribute entries in force past them are as they
 /// were (`near_build`). `Err` names why the keystroke goes to the whole composition.
-fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut Tree<'_>, places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
+fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, blocks: &mut Tree<'_>, places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
     let old = &base.units;
     let mut a = old.partition_point(|u| u.seat.range.1 < edit.at);
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
@@ -1553,9 +1566,8 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut Tre
     if let Some(why) = refused {
         return Ok(Err(why));
     }
-    let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
     let before = a.checked_sub(1).map(|i| old[i].seat);
-    let after = old.get(b).map(|u| u.seat.moved(shift));
+    let after = old.get(b).map(|u| u.seat.moved(edit));
     let from = before.map_or(0, |seat| seat.range.0);
     let mut walk = Walk { places, from, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
     if !walk.window(marked, blocks)? {
@@ -1578,10 +1590,19 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut Tre
         return Ok(Err("rows outside"));
     }
     if let Some(after) = after {
-        if found.last().map(|f| f.seat) != Some(after) {
-            return Ok(Err("unit after moved"));
+        let Some(last) = found.pop().filter(|f| f.seat == after) else { return Ok(Err("unit after moved")) };
+        // An item past the first draws its list's head where it stands from its item: an edit
+        // between them moves a head with a place in it.
+        if let (Part::Item(k), Some((list, _))) = (last.part, after.item)
+            && k > 0
+            && list < edit.at
+        {
+            let node = located_marker(marked, &last.path)?;
+            let head = node.children.first().map_or(node.open.at.end..node.open.at.end, |item| node.open.at.end..item.open.at.start);
+            if comments(&html[head]).any(|c| c.numbers.is_some()) {
+                return Ok(Err("list head"));
+            }
         }
-        found.pop();
     }
     Ok(Ok(Window { edit, a, b, heading, found }))
 }
@@ -1593,7 +1614,6 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     if base.document != context.document {
         return Ok(Err("document header"));
     }
-    let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
     context.attributes = old.get(a).map_or(base.after, |u| u.before);
     let mut units = Vec::with_capacity(found.len());
     for found in &found {
@@ -1611,7 +1631,7 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
         return Ok(Err("heading gone"));
     }
     // An item made again reads its list's own fields, as every item of that list beside it does.
-    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| Seen { seat: u.seat.moved(shift), ..*u })];
+    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| Seen { seat: u.seat.moved(edit), ..*u })];
     let list_changed = units.iter().any(|unit| {
         beside.iter().flatten().any(|other| matches!((unit.seen.seat.item, other.seat.item), (Some((l, _)), Some((m, _))) if l == m) && other.list != unit.seen.list)
     });
@@ -1854,21 +1874,42 @@ mod tests {
     /// 2026-12-08-adoc-keystroke-local-compose-zh.md).
     #[test]
     fn a_keystroke_works_the_same_on_a_document_ten_times_as_long() -> TestResult {
-        let work_of = |kb: usize| -> Result<Vec<(&'static str, usize)>, String> {
-            let doc = big_adoc_doc(kb);
-            let key = format!("work-{kb}");
-            run(&doc, &key, None, 1)?;
-            let at = doc.len() / 2;
-            let at = doc[at..].find("Paragraph").map(|i| at + i).ok_or("no paragraph")?;
-            let edited = format!("{}x{}", &doc[..at], &doc[at..]);
-            let composed = run(&edited, &key, Some(1), 2)?;
-            let changed = composed.units.iter().filter(|u| matches!(u, Unit::Changed { .. })).count();
-            assert_eq!(changed, 1, "fixture control: the keystroke changes one unit ({kb} kb)");
-            Ok(composed.work)
+        // A list as long as the document is: ten times the items at ten times the size.
+        let doc_of = |kb: usize| {
+            let mut doc = big_adoc_doc(kb);
+            doc += "\n== zqlist Long List\n\n";
+            for k in 0..kb * 5 {
+                doc += &format!("* entry {k} text\n");
+            }
+            doc
         };
-        let (small, large) = (work_of(20)?, work_of(200)?);
-        assert!(!small.is_empty(), "fixture control: compose counts its work");
-        assert_eq!(small, large, "work per step: 20 kb vs 200 kb");
+        let in_paragraph = |doc: &str| -> Option<usize> { doc[doc.len() / 4..].find("Paragraph").map(|i| doc.len() / 4 + i) };
+        let in_item = |doc: &str| -> Option<usize> {
+            let items = doc.matches("* entry ").count();
+            doc.find(&format!("* entry {} text", items / 2)).map(|i| i + 2)
+        };
+        let cases: [(&str, &dyn Fn(&str) -> Option<usize>); 2] = [("paragraph", &in_paragraph), ("list item", &in_item)];
+        let mut wrong = Vec::new();
+        for (name, place) in cases {
+            let work_of = |kb: usize| -> Result<Vec<(&'static str, usize)>, String> {
+                let doc = doc_of(kb);
+                let key = format!("work-{name}-{kb}");
+                run(&doc, &key, None, 1)?;
+                let at = place(&doc).ok_or("no place for the edit")?;
+                let edited = format!("{}x{}", &doc[..at], &doc[at..]);
+                let composed = run(&edited, &key, Some(1), 2)?;
+                let changed = composed.units.iter().filter(|u| matches!(u, Unit::Changed { .. })).count();
+                assert_eq!(changed, 1, "fixture control: the keystroke changes one unit ({name}, {kb} kb)");
+                assert_eq!(composed.whole_because, None, "fixture control: the keystroke composes locally ({name}, {kb} kb)");
+                Ok(composed.work)
+            };
+            let (small, large) = (work_of(20)?, work_of(200)?);
+            assert!(!small.is_empty(), "fixture control: compose counts its work");
+            if small != large {
+                wrong.push(format!("{name}: 20 kb {small:?}\n{name}: 200 kb {large:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "work per step differs:\n{}", wrong.join("\n"));
         Ok(())
     }
 
