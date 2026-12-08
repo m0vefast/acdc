@@ -188,6 +188,7 @@ dependencies = [
  "acdc-parser",
  "console_error_panic_hook",
  "js-sys",
+ "quick-xml 0.42.0",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",

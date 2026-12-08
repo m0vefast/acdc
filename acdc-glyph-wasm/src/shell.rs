@@ -29,6 +29,22 @@ pub struct ShellParams {
     /// An admonition's type: `note`, `tip`, `important`, `warning`, `caution`.
     #[serde(rename = "type")]
     pub admonition: Option<String>,
+    /// A table's header row.
+    pub header: bool,
+    /// A table's footer row.
+    pub footer: bool,
+    /// A table's `{stripes}` class.
+    pub stripes: bool,
+    /// A table sized to its content (`fit-content`), not stretched.
+    pub autowidth: bool,
+    /// A table cell drawn as `th` (in the header row, or a header-styled cell in the body).
+    pub th: bool,
+    /// A table cell's `{colspan}`.
+    pub colspan: bool,
+    /// A table cell's `{rowspan}`.
+    pub rowspan: bool,
+    /// A table cell holding AsciiDoc blocks (`a|`).
+    pub asciidoc: bool,
 }
 
 /// The block kinds a template is drawn for.
@@ -114,7 +130,7 @@ fn source_of(kind: &str, p: &ShellParams, v: &Values) -> Result<String, String> 
 }
 
 /// The converter's Glyph export of `source`, markers in.
-fn glyph_html(source: &str) -> Result<String, String> {
+pub(crate) fn glyph_html(source: &str) -> Result<String, String> {
     let converter = acdc_converters_html::Converter::new(
         acdc_converters_core::Options::builder().embedded(true).build(),
         crate::options_builder(None),
@@ -207,6 +223,9 @@ pub(crate) fn strip(html: &str) -> String {
 /// `{role}` the block's roles joined by one space; the TeX slot takes the TeX escaped as HTML
 /// text; every other slot takes its piece as the page draws it.
 pub fn template(kind: &str, params: &ShellParams) -> Result<String, String> {
+    if crate::shell_table::KINDS.contains(&kind) {
+        return crate::shell_table::template(kind, params);
+    }
     let v = &STAND_IN;
     let (mut shell, pieces) = cut(&glyph_html(&source_of(kind, params, v)?)?)?;
     if shell.contains(v.tex) {
@@ -307,7 +326,7 @@ mod tests {
                 for level in &levels {
                     for admonition in &types {
                         for flags in 0..32u8 {
-                            let p = ShellParams { id: flags & 1 != 0, role: flags & 2 != 0, title: flags & 4 != 0, lang: flags & 8 != 0, start: flags & 16 != 0, level: *level, admonition: admonition.clone() };
+                            let p = ShellParams { id: flags & 1 != 0, role: flags & 2 != 0, title: flags & 4 != 0, lang: flags & 8 != 0, start: flags & 16 != 0, level: *level, admonition: admonition.clone(), ..Default::default() };
                             let html = glyph_html(&source_of(kind, &p, v).unwrap()).unwrap();
                             let (_, mut pieces) = cut(&html).unwrap();
                             if *kind == "stem" {
