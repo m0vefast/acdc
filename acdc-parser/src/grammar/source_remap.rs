@@ -80,7 +80,7 @@ pub(crate) fn remap_document_to_source(
     }
     let remapper = Remapper::new(ranges, input, line_map);
     walk_document_locations_mut(doc, &mut |loc| remapper.remap_one(loc));
-    for location in &mut doc.attribute_references {
+    for location in doc.attribute_references.iter_mut().chain(&mut doc.counter_references) {
         remapper.remap_one(location);
     }
     for (_, location) in &mut doc.header_definitions {

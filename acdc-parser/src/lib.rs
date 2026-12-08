@@ -633,7 +633,7 @@ fn parse_input(
                         grammar::apply_written_texts(&mut doc.blocks, &state, origin);
                     }
                     grammar::reference_text::finish_document(&mut state, &mut doc)?;
-                    doc.attribute_references = state.reference_locations()?;
+                    (doc.attribute_references, doc.counter_references) = state.reference_locations()?;
                     // Rewrite every node's location from preprocessed coordinates to the
                     // original source (file + line + byte offset). No-op when the
                     // preprocessor recorded no ranges (no includes/edits).

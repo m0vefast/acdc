@@ -969,6 +969,12 @@ impl<'a> SourcePositions<'a> {
         })
     }
 
+    /// The 1-based number of the line holding byte `at` (a byte in its break belongs to it).
+    #[must_use]
+    pub fn line_of(&self, at: usize) -> usize {
+        self.starts.partition_point(|&s| s <= at).max(1)
+    }
+
     /// The line holding byte `at` (a byte in its break belongs to it).
     #[must_use]
     pub fn line_around(&self, at: usize) -> Option<LineSpan> {

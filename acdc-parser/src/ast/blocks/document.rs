@@ -41,6 +41,12 @@ impl<'doc> DocumentRef<'doc> {
         self.node.attribute_references.iter().map(LocationRef::new)
     }
 
+    /// The counter references among [`Self::attribute_references`]: each takes the counter's
+    /// next value, so a reference added or removed renumbers every later one.
+    pub fn counter_references(self) -> impl Iterator<Item = LocationRef<'doc>> + Send + Sync + 'doc {
+        self.node.counter_references.iter().map(LocationRef::new)
+    }
+
     /// Each attribute the header defines, with or without a title, and the line that defines it,
     /// in source order: an attribute entry (an unset too), the author line, the revision line, or
     /// for what an author line would set, the `author` / `email` entry it is derived from. A later

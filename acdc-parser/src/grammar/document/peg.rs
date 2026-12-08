@@ -237,6 +237,7 @@ peg::parser! {
                 references: references.entries,
                 manname_from_section: false,
                 attribute_references: Vec::new(),
+                counter_references: Vec::new(),
                 header_definitions: std::mem::take(&mut state.header_definitions),
             };
             register_document_references(state, &mut document, &xrefs, &mut references.natural_targets)?;

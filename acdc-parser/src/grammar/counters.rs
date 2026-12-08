@@ -130,6 +130,11 @@ impl Counters {
         next
     }
 
+    /// The buffer offsets of the counter references this parse took.
+    pub(crate) fn taken_at(&self) -> std::collections::HashSet<usize> {
+        self.taken.keys().map(|&(at, _)| at).collect()
+    }
+
     /// What `{name}` reads where a counter set it; None where no counter did. A locked
     /// attribute keeps its own value (document.rb:576): its reader does not ask here.
     pub(crate) fn value(&self, name: &str) -> Option<&str> {

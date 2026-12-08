@@ -1466,9 +1466,10 @@ impl<'a> ParserState<'a> {
     /// The references this parse substituted as locations in the preprocessed buffer, in
     /// order, each once. Asked of the document's own state once its parse returned. A
     /// reference that lost its place fails the parse: its text cannot be told from the
-    /// author's.
-    pub(crate) fn reference_locations(&self) -> Result<Vec<Location>, Error> {
+    /// author's. Beside them, the counter references among them.
+    pub(crate) fn reference_locations(&self) -> Result<(Vec<Location>, Vec<Location>), Error> {
         let mut counters = self.counters.borrow_mut();
+        let taken = counters.taken_at();
         let recorded = &mut counters.references;
         if let Some((lost, why)) = recorded.lost.take() {
             return Err(Error::Parse(lost, why.to_string()));
@@ -1476,11 +1477,10 @@ impl<'a> ParserState<'a> {
         let mut spans = std::mem::take(&mut recorded.placed);
         spans.sort_unstable_by_key(|span| (span.start, span.end));
         spans.dedup();
-        Ok(spans
-            .into_iter()
-            .filter(|span| span.start < span.end)
-            .map(|span| self.create_location(span.start, crate::grammar::utf8_utils::safe_decrement_offset(self.input, span.end)))
-            .collect())
+        spans.retain(|span| span.start < span.end);
+        let location = |span: &Range<usize>| self.create_location(span.start, crate::grammar::utf8_utils::safe_decrement_offset(self.input, span.end));
+        let counted = spans.iter().filter(|span| taken.contains(&span.start)).map(location).collect();
+        Ok((spans.iter().map(location).collect(), counted))
     }
 
     pub(super) fn counter_source(&self) -> CounterSource {
