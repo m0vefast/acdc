@@ -1355,7 +1355,7 @@ pub fn lint_document(doc_key: &str, tick: u32, source: &str) -> Result<JsValue, 
 /// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
 /// - `doc_key`: names the document, so a frame of another document is never a base.
 ///
-/// Returns `{ ok: true, full, units, near, document, header, lists, warnings, ms }` and the
+/// Returns `{ ok: true, full, units, near, document, header, lists, preamble, warnings, ms }` and the
 /// fields a whole parse answers beside its tree (`document_fields`), each unit
 /// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html, start }`, each list
 /// `[first, end)` unit indices; or `{ ok: false, error }`. With `near` (`{ at, gone, shift }`)
@@ -1401,6 +1401,7 @@ pub fn compose_document(
                 .collect();
             let near = composed.near.map(|near| serde_json::json!({ "at": near.at, "gone": near.gone, "shift": near.shift }));
             let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
+            let preamble = composed.preamble.as_ref().map(|range| [range.start, range.end]);
             let footnotes: Vec<serde_json::Value> = composed
                 .footnotes
                 .into_iter()
@@ -1420,6 +1421,7 @@ pub fn compose_document(
                 ("document", composed.document),
                 ("header", serde_json::json!(composed.header)),
                 ("lists", serde_json::json!(lists)),
+                ("preamble", serde_json::json!(preamble)),
                 ("warnings", serde_json::json!(composed.warnings)),
                 ("rows", serde_json::json!(composed.rows)),
                 ("footnotes", serde_json::Value::Array(footnotes)),

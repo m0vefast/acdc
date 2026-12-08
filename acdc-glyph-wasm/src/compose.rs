@@ -64,6 +64,8 @@ pub struct Composed {
     pub header: Option<String>,
     /// The units that are items of one list, which the page draws as one list.
     pub lists: Vec<std::ops::Range<usize>>,
+    /// The units asciidoctor wraps in `#preamble`; `None` when it draws none.
+    pub preamble: Option<std::ops::Range<usize>>,
     pub warnings: Vec<WarningJson>,
     /// What a whole parse answers beside its tree (`document_fields`).
     pub fields: serde_json::Map<String, Value>,
@@ -464,6 +466,18 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             _ => lists.push(index..index + 1),
         }
     }
+    // As `DocumentVisitor::visit_document` wraps it.
+    let preamble = {
+        let blocks: Vec<_> = parsed.document().blocks().collect();
+        let first_section = blocks.iter().position(|block| matches!(block.kind(), acdc_parser::ast::BlockKind::Section(_)));
+        let drawn = |block: &acdc_parser::ast::BlockRef<'_>| !matches!(block.kind(), acdc_parser::ast::BlockKind::Comment(_) | acdc_parser::ast::BlockKind::DocumentAttribute(_));
+        match first_section {
+            Some(index) if parsed.document().header().is_some() && blocks[..index].iter().any(drawn) => {
+                Some(0..seen.iter().position(|unit| unit.heading).ok_or("a section the units hold no heading of")?)
+            }
+            _ => None,
+        }
+    };
     clock.lap("keys");
     // A local composition changed no attribute entry's effect past it: the body ends on the frame's.
     let body_end = match (&base, whole_because) {
@@ -523,7 +537,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         ("rows", rows_made),
         ("lines", input.source.len()),
     ];
-    Ok(Composed { full, units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because, near: near_span })
+    Ok(Composed { full, units, document, header, lists, preamble, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because, near: near_span })
 }
 
 /// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
@@ -2428,7 +2442,7 @@ mod tests {
 
     #[test]
     fn kept_plus_changed_equals_full() -> TestResult {
-        let (mut checked, mut near) = (0, 0);
+        let (mut checked, mut near, mut preamble_moved) = (0, 0, 0);
         let mut whole: std::collections::BTreeMap<(usize, &'static str), usize> = std::collections::BTreeMap::new();
         for (n, original) in corpus().iter().enumerate() {
             let key = format!("kept-{n}");
@@ -2437,6 +2451,7 @@ mod tests {
             let Ok(first) = run(&text, &key, None, 0) else { continue };
             let mut shown = full_units(&first)?;
             let mut shown_rows = applied_rows(&[], &first.rows, None)?;
+            let mut shown_preamble = first.preamble.clone();
             for tick in 1..=30u32 {
                 let was = text.clone();
                 let kind;
@@ -2496,6 +2511,11 @@ mod tests {
                     }
                 }
                 assert_eq!(incremental.document, fresh.document);
+                if incremental.preamble != fresh.preamble {
+                    return Err(format!("doc {n} tick {tick}: preamble {:?}, full says {:?}\n{edit_note}\n{text}", incremental.preamble, fresh.preamble));
+                }
+                preamble_moved += usize::from(fresh.preamble != shown_preamble);
+                shown_preamble = fresh.preamble.clone();
                 let rows = applied_rows(&shown_rows, &incremental.rows, Some(tick - 1))?;
                 let fresh_rows = applied_rows(&[], &fresh.rows, None)?;
                 if rows != fresh_rows {
@@ -2524,6 +2544,7 @@ mod tests {
         assert!(unhit.is_empty(), "guards no edit of theirs hit: {unhit:?}");
         assert!(checked > 10_000, "steps checked: {checked}");
         assert!(near > 2_000, "fixture control: steps that composed only what their edit changed: {near} of {checked}");
+        assert!(preamble_moved > 50, "fixture control: steps that moved the preamble: {preamble_moved} of {checked}");
         Ok(())
     }
 
@@ -2885,6 +2906,31 @@ mod tests {
             assert!(run(text, "", Some(tick), tick + 1)?.full, "an unkeyed frame is no base");
         }
         assert!(!run(text, "keyed-page", Some(1), 2)?.full, "the page's frame is still kept");
+        Ok(())
+    }
+
+    /// The units asciidoctor wraps in `#preamble` (`visit_document`): those before the first
+    /// section, when the document has a header and one of them is neither a comment nor an
+    /// attribute entry.
+    #[test]
+    fn the_preamble_is_the_units_before_the_first_section() -> TestResult {
+        let cases: [(&str, Option<std::ops::Range<usize>>); 7] = [
+            ("= T\n\nIntro.\n\n== S\n\nBody.\n", Some(0..1)),
+            ("= T\n\nOne.\n\n* a\n* b\n\n== S\n\nBody.\n", Some(0..3)),
+            ("= T\n\n// c\n\nIntro.\n\n== S\n", Some(0..2)),
+            ("Intro.\n\n== S\n\nBody.\n", None),
+            ("= T\n\nIntro.\n\nMore.\n", None),
+            ("= T\n\n// only a comment\n\n== S\n\nBody.\n", None),
+            ("= T\n:shade: blue\n\n== S\n\nBody.\n", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(run(text, "", None, 0)?.preamble, expected, "{text:?}");
+        }
+        let before = "= T\n\nA.\n\nB.\n";
+        run(before, "preamble", None, 1)?;
+        let with_section = run("= T\n\nA.\n\n== S\n\nB.\n", "preamble", Some(1), 2)?;
+        assert_eq!(with_section.preamble, Some(0..1));
+        assert_eq!(run(before, "preamble", Some(2), 3)?.preamble, None);
         Ok(())
     }
 
