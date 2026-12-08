@@ -89,7 +89,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     }
     .map_err(|e| e.to_string())?;
     let positions = acdc_parser::SourcePositions::new(input.source);
-    let html = utf16_markers(&glyph_html(&parsed, parser)?, &positions);
+    let html = glyph_html(&parsed, parser)?;
     let annotations = crate::Annotations::of(&parsed, input.source, &positions)?;
     let mut document = crate::serialized_document(&parsed)?;
     let blocks = taken_array(&mut document, "blocks");
@@ -119,12 +119,12 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         .map(|(index, unit)| match from.as_ref().and_then(|from| from[index]) {
             Some(from) => Ok(Unit::Kept { index, from, start: unit.start }),
             None => {
-                let (html, tree) = unit.drawn(&annotations)?;
+                let (html, tree) = unit.drawn(&annotations, &positions)?;
                 Ok(Unit::Changed { index, tree, html })
             }
         })
         .collect::<Result<_, String>>()?;
-    let notes = footnote_entries(&html, &parsed)?;
+    let notes = footnote_entries(&html, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
     let notes_from = base.as_ref().map(|(_, old)| align(old, &note_keys));
     let footnotes = notes
@@ -163,7 +163,7 @@ struct RawNote {
 
 /// The footnotes list as the export draws it (`<!--F number s e-->` … `<!--/F-->`), each entry
 /// with the id the document registered for its number.
-fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult) -> Result<Vec<RawNote>, String> {
+fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>) -> Result<Vec<RawNote>, String> {
     let ids: std::collections::HashMap<u32, Option<String>> = parsed.document().footnotes().map(|note| (note.number(), note.id().map(str::to_string))).collect();
     let mut notes = Vec::new();
     let mut open: Option<Comment<'_>> = None;
@@ -173,11 +173,14 @@ fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult) -> Result<Vec
             "/F" => {
                 let entry = open.take().ok_or("a footnote marker closes nothing")?;
                 let number: u32 = entry.kind.parse().map_err(|e| format!("footnote marker number {:?}: {e}", entry.kind))?;
-                let (start, end) = entry.numbers.ok_or("a footnote marker without its place")?;
+                let (mut start, mut end) = entry.numbers.ok_or("a footnote marker without its place")?;
+                if entry.chain.is_none() {
+                    (start, end) = (utf16_of(start, positions), utf16_of(end, positions));
+                }
                 notes.push(RawNote {
                     number,
                     id: ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?,
-                    html: html[entry.at.end..comment.at.start].to_string(),
+                    html: utf16_markers(&html[entry.at.end..comment.at.start], positions),
                     key: relative_key(&html[entry.at.start..comment.at.end]),
                     start,
                     end,
@@ -230,7 +233,7 @@ fn glyph_html(parsed: &acdc_parser::ParseResult, parser: OptionsBuilder<'static>
 /// `html` with every main-file marker's span counted as the tree counts: UTF-16 offsets of
 /// the caller's text (the parser's own offsets count the text as read, lines trimmed).
 fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> String {
-    let at = |byte: usize| positions.utf16_at(positions.input_byte(byte));
+    let at = |byte: usize| utf16_of(byte, positions);
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
     for c in comments(html) {
@@ -245,6 +248,11 @@ fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> St
     }
     out.push_str(&html[last..]);
     out
+}
+
+/// The UTF-16 offset of a marker number as the converter writes it.
+fn utf16_of(byte: usize, positions: &acdc_parser::SourcePositions<'_>) -> usize {
+    positions.utf16_at(positions.input_byte(byte))
 }
 
 fn base_keys(doc_key: &str, tick: u32) -> Option<(Vec<(u64, u64)>, Vec<String>)> {
@@ -459,7 +467,7 @@ fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::Source
     let (offset, chain) = tree_start(tree, positions);
     let marker_chain = marked.open.chain.map(decode_chain).unwrap_or_default();
     let same = if chain.is_empty() {
-        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| s)
+        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| utf16_of(s, positions))
     } else {
         chain == marker_chain
     };
@@ -475,7 +483,9 @@ fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::Source
 
 struct RawUnit {
     key: (u64, u64),
+    /// As the converter drew it, but its first `written` bytes, written in UTF-16 offsets.
     html: String,
+    written: usize,
     tree: Shape,
     /// For a list item, which list of this frame it belongs to.
     list: Option<usize>,
@@ -493,7 +503,7 @@ enum Shape {
 
 impl RawUnit {
     /// The unit's HTML and its annotated tree.
-    fn drawn(self, annotations: &crate::Annotations<'_>) -> Result<(String, Value), String> {
+    fn drawn(self, annotations: &crate::Annotations<'_>, positions: &acdc_parser::SourcePositions<'_>) -> Result<(String, Value), String> {
         let tree = match self.tree {
             Shape::Whole(mut tree) => {
                 annotations.annotate(&mut tree)?;
@@ -516,7 +526,8 @@ impl RawUnit {
                 list
             }
         };
-        Ok((self.html, tree))
+        let html = format!("{}{}", &self.html[..self.written], utf16_markers(&self.html[self.written..], positions));
+        Ok((html, tree))
     }
 }
 
@@ -794,6 +805,7 @@ fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<R
             out.push(RawUnit {
                 key: context.key(&digest, &drawn),
                 html: drawn,
+                written: 0,
                 start: unit_start(&block, positions),
                 tree: Shape::Whole(block),
                 list: None,
@@ -810,6 +822,7 @@ fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<R
             for (k, (item, item_tree)) in node.children.iter().zip(items).enumerate() {
                 check_pair(item, &item_tree, positions)?;
                 let mut open = html[node.open.at.clone()].to_string();
+                let mut written = 0;
                 // A unit stands at its item; the first takes the list's title and attribute lines.
                 let item_place = item_tree.get("location").and_then(Value::as_array).filter(|_| node.open.chain.is_none());
                 let located = item_place.is_some() && list_start.is_some();
@@ -820,6 +833,7 @@ fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<R
                         return Err(format!("list item at {:?} without a place", item.open.numbers));
                     };
                     open = format!("<!--B {} {s} {e}-->", node.open.kind_token());
+                    written = open.len();
                 }
                 let mut digest = Digest::new(context.annotations);
                 if let Some(map) = block.as_object() {
@@ -836,6 +850,7 @@ fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<R
                 out.push(RawUnit {
                     key: context.key(&digest, &drawn),
                     html: drawn,
+                    written,
                     start: unit_start(&item_tree, positions),
                     tree: Shape::Item { list: block.clone(), item: item_tree, first: k == 0, located },
                     list: Some(*lists),
@@ -849,6 +864,7 @@ fn units_of(marked: &[Marked<'_>], tree: Vec<Value>, html: &str, out: &mut Vec<R
             out.push(RawUnit {
                 key: context.key(&digest, &drawn),
                 html: drawn,
+                written: 0,
                 start: unit_start(&block, positions),
                 tree: Shape::Whole(block),
                 list: None,
@@ -864,7 +880,7 @@ fn split_units(html: &str, blocks: Vec<Value>, context: &mut Context<'_>) -> Res
     let mut units = Vec::new();
     units_of(&marked, blocks, html, &mut units, &mut 0, context)?;
     // A header that draws nothing (no title, no contents) is none.
-    let header = header.map(|range| html[range].to_string()).filter(|h| h.trim() != "<!--H--><!--/H-->");
+    let header = header.map(|range| utf16_markers(&html[range], context.places.positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
     Ok((header, units))
 }
 
