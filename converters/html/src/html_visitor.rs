@@ -698,7 +698,12 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         in_cell: bool,
     ) -> Result<(), Error> {
         let mut footnotes = footnotes.peekable();
-        if traversal.contains_key("nofootnotes") || footnotes.peek().is_none() {
+        if footnotes.peek().is_none() {
+            return Ok(());
+        }
+        // `nofootnotes` hides the list, not the notes' numbers (html5.rb): the Glyph export marks
+        // every entry and the page decides whether to draw the list.
+        if !self.render_options.glyph_export && traversal.contains_key("nofootnotes") {
             return Ok(());
         }
         if self.render_options.glyph_export {
@@ -975,10 +980,7 @@ impl<'a, W: Write> acdc_converters_core::visitor::DocumentVisitor<'a> for HtmlVi
                 writeln!(self.writer, "</div>")?;
             }
         }
-        let mut footnotes = doc.footnotes().peekable();
-        if !traversal.contains_key("nofootnotes") && footnotes.peek().is_some() {
-            self.render_footnotes(traversal, footnotes, false)?;
-        }
+        self.render_footnotes(traversal, doc.footnotes(), false)?;
         // Skip footer in embedded mode
         if !self.render_options.embedded {
             if !traversal.contains_key("nofooter") {

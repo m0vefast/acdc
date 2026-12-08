@@ -57,7 +57,7 @@ pub struct Composed {
     pub fields: serde_json::Map<String, Value>,
     /// The page's block table of this parse (`page_rows`).
     pub rows: Vec<acdc_converters_core::page_rows::PageRow>,
-    /// The footnotes list; empty under `nofootnotes`.
+    /// The footnotes list, `nofootnotes` or not: the page decides whether to draw it.
     pub footnotes: Vec<Note>,
 }
 
@@ -819,7 +819,8 @@ mod tests {
             ("a note added before the others", "a\n\nb footnote:[one]\n\nc footnote:[two]\n", "a footnote:[new]\n\nb footnote:[one]\n\nc footnote:[two]\n", &[(1, None, "new", false), (2, None, "one", false), (3, None, "two", false)]),
             ("a pass block typed half way after the notes", "a footnote:[one]\n\n++++\n<d", "a footnote:[one]\n\n++++\n<di", &[(1, None, "one", true)]),
             ("no notes", "a\n\nb\n", "a\n\nb, longer\n", &[]),
-            ("nofootnotes", ":nofootnotes:\n\na footnote:[one]\n", ":nofootnotes:\n\na footnote:[one], longer\n", &[]),
+            // `nofootnotes` hides the list only; the calls keep their numbers (html5.rb), so the entries come all the same.
+            ("nofootnotes", ":nofootnotes:\n\na footnote:[one]\n", ":nofootnotes:\n\na footnote:[one], longer\n", &[(1, None, "one", true)]),
         ];
         let mut failed = Vec::new();
         for (k, (name, before, after, want)) in cases.iter().enumerate() {

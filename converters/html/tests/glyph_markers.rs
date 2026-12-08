@@ -181,8 +181,8 @@ fn tree_text(document: DocumentRef<'_>) -> (Vec<(Mark, String)>, Vec<(Mark, Stri
             inlines.push((mark(node.location(), glyph_inline_kind(&node.kind()), 0), role.clone()));
         }
     }
-    // The footnotes list draws each registered note's body as a run of its own.
-    if document.attributes().get("nofootnotes").is_none() {
+    // The footnotes list draws each registered note's body as a run of its own, `nofootnotes` or not.
+    {
         for note in document.footnotes() {
             let nodes: Vec<_> = note.content().inlines().collect();
             if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
