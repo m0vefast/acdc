@@ -121,6 +121,10 @@ fn all_invalid_column_records_leave_column_inference_enabled(
 #[case("1;2", 2)]
 #[case("0*a,1", 1)]
 #[case("1 a, 2 a", 2)]
+#[case("101", 101)]
+#[case("101*a", 101)]
+#[case("9999999999999999999999999999999999999999999", 0)]
+#[case("9999999999999999999999999999999999999999999*a", 0)]
 fn column_count_and_record_boundaries_follow_the_complete_value(
     #[case] cols: &str,
     #[case] expected: usize,
@@ -140,10 +144,9 @@ fn column_count_and_record_boundaries_follow_the_complete_value(
 }
 
 #[rstest::rstest]
-#[case("101")]
-#[case("9999999999999999999999999999999999999999999")]
-#[case("101*a")]
-#[case("9999999999999999999999999999999999999999999*a")]
+#[case("1000001")]
+#[case("1000001*a")]
+#[case("500000*a,500001*a")]
 fn complete_counts_still_obey_the_resource_limit(
     #[case] cols: &str,
     #[values(CompatibilityMode::Asciidoctor, CompatibilityMode::Draft)] mode: CompatibilityMode,
@@ -156,7 +159,7 @@ fn complete_counts_still_obey_the_resource_limit(
     .err()
     .ok_or("column limit error")?;
     assert!(
-        error.to_string().contains("exceeds the maximum of 100"),
+        error.to_string().contains("exceeds the maximum of 1000000"),
         "{error}"
     );
     Ok(())

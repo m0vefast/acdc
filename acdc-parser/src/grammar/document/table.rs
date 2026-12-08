@@ -8,7 +8,7 @@ use crate::{
     DelimitedBlockType, DocumentAttribute, DocumentAttributeAssignment, Error, HorizontalAlignment,
     InlineNode, Location, Paragraph, Table, TableCell, TablePresentation, TableRow, Verbatim,
     VerticalAlignment, Warning, WarningKind,
-    blocks::table::{CellSpecifier, MAX_TABLE_COLUMNS, TableFormat},
+    blocks::table::{CellSpecifier, MAX_REQUESTED_CELLS, TableFormat},
     grammar::{
         ParserState,
         document::{content_origin::ContentOrigin, delimited::check_delimiters},
@@ -70,7 +70,7 @@ fn parse_column_spec(input: &str) -> Option<(usize, ColumnFormat, Option<&str>, 
         if count.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        (count.parse().unwrap_or(MAX_TABLE_COLUMNS + 1), rest)
+        (count.parse().ok()?, rest)
     } else {
         (1, input)
     };
@@ -258,14 +258,15 @@ pub(super) fn parse_table_block_impl<'input>(
             && cols.bytes().all(|byte| byte.is_ascii_digit())
             && (cols.len() == 1 || !cols.starts_with('0'));
         if count_only {
-            let count = cols.parse::<usize>().unwrap_or(MAX_TABLE_COLUMNS + 1);
-            if count > MAX_TABLE_COLUMNS {
+            // A count past what fits is no count: the rows give it.
+            let count = cols.parse::<usize>().unwrap_or(0);
+            if count > MAX_REQUESTED_CELLS {
                 return Err(table_limit_error(
                     state,
                     table_location.clone(),
                     "column count",
                     count,
-                    MAX_TABLE_COLUMNS,
+                    MAX_REQUESTED_CELLS,
                 ));
             }
             specs.resize(count, ColumnFormat::default());
@@ -291,13 +292,13 @@ pub(super) fn parse_table_block_impl<'input>(
                     ));
                 }
                 let column_count = specs.len().saturating_add(multiplier);
-                if column_count > MAX_TABLE_COLUMNS {
+                if column_count > MAX_REQUESTED_CELLS {
                     return Err(table_limit_error(
                         state,
                         table_location.clone(),
                         "column count",
                         column_count,
-                        MAX_TABLE_COLUMNS,
+                        MAX_REQUESTED_CELLS,
                     ));
                 }
                 specs.extend(std::iter::repeat_n(spec, multiplier));
@@ -519,15 +520,6 @@ pub(super) fn parse_table_block_impl<'input>(
         // Logical column count = columns occupied by rowspans + colspans of new cells
         let logical_col_count: usize =
             occupied_from_rowspans + columns.iter().map(|c| c.colspan).sum::<usize>();
-        if logical_col_count > MAX_TABLE_COLUMNS {
-            return Err(table_limit_error(
-                state,
-                row_location.clone(),
-                "column count",
-                logical_col_count.to_string(),
-                MAX_TABLE_COLUMNS,
-            ));
-        }
 
         if let Some(ncols) = ncols
             && logical_col_count != ncols

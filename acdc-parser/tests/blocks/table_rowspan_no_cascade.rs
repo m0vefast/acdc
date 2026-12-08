@@ -209,12 +209,9 @@ fn absurd_bare_cols_count_is_rejected_no_oom() {
     // cells — gigabytes, or a crash, on a pasted or mistyped `.adoc`.
     //
     // This test used to require the parse to SUCCEED with the width silently
-    // clamped to a Glyph-local cap of 1000. Upstream has since bounded tables
-    // itself and REJECTS the equivalent `[cols="101*"]` spelling outright
-    // (`table_resource_limits.rs`), so clamping `[cols=101]` while erroring on
-    // `[cols="101*"]` would make two spellings of one thing behave differently.
-    // The guard being tested — no unbounded allocation — holds either way; only
-    // the recovery differs, and rejecting is the more honest of the two: a
+    // clamped to a Glyph-local cap of 1000. A written count asking for more than a
+    // million cells is refused (`table_resource_limits.rs`, DECISIONS D685) — no
+    // unbounded allocation — and rejecting is more honest than clamping: a
     // silently-resized table is a document the author never wrote.
     let opts = Options::builder().with_safe_mode(SafeMode::Unsafe).build().expect("options");
     for src in [
