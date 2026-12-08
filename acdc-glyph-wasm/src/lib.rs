@@ -1245,6 +1245,30 @@ pub fn include_directives(
 /// fields a whole parse answers beside its tree (`document_fields`), each unit
 /// `{ index, kept: true, from, start }` or `{ index, kept: false, tree, html }`, each list
 /// `[first, end)` unit indices; or `{ ok: false, error }`.
+/// `acdc-lint`'s findings for the document `compose_document` composes from the same arguments
+/// (`compose::lint_text`): `{ ok: true, diagnostics }` or `{ ok: false, error }`.
+#[wasm_bindgen]
+pub fn lint_document(
+    source: &str,
+    safe_mode: Option<String>,
+    attributes: Option<js_sys::Object>,
+    file: Option<String>,
+    resolver: Option<js_sys::Function>,
+) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    let mut builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
+        Ok(builder) => builder,
+        Err(e) => return err_envelope(e),
+    };
+    if let Some(callback) = resolver {
+        builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
+    }
+    match compose::lint_text(source, file.as_deref(), builder) {
+        Ok(diagnostics) => to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics })),
+        Err(e) => err_envelope(e),
+    }
+}
+
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn compose_document(
@@ -1300,7 +1324,6 @@ pub fn compose_document(
                 ("header", serde_json::json!(composed.header)),
                 ("lists", serde_json::json!(lists)),
                 ("warnings", serde_json::json!(composed.warnings)),
-                ("lint", serde_json::json!(composed.lint)),
                 ("rows", serde_json::json!(composed.rows)),
                 ("footnotes", serde_json::Value::Array(footnotes)),
                 ("ms", serde_json::json!(composed.ms)),

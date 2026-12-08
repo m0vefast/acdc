@@ -53,7 +53,6 @@ pub struct Composed {
     /// The units that are items of one list, which the page draws as one list.
     pub lists: Vec<std::ops::Range<usize>>,
     pub warnings: Vec<WarningJson>,
-    pub lint: Vec<LintJson>,
     /// What a whole parse answers beside its tree (`document_fields`).
     pub fields: serde_json::Map<String, Value>,
     /// The page's block table of this parse (`page_rows`), as a change of the base frame's.
@@ -220,12 +219,22 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     }
     clock.lap("rows");
     let warnings = parsed.warnings().iter().map(crate::warning_to_json).collect();
-    let lint = lint(input.source, &parsed);
-    clock.lap("lint");
     let fields = crate::document_fields(&parsed);
     drop(parsed);
     clock.lap("rest");
-    Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, lint, fields, rows: delta, footnotes, ms: clock.ms })
+    Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms })
+}
+
+/// `acdc-lint`'s findings for `source`, a problem inside an included file shown on the line that
+/// includes it. Kept out of `compose`: a keystroke does not wait for it (D680).
+pub fn lint_text(source: &str, file: Option<&str>, parser: OptionsBuilder<'static>) -> Result<Vec<LintJson>, String> {
+    let options = parser.build().map_err(|e| e.to_string())?;
+    let parsed = match file {
+        Some(file) => acdc_parser::parse_file_text(source, file, &options),
+        None => acdc_parser::parse(source, &options),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(lint(source, &parsed))
 }
 
 struct RawNote {
@@ -1715,18 +1724,18 @@ mod tests {
         let mut differences = Vec::new();
         let mut checked = 0;
         for (n, text) in corpus().iter().enumerate() {
-            let Ok(composed) = run(text, &format!("lint-{n}"), None, 1) else { continue };
+            let Ok(linted) = lint_text(text, None, builder()) else { continue };
             let options = acdc_lint::LintOptions::new(Vec::new());
             let Ok(report) = acdc_lint::Lintable::lint(text.as_str(), &options) else { continue };
             checked += 1;
             let separate: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
-            if separate.len() != composed.lint.len() {
-                differences.push(format!("doc {n}: {} separate, {} composed", separate.len(), composed.lint.len()));
+            if separate.len() != linted.len() {
+                differences.push(format!("doc {n}: {} separate, {} composed", separate.len(), linted.len()));
             }
-            for d in separate.iter().filter(|d| !composed.lint.contains(d)) {
+            for d in separate.iter().filter(|d| !linted.contains(d)) {
                 differences.push(format!("doc {n}: only separate: {} {}", d.lint, d.message));
             }
-            for d in composed.lint.iter().filter(|d| !separate.contains(d)) {
+            for d in linted.iter().filter(|d| !separate.contains(d)) {
                 differences.push(format!("doc {n}: only composed: {} {}", d.lint, d.message));
             }
         }
@@ -1747,10 +1756,7 @@ mod tests {
         fs::write(dir.join("outer.adoc"), "Outer.\n\ninclude::inner.adoc[]\n").map_err(|e| e.to_string())?;
         fs::write(dir.join("inner.adoc"), "image::deep.png[]\n").map_err(|e| e.to_string())?;
         let file = dir.join("main.adoc");
-        let composed = compose(
-            &ComposeInput { source: main, file: file.to_str(), doc_key: "lint-include", base_tick: None, tick: 1 },
-            builder(),
-        )?;
+        let linted = lint_text(main, file.to_str(), builder())?;
         let report = acdc_lint::Lintable::lint(main, &acdc_lint::LintOptions::new(Vec::new())).map_err(|e| e.to_string())?;
         let mut expected: Vec<LintJson> = report.diagnostics().iter().map(crate::lint_diag_to_json).collect();
         let alt = |line| LintJson {
@@ -1763,7 +1769,7 @@ mod tests {
         };
         expected.extend([alt(5), alt(9), alt(11)]);
         let _ = fs::remove_dir_all(&dir);
-        let mut got = composed.lint.clone();
+        let mut got = linted;
         let order = |d: &LintJson| (d.line, d.column, d.lint.clone(), d.message.clone());
         got.sort_by_key(order);
         expected.sort_by_key(order);
