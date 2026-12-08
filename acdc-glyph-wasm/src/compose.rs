@@ -162,8 +162,8 @@ struct Seen {
     seat: Seat,
     /// The attribute entries in force before it (`Context::attributes`).
     before: (u64, u64),
-    /// It holds what a unit elsewhere reads (`Digest::far`).
-    far: bool,
+    /// The key of what a unit elsewhere reads of it (`Digest::facts`).
+    facts: Option<(u64, u64)>,
     /// A section's heading, which reads its first block (`firstTitle`) and whether it has one.
     heading: bool,
     /// For a list item, the key of its list's own fields, which every item of the list reads.
@@ -813,7 +813,7 @@ impl Context<'_> {
     fn unit(&mut self, digest: &Digest<'_>, html: String, written: usize, seat: Seat, start: Option<usize>, tree: Shape) -> RawUnit {
         let before = self.attributes;
         let key = self.key(digest, &html);
-        RawUnit { seen: Seen { key, seat, before, far: digest.far, heading: false, list: None, start }, html, written, tree }
+        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), heading: false, list: None, start }, html, written, tree }
     }
 
     /// The key of the unit `digest` read and `html` draws: what it holds, the source lines it
@@ -859,9 +859,10 @@ struct Digest<'a> {
     lines: Option<(usize, usize)>,
     tracking: bool,
     sets_attributes: bool,
-    /// It holds what a unit elsewhere reads: an attribute entry, an id or anchor, a title, a
-    /// footnote, an index term, a number counted across the document, included content.
-    far: bool,
+    /// What a unit elsewhere reads of it, places aside, in order: an attribute entry, an id or
+    /// anchor, a section's or an id'd block's title, that a block is titled (numbered), a
+    /// footnote, an index term, included content.
+    facts: Vec<u64>,
 }
 
 impl std::hash::Hasher for Digest<'_> {
@@ -876,7 +877,33 @@ impl std::hash::Hasher for Digest<'_> {
 
 impl<'a> Digest<'a> {
     fn new(annotations: &'a crate::Annotations<'a>) -> Self {
-        Self { bytes: Vec::new(), annotations, lines: None, tracking: true, sets_attributes: false, far: false }
+        Self { bytes: Vec::new(), annotations, lines: None, tracking: true, sets_attributes: false, facts: Vec::new() }
+    }
+
+    /// The facts' own key; `None` when the unit holds none.
+    fn facts(&self) -> Option<(u64, u64)> {
+        (!self.facts.is_empty()).then(|| {
+            let mut digest = Digest::new(self.annotations);
+            for &fact in &self.facts {
+                digest.write_u64(fact);
+            }
+            digest.finish()
+        })
+    }
+
+    /// `values` of `map` (all but `skip` when `values` is empty) as one fact.
+    fn fact(&mut self, map: &serde_json::Map<String, Value>, values: &[&str], skip: &[&str]) {
+        let mut digest = Digest::new(self.annotations);
+        digest.tracking = false;
+        map.get("name").and_then(Value::as_str).hash(&mut digest);
+        for (field, value) in map {
+            if (values.is_empty() && !skip.contains(&field.as_str())) || values.contains(&field.as_str()) {
+                field.hash(&mut digest);
+                digest.value(value, false);
+            }
+        }
+        let (first, second) = digest.finish();
+        self.facts.extend([first, second]);
     }
 
     /// Two hashes of what was written, each of 64 bits.
@@ -937,21 +964,29 @@ impl<'a> Digest<'a> {
         }
         self.write_u8(6);
         self.write_usize(map.len());
-        if map.get("type").and_then(Value::as_str) == Some("attribute") {
+        let entry = map.get("type").and_then(Value::as_str) == Some("attribute");
+        if entry {
             self.sets_attributes = true;
         }
-        let filled = |field: &str| match map.get(field) {
+        let filled_in = |map: &serde_json::Map<String, Value>, field: &str| match map.get(field) {
             None | Some(Value::Null) => false,
             Some(Value::Array(items)) => !items.is_empty(),
             Some(Value::String(s)) => !s.is_empty(),
             Some(Value::Object(fields)) => !fields.is_empty(),
             Some(_) => true,
         };
-        if self.sets_attributes
-            || matches!(map.get("name").and_then(Value::as_str), Some("anchor" | "footnote" | "indexterm"))
-            || ["id", "anchors", "title", "file", "includeLine"].into_iter().any(filled)
-        {
-            self.far = true;
+        let filled = |field: &str| filled_in(map, field);
+        let identified = |map: &serde_json::Map<String, Value>| filled_in(map, "id") || filled_in(map, "anchors");
+        match map.get("name").and_then(Value::as_str) {
+            _ if entry => self.fact(map, &[], &[]),
+            Some("anchor" | "indexterm" | "section") => self.fact(map, &[], &[]),
+            Some("footnote") => self.fact(map, &[], &["inlines"]),
+            _ if identified(map) || map.get("metadata").and_then(Value::as_object).is_some_and(identified) => self.fact(map, &["id", "anchors", "title", "metadata"], &[]),
+            _ if filled("title") => self.fact(map, &["name", "metadata"], &[]),
+            _ => {}
+        }
+        if filled("file") || filled("includeLine") {
+            self.fact(map, &["file", "includeLine"], &[]);
         }
         for (field, value) in map {
             field.hash(self);
@@ -1249,7 +1284,6 @@ fn build(found: &Found, marked: &[Marked<'_>], blocks: &mut [Value], html: &str,
             if let Some((line, _)) = heading.get("location").and_then(|l| l.get(0)).and_then(line_col) {
                 digest.line(line);
             }
-            digest.far = true;
             let drawn = format!("{}<!--/B-->", &html[node.open.at.start..heading_end]);
             let start = unit_start(&heading, positions);
             let mut unit = context.unit(&digest, drawn, 0, found.seat, start, Shape::Whole(heading));
@@ -1338,8 +1372,9 @@ struct Near {
     units: Vec<RawUnit>,
 }
 
-/// The units the edit made, when no unit past them can read what it changed: none of the units
-/// it touched, before or after, holds what another unit reads (`Digest::far`), it touched no
+/// The units the edit made, when no unit past them can read what it changed: what the units it
+/// touched hold that another unit reads (`Digest::facts`) and the attribute entries in force
+/// past them are as they were, it touched no
 /// include or conditional directive nor counter reference, the document's own key is the
 /// frame's, and the units on either side of it stand where the frame had them. `Err` names why
 /// the keystroke goes to the whole composition.
@@ -1360,8 +1395,6 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
         Some("document header")
     } else if a > b {
         Some("between units")
-    } else if old[a + usize::from(heading)..b].iter().any(|u| u.far) {
-        Some("old unit far")
     } else if !same_outside(&base.directives, parse.directives, edit) {
         Some("directives")
     } else if !same_outside(&base.counters, parse.counters, edit) {
@@ -1404,13 +1437,16 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
     }
     context.attributes = old.get(a).map_or(base.after, |u| u.before);
     let mut units = Vec::with_capacity(found.len());
-    for (k, found) in found.iter().enumerate() {
-        let unit = build(found, marked, blocks, html, context, false)?;
-        let kept_heading = heading && k == 0 && found.part == Part::Heading && found.seat.range.0 == old[a].seat.range.0;
-        if unit.seen.far && !kept_heading {
-            return Ok(Err("new unit far"));
-        }
-        units.push(unit);
+    for found in &found {
+        units.push(build(found, marked, blocks, html, context, false)?);
+    }
+    // A title written above a heading goes down to the first block of the section's tree, however
+    // far: an edit at a heading is the whole's, but the heading only made again beside it.
+    let widened = usize::from(heading);
+    let at_heading = old[a + widened..b].iter().any(|u| u.heading) || units.iter().skip(widened).any(|u| u.seen.heading);
+    let facts = |seen: &mut dyn Iterator<Item = &Seen>| seen.filter_map(|u| u.facts).collect::<Vec<_>>();
+    if at_heading || facts(&mut old[a..b].iter()) != facts(&mut units.iter().map(|u| &u.seen)) || context.attributes != old.get(b).map_or(base.after, |u| u.before) {
+        return Ok(Err("global facts"));
     }
     if heading && units.first().is_none_or(|u| !u.seen.heading) {
         return Ok(Err("heading gone"));
@@ -1555,6 +1591,45 @@ mod tests {
 
     fn run(source: &str, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
         compose(&ComposeInput { source, file: None, doc_key: key, base_tick: base, tick }, builder())
+    }
+
+    /// A keystroke in a unit that holds what other units read composes only that unit while what
+    /// they read (ids, anchors, an id'd block's or a section's title, footnotes in number and
+    /// order, index terms, attribute entries) is as it was; when it changed, the whole.
+    #[test]
+    fn only_a_changed_global_fact_composes_the_whole() -> TestResult {
+        let base = "= T\n\nIntro para.\n\nA para with a note.footnote:[The note.] More words.\n\n[[pid,Para ref]]Anchored para here.\n\n.Table title\n[#tid]\n|===\n| a\n|===\n\n.Plain title\n----\ncode\n----\n\n:shade: blue\n\nTerm ((alpha)) here.\n\n== Heading one\n\nBody text.\n\nSee <<tid>> and <<pid>> and <<_heading_one>>, {shade}.\n";
+        let cases: [(&str, &str, Option<&str>); 16] = [
+            ("More words", "More wordz", None),
+            ("The note.", "The notx.", None),
+            ("Anchored", "Anchorex", None),
+            ("| a", "| b", None),
+            ("Plain title", "Plain titlx", None),
+            ("code", "codx", None),
+            ("Term", "Terx", None),
+            ("Body text", "Body texx", None),
+            ("More words.", "More footnote:[x] words.", Some("global facts")),
+            ("Table title", "Table titlx", Some("global facts")),
+            ("pid,Para ref", "pid,Para rex", Some("global facts")),
+            ("[#tid]", "[#tix]", Some("global facts")),
+            ("Heading one", "Heading onx", Some("global facts")),
+            (":shade: blue", ":shade: bluf", Some("global facts")),
+            ("((alpha))", "((alphb))", Some("global facts")),
+            ("Intro para.", "Intro ((beta)) para.", Some("global facts")),
+        ];
+        let mut wrong = Vec::new();
+        for (n, (from, to, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(base.matches(from).count(), 1, "fixture control: {from:?} once");
+            let key = format!("facts-{n}");
+            run(base, &key, None, 0)?;
+            let after = base.replacen(from, to, 1);
+            let composed = run(&after, &key, Some(0), 1)?;
+            if composed.whole_because != expected {
+                wrong.push(format!("{from:?} -> {to:?}: {:?}, expected {expected:?}", composed.whole_because));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        Ok(())
     }
 
     /// The focus driver's `bigAdocDoc(kb:)`.
