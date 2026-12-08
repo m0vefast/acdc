@@ -61,6 +61,8 @@ pub struct Composed {
     pub footnotes: Vec<Note>,
     /// Milliseconds each step of this compose took, in order.
     pub ms: Vec<(&'static str, f64)>,
+    /// How many units (or rows, notes) each step past the parse worked over, in order.
+    pub work: Vec<(&'static str, usize)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -183,7 +185,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.doc_key, tick));
     let from = base.as_ref().map(|base| align(&base.keys, &keys));
-    let units = raw
+    let units: Vec<Unit> = raw
         .into_iter()
         .enumerate()
         .map(|(index, unit)| match from.as_ref().and_then(|from| from[index]) {
@@ -198,7 +200,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let notes = footnote_entries(&html, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
     let notes_from = base.as_ref().map(|base| align(&base.notes, &note_keys));
-    let footnotes = notes
+    let footnotes: Vec<Note> = notes
         .into_iter()
         .enumerate()
         .map(|(index, note)| match notes_from.as_ref().and_then(|from| from[index]) {
@@ -210,6 +212,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
     let (lines, length) = (input.source.split('\n').count(), input.source.encode_utf16().count());
     let delta = rows_delta(base.as_ref(), &rows, lines, length);
+    let rows_made = rows.len();
     if keyed {
         remember(Frame { doc_key: input.doc_key.to_string(), tick: input.tick, keys, notes: note_keys, rows, lines, length });
     }
@@ -220,7 +223,19 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         LAST_PARSE.with(|last| *last.borrow_mut() = Some(LastParse { doc_key: input.doc_key.to_string(), tick: input.tick, source: input.source.to_string(), parsed }));
     }
     clock.lap("rest");
-    Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms })
+    let drawn_units = units.len();
+    let work = vec![
+        ("positions", input.source.len()),
+        ("html", drawn_units),
+        ("annotations", drawn_units),
+        ("tree", drawn_units),
+        ("keys", drawn_units),
+        ("drawn", drawn_units),
+        ("footnotes", footnotes.len()),
+        ("rows", rows_made),
+        ("lines", input.source.len()),
+    ];
+    Ok(Composed { full: from.is_none(), units, document, header, lists, warnings, fields, rows: delta, footnotes, ms: clock.ms, work })
 }
 
 /// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
@@ -1092,8 +1107,31 @@ mod tests {
         out
     }
 
+    /// What one ordinary keystroke costs past the parse does not grow with the document: every
+    /// step's work on a document ten times as long is the same (plan doc
+    /// 2026-12-08-adoc-keystroke-local-compose-zh.md).
     #[test]
-    #[ignore = "timing: cargo test --release -p acdc-glyph-wasm --lib compose_steps_of_one_keystroke -- --ignored --nocapture"]
+    fn a_keystroke_works_the_same_on_a_document_ten_times_as_long() -> TestResult {
+        let work_of = |kb: usize| -> Result<Vec<(&'static str, usize)>, String> {
+            let doc = big_adoc_doc(kb);
+            let key = format!("work-{kb}");
+            run(&doc, &key, None, 1)?;
+            let at = doc.len() / 2;
+            let at = doc[at..].find("Paragraph").map(|i| at + i).ok_or("no paragraph")?;
+            let edited = format!("{}x{}", &doc[..at], &doc[at..]);
+            let composed = run(&edited, &key, Some(1), 2)?;
+            let changed = composed.units.iter().filter(|u| matches!(u, Unit::Changed { .. })).count();
+            assert_eq!(changed, 1, "fixture control: the keystroke changes one unit ({kb} kb)");
+            Ok(composed.work)
+        };
+        let (small, large) = (work_of(20)?, work_of(200)?);
+        assert!(!small.is_empty(), "fixture control: compose counts its work");
+        assert_eq!(small, large, "work per step: 20 kb vs 200 kb");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "timing:cargo test --release -p acdc-glyph-wasm --lib compose_steps_of_one_keystroke -- --ignored --nocapture"]
     fn compose_steps_of_one_keystroke() -> TestResult {
         let doc = big_adoc_doc(1000);
         let first = run(&doc, "timing", None, 1)?;
