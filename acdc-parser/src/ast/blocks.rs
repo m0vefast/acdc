@@ -248,6 +248,12 @@ impl<'doc> DocumentRef<'doc> {
         self.node.blocks.iter().map(BlockRef::from)
     }
 
+    /// The block at `index` of [`Self::blocks`].
+    #[must_use]
+    pub fn block(self, index: usize) -> Option<BlockRef<'doc>> {
+        self.node.blocks.get(index).map(BlockRef::from)
+    }
+
     /// Read the document title; a supplied empty title remains present.
     #[must_use]
     pub fn title(self) -> Option<ContentRef<'doc>> {
@@ -308,6 +314,12 @@ impl<'doc> SectionRef<'doc> {
     /// Read direct blocks and subsections in document order.
     pub fn blocks(self) -> impl Iterator<Item = BlockRef<'doc>> + Send + Sync + 'doc {
         self.node.content.iter().map(BlockRef::from)
+    }
+
+    /// The block at `index` of [`Self::blocks`].
+    #[must_use]
+    pub fn block(self, index: usize) -> Option<BlockRef<'doc>> {
+        self.node.content.get(index).map(BlockRef::from)
     }
 
     /// Read the section title; a supplied empty title remains present.

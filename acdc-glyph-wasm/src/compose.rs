@@ -137,6 +137,8 @@ struct Frame {
     /// reference.
     directives: Vec<Mark>,
     counters: Vec<Mark>,
+    /// The attributes the body ends on (`body_end_attributes`).
+    body_end: Value,
 }
 
 /// Where a unit stands in its frame's text, as the next frame finds it again: its bytes, end
@@ -164,6 +166,8 @@ struct Seen {
     before: (u64, u64),
     /// The key of what a unit elsewhere reads of it (`Digest::facts`).
     facts: Option<(u64, u64)>,
+    /// It holds an attribute entry.
+    sets: bool,
     /// A section's heading, which reads its first block (`firstTitle`) and whether it has one.
     heading: bool,
     /// For a list item, the key of its list's own fields, which every item of the list reads.
@@ -253,17 +257,13 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("positions");
     let html = glyph_html(&parsed, parser)?;
     clock.lap("html");
-    let annotations = crate::Annotations::of(&parsed, input.source, &positions)?;
-    clock.lap("annotations");
     let mut document = crate::serialized_document(&parsed)?;
     clock.lap("tree");
     let blocks = taken_array(&mut document, "blocks");
     if let Some(object) = document.as_object_mut() {
         object.remove("blocks");
     }
-    let mut whole = Digest::new(&annotations);
-    whole.value(&document, true);
-    let mut context = Context { annotations: &annotations, places: Places { source: input.source, positions: &positions }, document: whole.finish(), attributes: (0, 0), keyed: 0 };
+    let places = Places { source: input.source, positions: &positions };
     let (header, marked) = marked_tree(&html)?;
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| utf16_markers(&html[range], &positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
@@ -271,18 +271,58 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let length = input.source.encode_utf16().count();
     let directives = directive_spans(&parsed, &positions, input.source.len());
     let counters = counter_spans(&parsed, &positions);
+    clock.lap("marks");
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.doc_key, tick));
     let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
     let lines = input.source.split('\n').count();
     let delta = rows_delta(base.as_ref(), &rows, lines, length);
+    clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
-    let near = match &base {
-        Some(base) => near_units(base, edit_between(&base.text, input.source), &marked, &mut blocks, &html, &mut context, &parse)?,
+    let window = match &base {
+        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &blocks, &places, &parse)?,
         None => Err("no frame"),
     };
+    let scope = match (&window, &base) {
+        (Ok(window), Some(base)) => scope_of(parsed.document(), base, window, &marked, &blocks, &places)?,
+        (Err(why), _) => Err(*why),
+        (Ok(_), None) => Err("no frame"),
+    };
+    clock.lap("window");
+    let document_key = |annotations: &crate::Annotations<'_>| {
+        let mut whole = Digest::new(annotations);
+        whole.value(&document, true);
+        whole.finish()
+    };
+    let mut keys_made = 0;
+    let mut near = Err("no frame");
+    let mut annotations = None;
+    match (scope, window, &base) {
+        (Ok(scope), Ok(window), Some(base)) => {
+            let local = crate::Annotations::within(&parsed, input.source, &positions, &scope)?;
+            clock.lap("annotations");
+            let mut context = Context { annotations: &local, places: Places { source: input.source, positions: &positions }, document: document_key(&local), attributes: (0, 0), keyed: 0 };
+            near = near_build(base, window, &marked, &mut blocks, &html, &mut context)?;
+            keys_made = context.keyed;
+            clock.lap("build");
+            if near.is_ok() {
+                annotations = Some(local);
+            }
+        }
+        (Err(why), _, _) => near = Err(why),
+        _ => {}
+    }
     let whole_because = near.as_ref().err().copied();
     let near = near.ok();
+    let annotations = match annotations {
+        Some(local) => local,
+        None => {
+            let whole = crate::Annotations::of(&parsed, input.source, &positions)?;
+            clock.lap("annotations");
+            whole
+        }
+    };
+    let mut context = Context { annotations: &annotations, places, document: document_key(&annotations), attributes: (0, 0), keyed: 0 };
     let mut drawn = 0;
     let mut draw = |unit: RawUnit, index: usize| -> Result<Unit, String> {
         drawn += 1;
@@ -348,7 +388,12 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         }
     }
     clock.lap("keys");
-    annotations.annotate_document(&mut document, parsed.document())?;
+    // A local composition changed no attribute entry's effect past it: the body ends on the frame's.
+    let body_end = match (&base, whole_because) {
+        (Some(base), None) => base.body_end.clone(),
+        _ => crate::body_end_attributes(parsed.document()),
+    };
+    annotations.annotate_document_ending(&mut document, parsed.document(), body_end.clone())?;
     clock.lap("drawn");
     let notes = footnote_entries(&html, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
@@ -364,7 +409,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("footnotes");
     let rows_made = rows.len();
     let text: std::rc::Rc<str> = std::rc::Rc::from(input.source);
-    let (all_units, keys_made) = (units.len(), context.keyed);
+    let (all_units, keys_made, annotated) = (units.len(), keys_made + context.keyed, annotations.nodes);
     if keyed {
         remember(Frame {
             doc_key: input.doc_key.to_string(),
@@ -380,6 +425,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             placed,
             directives,
             counters,
+            body_end,
         });
     }
     clock.lap("rows");
@@ -392,7 +438,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let work = vec![
         ("positions", input.source.len()),
         ("html", all_units),
-        ("annotations", all_units),
+        ("marks", all_units),
+        ("annotations", annotated),
         ("tree", all_units),
         ("keys", keys_made),
         ("drawn", drawn),
@@ -813,7 +860,7 @@ impl Context<'_> {
     fn unit(&mut self, digest: &Digest<'_>, html: String, written: usize, seat: Seat, start: Option<usize>, tree: Shape) -> RawUnit {
         let before = self.attributes;
         let key = self.key(digest, &html);
-        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), heading: false, list: None, start }, html, written, tree }
+        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start }, html, written, tree }
     }
 
     /// The key of the unit `digest` read and `html` draws: what it holds, the source lines it
@@ -1372,13 +1419,24 @@ struct Near {
     units: Vec<RawUnit>,
 }
 
-/// The units the edit made, when no unit past them can read what it changed: what the units it
-/// touched hold that another unit reads (`Digest::facts`) and the attribute entries in force
-/// past them are as they were, it touched no
-/// include or conditional directive nor counter reference, the document's own key is the
-/// frame's, and the units on either side of it stand where the frame had them. `Err` names why
-/// the keystroke goes to the whole composition.
-fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>, parse: &Read<'_>) -> Result<Result<Near, &'static str>, String> {
+/// Where this parse's units stand in place of the base frame's `a..b` (with the heading before
+/// them when `heading`): `found`, between the units on either side, which stand where the frame
+/// had them.
+struct Window {
+    edit: Edit,
+    a: usize,
+    b: usize,
+    heading: bool,
+    found: Vec<Found>,
+}
+
+/// The units the edit made are composed alone when no unit past them can read what it changed:
+/// it touched no include or conditional directive nor counter reference nor the header, the block
+/// table outside it is the frame's moved, and the units on either side of it stand where the frame
+/// had them (here); the document's own key is the frame's, and what the units it touched hold that
+/// another unit reads (`Digest::facts`) and the attribute entries in force past them are as they
+/// were (`near_build`). `Err` names why the keystroke goes to the whole composition.
+fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &[Value], places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
     let old = &base.units;
     let mut a = old.partition_point(|u| u.seat.range.1 < edit.at);
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
@@ -1389,7 +1447,7 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
     }
     let refused = if !base.placed {
         Some("frame not placed")
-    } else if base.document != context.document || old.first().is_none_or(|first| edit.at < first.seat.range.0) {
+    } else if old.first().is_none_or(|first| edit.at < first.seat.range.0) {
         // The document's attributes are the last value of each; the header's own lines are read
         // by every unit after them.
         Some("document header")
@@ -1409,7 +1467,7 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
     let before = a.checked_sub(1).map(|i| old[i].seat);
     let after = old.get(b).map(|u| u.seat.moved(shift));
     let from = before.map_or(0, |seat| seat.range.0);
-    let mut walk = Walk { places: &context.places, from, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
+    let mut walk = Walk { places, from, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
     if !walk.window(marked, blocks)? {
         return Ok(Err("window"));
     }
@@ -1420,7 +1478,7 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
         }
         found.remove(0);
     }
-    let positions = context.places.positions;
+    let positions = places.positions;
     let line = |byte: usize| u32::try_from(positions.line_of(byte)).unwrap_or(u32::MAX);
     let line_shift = parse.lines.cast_signed() - base.lines.cast_signed();
     let last_new = after.map_or(u32::MAX, |seat| line(seat.range.0));
@@ -1435,6 +1493,17 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
         }
         found.pop();
     }
+    Ok(Ok(Window { edit, a, b, heading, found }))
+}
+
+/// The units of `window`, keyed: `Err` names why the keystroke goes to the whole composition.
+fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>) -> Result<Result<Near, &'static str>, String> {
+    let Window { edit, a, b, heading, found } = window;
+    let old = &base.units;
+    if base.document != context.document {
+        return Ok(Err("document header"));
+    }
+    let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
     context.attributes = old.get(a).map_or(base.after, |u| u.before);
     let mut units = Vec::with_capacity(found.len());
     for found in &found {
@@ -1463,6 +1532,47 @@ fn near_units(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut [Val
         return Ok(Err("seats unordered"));
     }
     Ok(Ok(Near { edit, at: a, gone: b - a, units }))
+}
+
+/// What the annotations of `window` are made for: its units' blocks (a heading's own, an item's
+/// whole list), with the attributes in effect where the first stands, the header's and each entry
+/// of a unit before it replayed. `Err` names why the keystroke goes to the whole composition.
+fn scope_of<'d>(document: acdc_parser::ast::DocumentRef<'d>, base: &Frame, window: &Window, marked: &[Marked<'_>], blocks: &[Value], places: &Places<'_>) -> Result<Result<crate::Scope<'d>, &'static str>, String> {
+    let block_at = |path: &[usize]| -> Result<acdc_parser::ast::BlockRef<'d>, String> {
+        let (&first, rest) = path.split_first().ok_or("a unit with no path")?;
+        let mut block = document.block(first).ok_or("a unit past the parse's blocks")?;
+        for &i in rest {
+            let acdc_parser::ast::BlockKind::Section(section) = block.kind() else { return Err("a unit's path through a block that is no section".into()) };
+            block = section.block(i).ok_or("a unit past a section's blocks")?;
+        }
+        Ok(block)
+    };
+    let mut start = acdc_converters_core::TraversalContext::new(document.attributes());
+    for setter in base.units[..window.a].iter().filter(|u| u.sets) {
+        let at = setter.seat.range.0;
+        let mut walk = Walk { places, from: at, to: at, path: Vec::new(), out: Vec::new(), unplaced: false };
+        if !walk.window(marked, blocks)? {
+            return Ok(Err("attributes before"));
+        }
+        let [Found { path, part: Part::Whole, seat }] = walk.out.as_slice() else { return Ok(Err("attributes before")) };
+        if *seat != setter.seat {
+            return Ok(Err("attributes before"));
+        }
+        let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_blocks(&mut start, [(block_at(path)?, true)], |_, _| Ok(()));
+    }
+    let mut roots = Vec::with_capacity(window.found.len());
+    let mut list: Option<&[usize]> = None;
+    for found in &window.found {
+        let block = block_at(&found.path)?;
+        match found.part {
+            Part::Heading => roots.push((block, false)),
+            Part::Whole => roots.push((block, true)),
+            Part::Item(_) if list == Some(found.path.as_slice()) => {}
+            Part::Item(_) => roots.push((block, true)),
+        }
+        list = matches!(found.part, Part::Item(_)).then_some(found.path.as_slice());
+    }
+    Ok(Ok(crate::Scope::Blocks { document, roots, start }))
 }
 
 /// Each include and conditional directive line of this file the preprocessor read.

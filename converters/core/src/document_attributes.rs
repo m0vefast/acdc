@@ -54,7 +54,7 @@ type Overlay<'doc> = FxHashMap<&'doc str, &'doc DocumentAttributeAssignment<'doc
 /// assert_eq!(directories.0, ["first", "second"]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TraversalContext<'doc> {
     header: DocumentAttributesRef<'doc>,
     /// The current document's type: its header's, never a body entry's (Asciidoctor caches

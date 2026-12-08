@@ -218,10 +218,10 @@ fn provenance<'d>(fields: impl Iterator<Item = ContentRef<'d>>, references: Opti
 /// the block's `caption`, the document's, or `<label> <N>. ` from `<context>-caption`,
 /// an unset attribute included). An authored caption with inline content is already in
 /// the tree as `metadata.caption`.
-fn caption_prefixes(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
-    let attributes = document.attributes();
-    StructuralRef::Document(document)
-        .descendants()
+fn caption_prefixes(scope: &Scope<'_>) -> HashMap<SpanKey, String> {
+    let attributes = scope.document().attributes();
+    scope
+        .nodes()
         .filter_map(|node| match node {
             StructuralRef::Block(block) => Some(block),
             _ => None,
@@ -241,10 +241,10 @@ fn caption_prefixes(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
 /// The comment guard acdc's converter drops from each text beside a callout
 /// (`acdc_converters_html::guard_cuts`), by where the text stands: bytes cut from its start and
 /// from its end. Icons are read where each block stands, as the converter reads them.
-fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)> {
+fn callout_guards(scope: &Scope<'_>) -> HashMap<SpanKey, (usize, usize)> {
     let mut out = HashMap::new();
     let mut icons_on = HashSet::new();
-    let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_with_attributes(document, |attributes, node| {
+    let _: Result<(), std::convert::Infallible> = scope.walk(|attributes, node| {
         if let acdc_converters_core::walk::Visit::Block(block) = node
             && !matches!(block.kind(), BlockKind::DocumentAttribute(_))
             && attributes.get("icons").is_some()
@@ -256,7 +256,7 @@ fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)>
     if icons_on.is_empty() {
         return out;
     }
-    for field in document.content_occurrences() {
+    for field in scope.contents() {
         let ContentOwnerRef::Structural(StructuralRef::Block(block)) = field.owner() else {
             continue;
         };
@@ -279,16 +279,36 @@ fn callout_guards(document: DocumentRef<'_>) -> HashMap<SpanKey, (usize, usize)>
 /// Where each attribute or counter reference acdc substituted stands
 /// (`DocumentRef::attribute_references`): acdc cuts drawn text at every reference it
 /// substitutes, so an inline standing exactly there is what that reference drew.
-fn attribute_reference_nodes(document: DocumentRef<'_>) -> HashSet<SpanKey> {
-    document.attribute_references().map(span_key).collect()
+fn attribute_reference_nodes(scope: &Scope<'_>, provenance: &Provenance) -> HashSet<SpanKey> {
+    let references = scope.document().attribute_references();
+    let Scope::Blocks { roots, .. } = scope else { return references.map(span_key).collect() };
+    let (Some(first), Some(last)) = (roots.first(), roots.last()) else { return HashSet::new() };
+    let lines = first.0.location().start().line()..=last.0.location().end().line();
+    // An automatic text copies its target's nodes, places and all.
+    let mut copied = HashSet::new();
+    let mut stack: Vec<&serde_json::Value> = provenance.auto_texts.values().collect();
+    while let Some(value) = stack.pop() {
+        match value {
+            serde_json::Value::Array(items) => stack.extend(items),
+            serde_json::Value::Object(map) => {
+                copied.extend(json_span_key(map.get("location")));
+                stack.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    references
+        .filter(|at| at.start().include_chain().is_some() || lines.contains(&at.start().line()) || copied.contains(&span_key(*at)))
+        .map(span_key)
+        .collect()
 }
 
 /// The class and `<ol type>` acdc's converter writes for each ordered list
 /// (`acdc_converters_html::ordered_list_class_and_type`), by where the list stands.
-fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
+fn ordered_list_numbering(scope: &Scope<'_>) -> (HashMap<SpanKey, String>, HashMap<SpanKey, String>) {
     let mut classes = HashMap::new();
     let mut types = HashMap::new();
-    for node in StructuralRef::Document(document).descendants() {
+    for node in scope.nodes() {
         let StructuralRef::Block(block) = node else { continue };
         let BlockKind::OrderedList(list) = block.kind() else { continue };
         let (class, type_attr) = acdc_converters_html::ordered_list_class_and_type(list.style(), list.marker());
@@ -304,12 +324,14 @@ fn ordered_list_numbering(document: DocumentRef<'_>) -> (HashMap<SpanKey, String
 /// them (`media::resolve_target`, `ImageAlts::alt`: the alt attribute's text before its quotes
 /// are encoded), by where the node stands: the attributes are read where it stands, an
 /// `AsciiDoc` cell in its own scope.
-fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_json::Value>, String> {
+fn media_targets(scope: &Scope<'_>) -> Result<HashMap<SpanKey, serde_json::Value>, String> {
     use acdc_converters_core::media::MediaKind;
 
+    let document = scope.document();
     let mut out = HashMap::new();
     let mut alts = None;
-    acdc_converters_core::media::media_targets(document, |attributes, media| {
+    scope.walk(|attributes, node| {
+        let Some(media) = acdc_converters_core::media::media_target(attributes, node) else { return Ok(()) };
         let mut alt = |source, alt, block| -> Result<String, String> {
             let alts = match &mut alts {
                 Some(alts) => alts,
@@ -338,9 +360,9 @@ fn media_targets(document: DocumentRef<'_>) -> Result<HashMap<SpanKey, serde_jso
 
 /// Where the marker a block's drawn label stands for is written, by where the block stands:
 /// an admonition's `NOTE:` or the list that wrote its style, a collapsible block's list.
-fn block_markers(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
-    StructuralRef::Document(document)
-        .descendants()
+fn block_markers(scope: &Scope<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    scope
+        .nodes()
         .filter_map(|node| {
             let StructuralRef::Block(block) = node else { return None };
             let marker = match block.kind() {
@@ -498,29 +520,29 @@ fn unread_entries(
 
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
 /// `sectnumlevels`), by where the section stands.
-fn section_numbers(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
-    section_facts(document, |section| Some(section.number()?.to_string()))
+fn section_numbers(scope: &Scope<'_>) -> HashMap<SpanKey, String> {
+    section_facts(scope, |section| Some(section.number()?.to_string()))
 }
 
 /// A special section's name, as Asciidoctor gives its `sectname`: the kind's, or its style.
-fn section_kinds(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
-    section_facts(document, |section| {
+fn section_kinds(scope: &Scope<'_>) -> HashMap<SpanKey, String> {
+    section_facts(scope, |section| {
         let kind = section.kind();
         kind.is_special().then(|| kind.as_style().or(section.style()).map(str::to_string)).flatten()
     })
 }
 
 /// The level each section stands at, as Asciidoctor gives it.
-fn section_levels(document: DocumentRef<'_>) -> HashMap<SpanKey, String> {
-    section_facts(document, |section| Some(section.effective_level().to_string()))
+fn section_levels(scope: &Scope<'_>) -> HashMap<SpanKey, String> {
+    section_facts(scope, |section| Some(section.effective_level().to_string()))
 }
 
 fn section_facts(
-    document: DocumentRef<'_>,
+    scope: &Scope<'_>,
     fact: impl Fn(acdc_parser::ast::SectionRef<'_>) -> Option<String>,
 ) -> HashMap<SpanKey, String> {
-    StructuralRef::Document(document)
-        .descendants()
+    scope
+        .nodes()
         .filter_map(|node| match node {
             StructuralRef::Block(block) => match block.kind() {
                 BlockKind::Section(section) => Some((span_key(block.location()), fact(section)?)),
@@ -562,9 +584,9 @@ type CellExtra = (serde_json::Value, serde_json::Value, String, serde_json::Valu
 type TableExtra = (Vec<CellExtra>, &'static str, String, bool);
 
 /// Each table's cells (header, body rows, footer, in order) by where the table stands.
-fn table_cell_locations(document: DocumentRef<'_>) -> HashMap<SpanKey, TableExtra> {
-    StructuralRef::Document(document)
-        .descendants()
+fn table_cell_locations(scope: &Scope<'_>) -> HashMap<SpanKey, TableExtra> {
+    scope
+        .nodes()
         .filter_map(|node| match node {
             StructuralRef::Block(block) => match block.kind() {
                 BlockKind::Table(table) => Some((
@@ -609,10 +631,10 @@ fn attribute_json(value: Option<&acdc_parser::DocumentAttributeValue<'_>>) -> se
 /// The attributes in effect where each block stands, by where the block stands: a table's every
 /// explicit assignment (its cells are parsed with them), any other block's `BLOCK_ATTRIBUTES`
 /// that differ from the header's; an unset as `false`. A block that reads the header's has none.
-fn block_attributes(document: DocumentRef<'_>) -> HashMap<SpanKey, serde_json::Value> {
-    let header = document.attributes();
+fn block_attributes(scope: &Scope<'_>) -> HashMap<SpanKey, serde_json::Value> {
+    let header = scope.document().attributes();
     let mut out = HashMap::new();
-    let _: Result<(), std::convert::Infallible> = acdc_converters_core::walk::walk_with_attributes(document, |attributes, node| {
+    let _: Result<(), std::convert::Infallible> = scope.walk(|attributes, node| {
         let acdc_converters_core::walk::Visit::Block(block) = node else { return Ok(()) };
         let map = match block.kind() {
             BlockKind::DocumentAttribute(_) => return Ok(()),
@@ -1007,7 +1029,61 @@ pub(crate) fn serialized_document(result: &acdc_parser::ParseResult) -> Result<s
     acdc_parser::with_include_lines(|| serde_json::to_value(result.document())).map_err(|e| format!("serialize document: {e}"))
 }
 
-/// What the page's annotations write, by where each node stands, for the whole document: any
+/// What annotations are made for: the whole document, or some of its blocks (`roots`, each with
+/// what it holds when `deep`, else its own content alone) and the document's header, read with the
+/// attributes in effect where the first root stands (`start`).
+pub(crate) enum Scope<'d> {
+    Whole(DocumentRef<'d>),
+    Blocks { document: DocumentRef<'d>, roots: Vec<(acdc_parser::ast::BlockRef<'d>, bool)>, start: acdc_converters_core::TraversalContext<'d> },
+}
+
+impl<'d> Scope<'d> {
+    const fn document(&self) -> DocumentRef<'d> {
+        match self {
+            Self::Whole(document) | Self::Blocks { document, .. } => *document,
+        }
+    }
+
+    /// Every structural node in scope, in reading order.
+    fn nodes(&self) -> Box<dyn Iterator<Item = StructuralRef<'d>> + '_> {
+        match self {
+            Self::Whole(document) => Box::new(StructuralRef::Document(*document).descendants()),
+            Self::Blocks { roots, .. } => Box::new(roots.iter().flat_map(|&(block, deep)| {
+                let node = StructuralRef::Block(block);
+                std::iter::once(node).chain(deep.then(|| node.descendants()).into_iter().flatten())
+            })),
+        }
+    }
+
+    /// Every content field in scope, nested ones included, in reading order.
+    fn contents(&self) -> Box<dyn Iterator<Item = ContentFieldRef<'d>> + '_> {
+        match self {
+            Self::Whole(document) => Box::new(document.content_occurrences()),
+            Self::Blocks { document, roots, .. } => {
+                let header = StructuralRef::Document(*document).children().take_while(|node| matches!(node, StructuralRef::Header(_))).flat_map(StructuralRef::content_occurrences);
+                Box::new(header.chain(roots.iter().flat_map(|&(block, deep)| -> Box<dyn Iterator<Item = ContentFieldRef<'d>>> {
+                    if deep {
+                        Box::new(block.content_occurrences())
+                    } else {
+                        Box::new(StructuralRef::Block(block).content_fields().flat_map(|field| {
+                            std::iter::once(field).chain(field.content().inlines().flat_map(|inline| inline.content_occurrences()))
+                        }))
+                    }
+                })))
+            }
+        }
+    }
+
+    /// Every block and inline in scope with the attributes in effect where it stands.
+    fn walk<E>(&self, visit: impl FnMut(&mut acdc_converters_core::TraversalContext<'d>, acdc_converters_core::walk::Visit<'d>) -> Result<(), E>) -> Result<(), E> {
+        match self {
+            Self::Whole(document) => acdc_converters_core::walk::walk_with_attributes(*document, visit),
+            Self::Blocks { roots, start, .. } => acdc_converters_core::walk::walk_blocks(&mut start.clone(), roots.iter().copied(), visit),
+        }
+    }
+}
+
+/// What the page's annotations write, by where each node stands, for the nodes in scope: any
 /// subtree of the serialized tree is annotated as it is in the whole.
 pub(crate) struct Annotations<'a> {
     provenance: Provenance,
@@ -1020,6 +1096,8 @@ pub(crate) struct Annotations<'a> {
     doc_attrs: HashMap<SpanKey, serde_json::Value>,
     /// Every place any of the above names.
     pub(crate) noted: HashSet<SpanKey>,
+    /// How many structural nodes were in scope.
+    pub(crate) nodes: usize,
     source: &'a str,
     directives: &'a [acdc_parser::IncludeDirective],
     positions: &'a acdc_parser::SourcePositions<'a>,
@@ -1027,25 +1105,31 @@ pub(crate) struct Annotations<'a> {
 
 impl<'a> Annotations<'a> {
     pub(crate) fn of(result: &'a acdc_parser::ParseResult, source: &'a str, positions: &'a acdc_parser::SourcePositions<'a>) -> Result<Self, String> {
-        let document = result.document();
-        let (numbering_classes, numbering_types) = ordered_list_numbering(document);
+        Self::within(result, source, positions, &Scope::Whole(result.document()))
+    }
+
+    pub(crate) fn within<'d>(result: &'a acdc_parser::ParseResult, source: &'a str, positions: &'a acdc_parser::SourcePositions<'a>, scope: &Scope<'d>) -> Result<Self, String> {
+        let (numbering_classes, numbering_types) = ordered_list_numbering(scope);
+        let found = provenance(scope.contents().map(ContentFieldRef::content), Some(scope.document().references()));
+        let attribute_references = attribute_reference_nodes(scope, &found);
         let mut annotations = Self {
-            provenance: provenance(document.content_occurrences().map(ContentFieldRef::content), Some(document.references())),
+            provenance: found,
             blocks: [
-                ("captionPrefix", caption_prefixes(document)),
-                ("sectionNumber", section_numbers(document)),
+                ("captionPrefix", caption_prefixes(scope)),
+                ("sectionNumber", section_numbers(scope)),
                 ("numberingClass", numbering_classes),
                 ("numberingType", numbering_types),
-                ("sectionKind", section_kinds(document)),
-                ("sectionLevel", section_levels(document)),
+                ("sectionKind", section_kinds(scope)),
+                ("sectionLevel", section_levels(scope)),
             ],
-            guards: callout_guards(document),
-            media: media_targets(document).map_err(|e| format!("media: {e}"))?,
-            markers: block_markers(document),
-            attribute_references: attribute_reference_nodes(document),
-            cells: table_cell_locations(document),
-            doc_attrs: block_attributes(document),
+            guards: callout_guards(scope),
+            media: media_targets(scope).map_err(|e| format!("media: {e}"))?,
+            markers: block_markers(scope),
+            attribute_references,
+            cells: table_cell_locations(scope),
+            doc_attrs: block_attributes(scope),
             noted: HashSet::new(),
+            nodes: scope.nodes().count(),
             source,
             directives: result.include_directives(),
             positions,
@@ -1079,6 +1163,11 @@ impl<'a> Annotations<'a> {
 
     /// The document node, its blocks taken out or not.
     pub(crate) fn annotate_document(&self, json: &mut serde_json::Value, document: DocumentRef<'_>) -> Result<(), String> {
+        self.annotate_document_ending(json, document, body_end_attributes(document))
+    }
+
+    /// `annotate_document` with the attributes the body ends on (`body_end_attributes`) known.
+    pub(crate) fn annotate_document_ending(&self, json: &mut serde_json::Value, document: DocumentRef<'_>, body_end: serde_json::Value) -> Result<(), String> {
         annotate_unset_attributes(json, document);
         annotate_early(json, &self.early(), true);
         // Where a manual page's name came from: `manname-id` says it only when the Name
@@ -1089,7 +1178,7 @@ impl<'a> Annotations<'a> {
             object.insert("mannameFromSection".into(), serde_json::Value::Bool(true));
         }
         if let Some(object) = json.as_object_mut() {
-            object.insert("bodyEnd".into(), body_end_attributes(document));
+            object.insert("bodyEnd".into(), body_end);
         }
         annotate_late(json, &self.late())
     }

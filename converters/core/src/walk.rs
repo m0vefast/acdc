@@ -36,6 +36,35 @@ pub fn walk_with_attributes<'doc, E>(
     walk(&mut context, StructuralRef::Document(document), &mut visit, &mut |_, _| {})
 }
 
+/// Each block of `roots` in reading order, and with `deep` what it holds (else its own content
+/// alone), with the attributes in effect from `context` on, as `walk_with_attributes` reaches
+/// them: the roots stand one after another in a body, outside any table cell.
+///
+/// # Errors
+///
+/// Returns the first error `visit` returns.
+pub fn walk_blocks<'doc, E>(
+    context: &mut TraversalContext<'doc>,
+    roots: impl IntoIterator<Item = (BlockRef<'doc>, bool)>,
+    mut visit: impl FnMut(&mut TraversalContext<'doc>, Visit<'doc>) -> Result<(), E>,
+) -> Result<(), E> {
+    for (block, deep) in roots {
+        if let BlockKind::DocumentAttribute(entry) = block.kind() {
+            context.apply(entry);
+        }
+        visit(context, Visit::Block(block))?;
+        let node = StructuralRef::Block(block);
+        if deep {
+            walk(context, node, &mut visit, &mut |_, _| {})?;
+        } else {
+            for field in node.content_fields() {
+                inlines(context, field.content(), &mut visit)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The value of `name` in effect for a block written after line `line` (1-based) of
 /// `document`; `None` when it is not set there.
 #[must_use]

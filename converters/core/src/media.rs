@@ -184,31 +184,39 @@ pub fn media_targets<'doc, E>(
     document: DocumentRef<'doc>,
     mut each: impl FnMut(&mut TraversalContext<'doc>, MediaTarget<'doc>) -> Result<(), E>,
 ) -> Result<(), E> {
-    crate::walk::walk_with_attributes(document, |context, node| {
-        let (kind, location, source) = match node {
-            Visit::Block(block) => match block.kind() {
-                BlockKind::Image(image) => (MediaKind::BlockImage(image), block.location(), image.source()),
-                BlockKind::Audio(audio) => (MediaKind::Audio(audio), block.location(), audio.source()),
-                BlockKind::Video(video) => (MediaKind::Video(video), block.location(), video.source()),
-                _ => return Ok(()),
-            },
-            Visit::Inline(inline) => match inline.kind() {
-                InlineKind::Image(image) => (MediaKind::InlineImage(image), inline.location(), image.source()),
-                _ => return Ok(()),
-            },
-        };
-        let poster_uri = match kind {
-            MediaKind::Video(video) => video
-                .attributes()
-                .get("poster")
-                .and_then(AttributeValueRef::as_str)
-                .filter(|poster| !poster.is_empty() && !matches!(*poster, "youtube" | "vimeo"))
-                .map(|poster| resolve_target(poster, context)),
-            _ => None,
-        };
-        let uri = resolve_target(&source.to_string(), context);
-        each(context, MediaTarget { kind, location, source, uri, poster_uri })
+    crate::walk::walk_with_attributes(document, |context, node| match media_target(context, node) {
+        Some(media) => each(context, media),
+        None => Ok(()),
     })
+}
+
+/// `node` as a media node, with the attributes `context` holds where it stands; `None` when it is
+/// no image, audio or video.
+#[must_use]
+pub fn media_target<'doc>(context: &TraversalContext<'doc>, node: Visit<'doc>) -> Option<MediaTarget<'doc>> {
+    let (kind, location, source) = match node {
+        Visit::Block(block) => match block.kind() {
+            BlockKind::Image(image) => (MediaKind::BlockImage(image), block.location(), image.source()),
+            BlockKind::Audio(audio) => (MediaKind::Audio(audio), block.location(), audio.source()),
+            BlockKind::Video(video) => (MediaKind::Video(video), block.location(), video.source()),
+            _ => return None,
+        },
+        Visit::Inline(inline) => match inline.kind() {
+            InlineKind::Image(image) => (MediaKind::InlineImage(image), inline.location(), image.source()),
+            _ => return None,
+        },
+    };
+    let poster_uri = match kind {
+        MediaKind::Video(video) => video
+            .attributes()
+            .get("poster")
+            .and_then(AttributeValueRef::as_str)
+            .filter(|poster| !poster.is_empty() && !matches!(*poster, "youtube" | "vimeo"))
+            .map(|poster| resolve_target(poster, context)),
+        _ => None,
+    };
+    let uri = resolve_target(&source.to_string(), context);
+    Some(MediaTarget { kind, location, source, uri, poster_uri })
 }
 
 fn append_time_range(target: &str, start: Option<&str>, end: Option<&str>) -> String {
