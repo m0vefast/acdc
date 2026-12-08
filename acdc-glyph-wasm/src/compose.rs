@@ -715,6 +715,8 @@ struct RawNote {
 /// with the id the document registered for its number.
 fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>) -> Result<Vec<RawNote>, String> {
     let ids: std::collections::HashMap<u32, Option<String>> = parsed.document().footnotes().map(|note| (note.number(), note.id().map(str::to_string))).collect();
+    // The list stands after the body: its first entry is the first `F` marker of the page.
+    let html = &html[html.find("<!--F ").unwrap_or(html.len())..];
     let mut notes = Vec::new();
     let mut open: Option<Comment<'_>> = None;
     for comment in comments(html) {
