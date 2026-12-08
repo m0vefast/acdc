@@ -153,6 +153,8 @@ struct Frame {
     counters: Vec<Mark>,
     /// The attributes the body ends on (`body_end_attributes`).
     body_end: Value,
+    /// The whole HTML this frame was read from.
+    html: std::rc::Rc<str>,
 }
 
 /// Where a unit stands in its frame's text, as the next frame finds it again: its bytes, end
@@ -270,8 +272,160 @@ fn fence_near(text: &str, at: usize, end: usize, following: bool) -> bool {
     false
 }
 
+/// Whether `new`, the whole HTML of this parse, draws what `old` (the frame's) drew outside
+/// `allowed`, each marker's place moved by `edit`: the units kept beside the window are drawn as
+/// they were.
+fn drawn_outside_same(old: &str, new: &str, edit: Edit, allowed: std::ops::Range<usize>) -> bool {
+    // The footnotes list is kept entry by entry (`Note`).
+    let body = |html: &str| html.find("<!--F ").unwrap_or(html.len());
+    let (old, new) = (&old[..body(old)], &new[..body(new)]);
+    let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
+    let after = |x: usize| x >= edit.old_end;
+    // Before the window a place stands still, but the end of a marker holding the edit, which
+    // moves with it; after it every place moves with the edit, as a kept unit is moved whole.
+    let place = |x: usize, before: bool, holder: bool| match (before, after(x)) {
+        (true, false) if x <= edit.at => Some(x),
+        (true, true) if holder => Some(x.saturating_add_signed(shift)),
+        (false, true) => Some(x.saturating_add_signed(shift)),
+        (false, false) if shift == 0 && x <= edit.at => Some(x),
+        _ => None,
+    };
+    fn inner(c: &str) -> &str {
+        c.get(4..c.len().saturating_sub(3)).unwrap_or("")
+    }
+    let ours = |c: &str| inner(c).split(' ').next().is_some_and(|tag| matches!(tag, "B" | "L" | "T" | "I" | "H" | "F" | "/B" | "/L" | "/T" | "/I" | "/H" | "/F"));
+    // Two markers say the same once the old one's places are moved (`place`); another comment
+    // is text.
+    let same = |x: &str, y: &str, before: bool| {
+        if !ours(x) {
+            return x == y;
+        }
+        if !before {
+            let (x, y) = (x.as_bytes(), y.as_bytes());
+            let number = |s: &[u8], at: usize| {
+                let end = s[at..].iter().position(|b| !b.is_ascii_digit()).map_or(s.len(), |n| at + n);
+                (std::str::from_utf8(&s[at..end]).ok().and_then(|n| n.parse::<usize>().ok()), end)
+            };
+            let (mut p, mut q) = (0, 0);
+            while p < x.len() && q < y.len() {
+                if x[p].is_ascii_digit() && x[p - 1] == b' ' && y[q].is_ascii_digit() && y[q - 1] == b' ' {
+                    let ((m, pe), (k, qe)) = (number(x, p), number(y, q));
+                    if m.and_then(|m| place(m, false, false)) != k || k.is_none() {
+                        return false;
+                    }
+                    (p, q) = (pe, qe);
+                } else if x[p] == y[q] {
+                    (p, q) = (p + 1, q + 1);
+                } else {
+                    return false;
+                }
+            }
+            return p == x.len() && q == y.len();
+        }
+        let mut numbers = inner(x).split(' ').filter_map(|p| p.parse::<usize>().ok());
+        let holder = matches!((numbers.next(), numbers.next()), (Some(s), Some(e)) if s <= edit.at && e >= edit.old_end);
+        let (mut xs, mut ys) = (inner(x).split(' '), inner(y).split(' '));
+        loop {
+            match (xs.next(), ys.next()) {
+                (None, None) => break true,
+                (Some(p), Some(q)) => match (p.parse::<usize>(), q.parse::<usize>()) {
+                    (Ok(m), Ok(k)) if place(m, before, holder) == Some(k) => {}
+                    (Err(_), Err(_)) if p == q => {}
+                    _ => break false,
+                },
+                _ => break false,
+            }
+        }
+    };
+    // `new[j..end]` against `old` from `i`, equal bytes passed in blocks and a marker read only
+    // where they differ; where `old` stands at `end`.
+    let walk = |mut i: usize, mut j: usize, end: usize, before: bool| -> Option<usize> {
+        loop {
+            let (a, b) = (&old.as_bytes()[i..], &new.as_bytes()[j..end]);
+            let n = a.len().min(b.len());
+            let mut k = 0;
+            while k + 64 <= n && a[k..k + 64] == b[k..k + 64] {
+                k += 64;
+            }
+            while k < n && a[k] == b[k] {
+                k += 1;
+            }
+            while !new.is_char_boundary(j + k) {
+                k -= 1;
+            }
+            // After the window a marker with a place left as it was is one the edit did not move.
+            if !before && shift != 0 {
+                let run = &new[j..j + k];
+                let mut from = 0;
+                while let Some(open) = run[from..].find("<!--").map(|at| at + from) {
+                    let Some(close) = run[open..].find("-->").map(|at| open + at + 3) else { break };
+                    let c = &run[open..close];
+                    if ours(c) && inner(c).split(' ').any(|p| p.parse::<usize>().is_ok()) {
+                        return None;
+                    }
+                    from = close;
+                }
+            }
+            (i, j) = (i + k, j + k);
+            if j == end {
+                return Some(i);
+            }
+            let b0 = new[..j].rfind("<!--")?;
+            if new[b0..j].contains("-->") {
+                return None;
+            }
+            let a0 = i - (j - b0);
+            let b1 = new[b0..].find("-->")? + b0 + 3;
+            let a1 = old[a0..].find("-->")? + a0 + 3;
+            if b1 > end || !same(&old[a0..a1], &new[b0..b1], before) {
+                return None;
+            }
+            (i, j) = (a1, b1);
+        }
+    };
+    // Before the window: this parse's HTML up to it against the frame's from its start.
+    let Some(i) = walk(0, 0, allowed.start, true) else { return false };
+    // After it: from the marker of the unit after the window, its places taken back to the frame's.
+    let Some(b1) = new.get(allowed.end..).filter(|rest| rest.starts_with("<!--")).and_then(|rest| rest.find("-->")).map(|at| allowed.end + at + 3) else {
+        return allowed.end == new.len();
+    };
+    let b0 = allowed.end;
+    let back = |k: usize| if k >= edit.new_end { Some(k.saturating_add_signed(-shift)) } else { (k <= edit.at).then_some(k) };
+    let mut marker = String::from("<!--");
+    for (n, part) in inner(&new[b0..b1]).split(' ').enumerate() {
+        if n > 0 {
+            marker.push(' ');
+        }
+        match part.parse::<usize>() {
+            Ok(k) => match back(k) {
+                Some(k) => marker.push_str(&k.to_string()),
+                None => return false,
+            },
+            Err(_) => marker.push_str(part),
+        }
+    }
+    marker.push_str("-->");
+    let Some(start) = old.get(i..).and_then(|rest| rest.find(&marker)).map(|at| at + i) else { return false };
+    walk(start, allowed.end, new.len(), false) == Some(old.len())
+}
+
+/// Where `found` is drawn in the HTML its markers were read from.
+fn drawn_span(marked: &[Marked<'_>], found: &Found) -> Result<std::ops::Range<usize>, String> {
+    let node = located_marker(marked, &found.path)?;
+    Ok(match found.part {
+        Part::Item(k) => {
+            let item = node.children.get(k).ok_or("an item past the list's markers")?;
+            item.open.at.start..item.close.end
+        }
+        Part::Heading => node.open.at.start..node.children.first().map_or(node.close.start, |child| child.open.at.start),
+        Part::Whole => node.open.at.start..node.close.end,
+    })
+}
+
 /// `rows` as the change of `base`'s table: the rows equal before, the rows equal once moved after.
-fn rows_delta(base: Option<&Frame>, rows: &[PageRow], lines: usize, length: usize) -> RowsDelta {
+/// Only rows starting past `edit_line` count as moved: one-line rows alike (list items) would
+/// otherwise match their neighbours across the edit.
+fn rows_delta(base: Option<&Frame>, rows: &[PageRow], lines: usize, length: usize, edit_line: u32) -> RowsDelta {
     let Some(base) = base else {
         return RowsDelta { base: None, from: 0, to: 0, shift: 0, shift_offset: 0, rows: rows.to_vec() };
     };
@@ -280,7 +434,7 @@ fn rows_delta(base: Option<&Frame>, rows: &[PageRow], lines: usize, length: usiz
     let old = &base.rows;
     let head = old.iter().zip(rows).take_while(|(a, b)| a == b).count();
     let tail = (0..old.len().min(rows.len()) - head)
-        .take_while(|&k| old[old.len() - 1 - k].shifted(shift, shift_offset).as_ref() == Some(&rows[rows.len() - 1 - k]))
+        .take_while(|&k| old[old.len() - 1 - k].start > edit_line && old[old.len() - 1 - k].shifted(shift, shift_offset).as_ref() == Some(&rows[rows.len() - 1 - k]))
         .count();
     RowsDelta { base: Some(base.tick), from: head, to: old.len() - tail, shift, shift_offset, rows: rows[head..rows.len() - tail].to_vec() }
 }
@@ -318,12 +472,14 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.doc_key, tick));
     let rows = std::rc::Rc::new(acdc_converters_core::page_rows::page_rows(&parsed, input.source, input.file));
     let lines = input.source.split('\n').count();
-    let delta = rows_delta(base.as_ref(), &rows, lines, length);
+    let edit = base.as_ref().map(|base| edit_between(&base.text, input.source));
+    let edit_line = edit.map_or(0, |edit| u32::try_from(positions.line_of(edit.at)).unwrap_or(u32::MAX));
+    let delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
     clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
-    let window = match &base {
-        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &html, &mut blocks, &places, &parse)?,
-        None => Err("no frame"),
+    let window = match (&base, edit) {
+        (Some(base), Some(edit)) => near_window(base, edit, &marked, &html, &mut blocks, &places, &parse)?,
+        _ => Err("no frame"),
     };
     let scope = match (&window, &base) {
         (Ok(window), Some(base)) => scope_of(parsed.document(), base, window, &marked, &mut blocks, &places)?,
@@ -459,6 +615,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             doc_key: input.doc_key.to_string(),
             tick: input.tick,
             text: text.clone(),
+            html: std::rc::Rc::from(html.as_str()),
             units: std::rc::Rc::new(seen),
             notes: note_keys,
             rows,
@@ -1588,6 +1745,8 @@ struct Window {
     b: usize,
     heading: bool,
     found: Vec<Found>,
+    /// Where this parse's HTML draws the window: between the units kept on either side.
+    drawn: std::ops::Range<usize>,
 }
 
 /// The units the edit made are composed alone when no unit past them can read what it changed:
@@ -1641,11 +1800,12 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         return Ok(Err("window"));
     }
     let mut found = walk.out;
+    let mut drawn = 0..html.len();
     if let Some(before) = before {
         if found.first().map(|f| f.seat) != Some(before) {
             return Ok(Err("unit before moved"));
         }
-        found.remove(0);
+        drawn.start = drawn_span(marked, &found.remove(0))?.end;
     }
     let positions = places.positions;
     let line = |byte: usize| u32::try_from(positions.line_of(byte)).unwrap_or(u32::MAX);
@@ -1658,6 +1818,7 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     }
     if let Some(after) = after {
         let Some(last) = found.pop().filter(|f| f.seat == after) else { return Ok(Err("unit after moved")) };
+        drawn.end = drawn_span(marked, &last)?.start;
         // An item past the first draws its list's head where it stands from its item: an edit
         // between them moves a head with a place in it.
         if let (Part::Item(k), Some((list, _))) = (last.part, after.item)
@@ -1671,12 +1832,12 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
             }
         }
     }
-    Ok(Ok(Window { edit, a, b, heading, found }))
+    Ok(Ok(Window { edit, a, b, heading, found, drawn }))
 }
 
 /// The units of `window`, keyed: `Err` names why the keystroke goes to the whole composition.
 fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut Tree<'_>, html: &str, context: &mut Context<'_>) -> Result<Result<Near, &'static str>, String> {
-    let Window { edit, a, b, heading, found } = window;
+    let Window { edit, a, b, heading, found, drawn } = window;
     let old = &base.units;
     if base.document != context.document {
         return Ok(Err("document header"));
@@ -1707,6 +1868,11 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     }
     if !ordered(beside[..1].iter().flatten().chain(units.iter().map(|u| &u.seen)).chain(beside[1..].iter().flatten())) {
         return Ok(Err("seats unordered"));
+    }
+    // Until every state a unit reads across others has its own check here (D690), the whole
+    // HTML vouches that the units kept beside the window are drawn as they were.
+    if !drawn_outside_same(&base.html, html, edit, drawn) {
+        return Ok(Err("drawn outside"));
     }
     Ok(Ok(Near { edit, at: a, gone: b - a, units }))
 }
@@ -1964,7 +2130,7 @@ mod tests {
             ("Return splitting a paragraph", &in_paragraph, "\n"),
             ("Return after a paragraph", &paragraph_end, "\n"),
             ("Return before a list item", &item_start, "\n"),
-            ("Return continuing a list", &item_end, "\n* "),
+            ("Return continuing a list, a letter typed", &item_end, "\n* z"),
             ("Return ending a list item", &item_end, "\n"),
         ];
         let mut wrong = Vec::new();
