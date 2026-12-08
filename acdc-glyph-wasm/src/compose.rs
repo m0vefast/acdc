@@ -257,17 +257,13 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("positions");
     let html = glyph_html(&parsed, parser)?;
     clock.lap("html");
-    let mut document = crate::serialized_document(&parsed)?;
+    let mut document = acdc_parser::with_include_lines(|| serde_json::to_value(parsed.document().without_blocks())).map_err(|e| format!("serialize document: {e}"))?;
+    let mut blocks = Tree::new(parsed.document());
     clock.lap("tree");
-    let blocks = taken_array(&mut document, "blocks");
-    if let Some(object) = document.as_object_mut() {
-        object.remove("blocks");
-    }
     let places = Places { source: input.source, positions: &positions };
     let (header, marked) = marked_tree(&html)?;
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| utf16_markers(&html[range], &positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
-    let mut blocks = blocks;
     let length = input.source.encode_utf16().count();
     let directives = directive_spans(&parsed, &positions, input.source.len());
     let counters = counter_spans(&parsed, &positions);
@@ -280,11 +276,11 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("page rows");
     let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
     let window = match &base {
-        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &blocks, &places, &parse)?,
+        Some(base) => near_window(base, edit_between(&base.text, input.source), &marked, &mut blocks, &places, &parse)?,
         None => Err("no frame"),
     };
     let scope = match (&window, &base) {
-        (Ok(window), Some(base)) => scope_of(parsed.document(), base, window, &marked, &blocks, &places)?,
+        (Ok(window), Some(base)) => scope_of(parsed.document(), base, window, &marked, &mut blocks, &places)?,
         (Err(why), _) => Err(*why),
         (Ok(_), None) => Err("no frame"),
     };
@@ -361,7 +357,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         _ => {
             context.attributes = (0, 0);
             let mut walk = Walk { places: &context.places, from: 0, to: usize::MAX, path: Vec::new(), out: Vec::new(), unplaced: false };
-            walk.window(&marked, &blocks)?;
+            walk.window(&marked, &mut blocks)?;
             let (found, placed) = (walk.out, !walk.unplaced);
             let raw = found.iter().map(|found| build(found, &marked, &mut blocks, &html, &mut context, true)).collect::<Result<Vec<_>, _>>()?;
             let seen: Vec<Seen> = raw.iter().map(|unit| unit.seen).collect();
@@ -409,7 +405,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     clock.lap("footnotes");
     let rows_made = rows.len();
     let text: std::rc::Rc<str> = std::rc::Rc::from(input.source);
-    let (all_units, keys_made, annotated) = (units.len(), keys_made + context.keyed, annotations.nodes);
+    let (all_units, keys_made, annotated, serialized) = (units.len(), keys_made + context.keyed, annotations.nodes, blocks.made);
     if keyed {
         remember(Frame {
             doc_key: input.doc_key.to_string(),
@@ -440,7 +436,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         ("html", all_units),
         ("marks", all_units),
         ("annotations", annotated),
-        ("tree", all_units),
+        ("tree", serialized),
         ("keys", keys_made),
         ("drawn", drawn),
         ("footnotes", footnotes.len()),
@@ -1138,6 +1134,7 @@ impl<'a> Digest<'a> {
 }
 
 /// `value[key]` taken out as an array, an empty one left in its place.
+#[cfg(test)]
 fn taken_array(value: &mut Value, key: &str) -> Vec<Value> {
     match value.get_mut(key).map(Value::take) {
         Some(Value::Array(items)) => {
@@ -1156,6 +1153,76 @@ enum Part {
     /// An item of a list, each item a unit.
     Item(usize),
     Whole,
+}
+
+/// The parse's blocks as trees, each serialized the first time a step reads it: a section holds a
+/// null for each of its blocks until that block is read.
+struct Tree<'d> {
+    document: acdc_parser::ast::DocumentRef<'d>,
+    blocks: Vec<Value>,
+    made: usize,
+}
+
+fn tree_of(node: Option<impl serde::Serialize>) -> Result<Value, String> {
+    let node = node.ok_or("a path past the parse's blocks")?;
+    acdc_parser::with_include_lines(|| serde_json::to_value(node)).map_err(|e| format!("serialize block: {e}"))
+}
+
+impl<'d> Tree<'d> {
+    fn new(document: acdc_parser::ast::DocumentRef<'d>) -> Self {
+        Self { document, blocks: vec![Value::Null; document.block_count()], made: 0 }
+    }
+
+    fn section(&self, path: &[usize]) -> Result<Option<acdc_parser::ast::SectionRef<'d>>, String> {
+        let Some((&first, rest)) = path.split_first() else { return Ok(None) };
+        let mut block = self.document.block(first).ok_or("a path past the parse's blocks")?;
+        for &i in rest {
+            let acdc_parser::ast::BlockKind::Section(section) = block.kind() else { return Err("a path through a block that is no section".into()) };
+            block = section.block(i).ok_or("a path past a section's blocks")?;
+        }
+        Ok(match block.kind() {
+            acdc_parser::ast::BlockKind::Section(section) => Some(section),
+            _ => None,
+        })
+    }
+
+    /// The `location` of the tree at `path`; a failure to read it kept in `failed`.
+    fn location(&mut self, path: &[usize], failed: &mut Option<String>) -> Option<Value> {
+        match self.at(path) {
+            Ok(node) => node.get("location").cloned(),
+            Err(error) => {
+                *failed = Some(error);
+                None
+            }
+        }
+    }
+
+    /// How many blocks the node at `path` holds: the document's at the root.
+    fn count(&self, path: &[usize]) -> Result<usize, String> {
+        Ok(if path.is_empty() { self.blocks.len() } else { self.section(path)?.map_or(0, acdc_parser::ast::SectionRef::block_count) })
+    }
+
+    /// The tree at `path`, each node on the way read.
+    fn at(&mut self, path: &[usize]) -> Result<&mut Value, String> {
+        let (&first, rest) = path.split_first().ok_or("a unit with no path")?;
+        let document = self.document;
+        let mut node = self.blocks.get_mut(first).ok_or("a path past the tree")?;
+        if node.is_null() {
+            *node = tree_of(document.block_shallow(first))?;
+            self.made += 1;
+        }
+        let mut block = document.block(first).ok_or("a path past the parse's blocks")?;
+        for &i in rest {
+            let acdc_parser::ast::BlockKind::Section(section) = block.kind() else { return Err("a path through a block that is no section".into()) };
+            node = node.get_mut("blocks").and_then(|b| b.get_mut(i)).ok_or("a path past a section's tree")?;
+            if node.is_null() {
+                *node = tree_of(section.block_shallow(i))?;
+                self.made += 1;
+            }
+            block = section.block(i).ok_or("a path past a section's blocks")?;
+        }
+        Ok(node)
+    }
 }
 
 /// A unit of the parse, found by where it stands: the blocks leading to its node (`blocks`, then
@@ -1186,7 +1253,8 @@ impl Walk<'_> {
 
     /// Where a node stands in the caller's bytes, end exclusive: its own place, or for included
     /// content the include line it came through.
-    fn span(&mut self, node: &Marked<'_>, tree: &Value) -> Option<(usize, usize)> {
+    /// `location` reads the node's tree `location`, needed only for a node with no place of its own.
+    fn span(&mut self, node: &Marked<'_>, location: &mut dyn FnMut() -> Option<Value>) -> Option<(usize, usize)> {
         let places = self.places;
         let own = match (node.open.chain, node.open.numbers) {
             (None, Some((s, e))) => {
@@ -1195,8 +1263,8 @@ impl Walk<'_> {
                 let end = if e < s { start } else { last + places.source.get(last..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8) };
                 Some((start, end.max(start)))
             }
-            _ => tree
-                .get("location")
+            _ => location()
+                .as_ref()
                 .and_then(|l| l.get(0))
                 .and_then(|p| p.get("includeLine"))
                 .and_then(Value::as_u64)
@@ -1247,31 +1315,52 @@ impl Walk<'_> {
 
     /// Every unit of `marked`, paired with `tree`, that starts within the window; `Ok(false)`
     /// when one cannot be placed or stands across its start.
-    fn window(&mut self, marked: &[Marked<'_>], tree: &[Value]) -> Result<bool, String> {
-        if marked.len() != tree.len() {
-            return Err(format!("{} block markers for {} tree blocks", marked.len(), tree.len()));
+    fn window(&mut self, marked: &[Marked<'_>], tree: &mut Tree<'_>) -> Result<bool, String> {
+        let count = tree.count(&self.path)?;
+        if marked.len() != count {
+            return Err(format!("{} block markers for {} tree blocks", marked.len(), count));
         }
-        let Some((lo, hi)) = self.between(marked.len(), |walk, i| walk.span(&marked[i], &tree[i])) else { return Ok(false) };
+        let mut failed = None;
+        let base = self.path.clone();
+        let range = self.between(marked.len(), |walk, i| walk.span(&marked[i], &mut || tree.location(&[base.as_slice(), &[i]].concat(), &mut failed)));
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        let Some((lo, hi)) = range else { return Ok(false) };
         for i in lo..hi {
-            let (node, block) = (&marked[i], &tree[i]);
-            let Some(whole) = self.span(node, block) else { return Ok(false) };
+            let node = &marked[i];
+            let path = [base.as_slice(), &[i]].concat();
+            let mut failed = None;
+            let whole = self.span(node, &mut || tree.location(&path, &mut failed));
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            let Some(whole) = whole else { return Ok(false) };
             self.path.push(i);
             let fine = if node.open.kind == "Section" {
-                let children = block.get("blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                let end = match (node.children.first(), children.first()) {
-                    (Some(child), Some(first)) => self.span(child, first).map(|(start, _)| self.places.source.get(..start).map_or(start, |s| s.trim_end().len())),
+                let end = match (node.children.first(), tree.count(&path)? > 0) {
+                    (Some(child), true) => {
+                        let mut failed = None;
+                        let first = [path.as_slice(), &[0]].concat();
+                        let span = self.span(child, &mut || tree.location(&first, &mut failed));
+                        if let Some(error) = failed {
+                            return Err(error);
+                        }
+                        span.map(|(start, _)| self.places.source.get(..start).map_or(start, |s| s.trim_end().len()))
+                    }
                     _ => Some(whole.1),
                 };
                 match end {
-                    Some(end) => self.take(Seat { range: (whole.0, end.max(whole.0)), item: None }, Part::Heading) && self.window(&node.children, children)?,
+                    Some(end) => self.take(Seat { range: (whole.0, end.max(whole.0)), item: None }, Part::Heading) && self.window(&node.children, tree)?,
                     None => false,
                 }
             } else if LIST_KINDS.contains(&node.open.kind) && !node.children.is_empty() {
+                let block = tree.at(&path)?;
                 let items = block.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
                 if node.children.len() != items.len() || node.children.iter().any(|item| item.open.tag != "L") {
                     return Err(format!("{} item markers for {} tree items", node.children.len(), items.len()));
                 }
-                let item_span = |walk: &mut Self, k: usize| walk.span(&node.children[k], &items[k]).map(|(s, e)| (if k == 0 { whole.0 } else { s }, e));
+                let item_span = |walk: &mut Self, k: usize| walk.span(&node.children[k], &mut || items[k].get("location").cloned()).map(|(s, e)| (if k == 0 { whole.0 } else { s }, e));
                 match self.between(items.len(), item_span) {
                     Some((lo, hi)) => (lo..hi).all(|k| item_span(self, k).is_some_and(|range| self.take(Seat { range, item: Some((whole.0, k)) }, Part::Item(k)))),
                     None => false,
@@ -1289,15 +1378,13 @@ impl Walk<'_> {
 }
 
 /// The marker and tree node at `path`.
-fn located<'m, 'h, 'b>(marked: &'m [Marked<'h>], blocks: &'b mut [Value], path: &[usize]) -> Result<(&'m Marked<'h>, &'b mut Value), String> {
+fn located<'m, 'h, 'b>(marked: &'m [Marked<'h>], tree: &'b mut Tree<'_>, path: &[usize]) -> Result<(&'m Marked<'h>, &'b mut Value), String> {
     let (&first, rest) = path.split_first().ok_or("a unit with no path")?;
     let mut node = marked.get(first).ok_or("a path past the blocks")?;
-    let mut block = blocks.get_mut(first).ok_or("a path past the tree")?;
     for &i in rest {
         node = node.children.get(i).ok_or("a path past a section's blocks")?;
-        block = block.get_mut("blocks").and_then(|b| b.get_mut(i)).ok_or("a path past a section's tree")?;
     }
-    Ok((node, block))
+    Ok((node, tree.at(path)?))
 }
 
 /// `value` without `field`'s contents (an empty array in their place).
@@ -1311,9 +1398,12 @@ fn emptied(value: &Value, field: &str) -> Value {
 /// The unit `found` names, keyed where it stands. Each unit takes its own tree node (`own`; else
 /// a copy): a section's heading unit its section without its blocks, a list item's unit its list
 /// holding that item alone.
-fn build(found: &Found, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>, own: bool) -> Result<RawUnit, String> {
+fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, context: &mut Context<'_>, own: bool) -> Result<RawUnit, String> {
     let positions = context.places.positions;
-    let (node, block) = located(marked, blocks, &found.path)?;
+    if matches!(found.part, Part::Heading) && tree.count(&found.path)? > 0 {
+        tree.at(&[found.path.as_slice(), &[0]].concat())?;
+    }
+    let (node, block) = located(marked, tree, &found.path)?;
     check_pair(node, block, positions)?;
     match found.part {
         Part::Heading => {
@@ -1436,7 +1526,7 @@ struct Window {
 /// had them (here); the document's own key is the frame's, and what the units it touched hold that
 /// another unit reads (`Digest::facts`) and the attribute entries in force past them are as they
 /// were (`near_build`). `Err` names why the keystroke goes to the whole composition.
-fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &[Value], places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
+fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &mut Tree<'_>, places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
     let old = &base.units;
     let mut a = old.partition_point(|u| u.seat.range.1 < edit.at);
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
@@ -1497,7 +1587,7 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], blocks: &[Value]
 }
 
 /// The units of `window`, keyed: `Err` names why the keystroke goes to the whole composition.
-fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut [Value], html: &str, context: &mut Context<'_>) -> Result<Result<Near, &'static str>, String> {
+fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut Tree<'_>, html: &str, context: &mut Context<'_>) -> Result<Result<Near, &'static str>, String> {
     let Window { edit, a, b, heading, found } = window;
     let old = &base.units;
     if base.document != context.document {
@@ -1537,7 +1627,7 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
 /// What the annotations of `window` are made for: its units' blocks (a heading's own, an item's
 /// whole list), with the attributes in effect where the first stands, the header's and each entry
 /// of a unit before it replayed. `Err` names why the keystroke goes to the whole composition.
-fn scope_of<'d>(document: acdc_parser::ast::DocumentRef<'d>, base: &Frame, window: &Window, marked: &[Marked<'_>], blocks: &[Value], places: &Places<'_>) -> Result<Result<crate::Scope<'d>, &'static str>, String> {
+fn scope_of<'d>(document: acdc_parser::ast::DocumentRef<'d>, base: &Frame, window: &Window, marked: &[Marked<'_>], blocks: &mut Tree<'_>, places: &Places<'_>) -> Result<Result<crate::Scope<'d>, &'static str>, String> {
     let block_at = |path: &[usize]| -> Result<acdc_parser::ast::BlockRef<'d>, String> {
         let (&first, rest) = path.split_first().ok_or("a unit with no path")?;
         let mut block = document.block(first).ok_or("a unit past the parse's blocks")?;
@@ -2356,8 +2446,11 @@ mod tests {
         let annotations = crate::Annotations::of(&parsed, "x", &positions)?;
         let context = Context { annotations: &annotations, places: Places { source: "x", positions: &positions }, document: (0, 0), attributes: (0, 0), keyed: 0 };
         let mut walk = Walk { places: &context.places, from: 0, to: usize::MAX, path: Vec::new(), out: Vec::new(), unplaced: false };
-        assert!(marked_tree("<!--B Paragraph 0 3--><p>x</p>").and_then(|(_, marked)| walk.window(&marked, &[])).is_err());
-        assert!(marked_tree("<!--B Paragraph 0 3--><p>x</p><!--/B-->").and_then(|(_, marked)| walk.window(&marked, &[])).is_err());
+        let empty = acdc_parser::parse("", &options).map_err(|e| e.to_string())?;
+        let mut none = Tree::new(empty.document());
+        assert_eq!(none.count(&[])?, 0);
+        assert!(marked_tree("<!--B Paragraph 0 3--><p>x</p>").and_then(|(_, marked)| walk.window(&marked, &mut none)).is_err());
+        assert!(marked_tree("<!--B Paragraph 0 3--><p>x</p><!--/B-->").and_then(|(_, marked)| walk.window(&marked, &mut none)).is_err());
         Ok(())
     }
 

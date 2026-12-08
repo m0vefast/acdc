@@ -254,6 +254,25 @@ impl<'doc> DocumentRef<'doc> {
         self.node.blocks.get(index).map(BlockRef::from)
     }
 
+    /// How many blocks [`Self::blocks`] holds.
+    #[must_use]
+    pub fn block_count(self) -> usize {
+        self.node.blocks.len()
+    }
+
+    /// The document as it serializes, without its blocks.
+    #[must_use]
+    pub fn without_blocks(self) -> impl serde::Serialize + 'doc {
+        crate::model::DocumentShell(self.node)
+    }
+
+    /// The block at `index` of [`Self::blocks`] as it serializes, a section with a null in
+    /// place of each of its blocks.
+    #[must_use]
+    pub fn block_shallow(self, index: usize) -> Option<impl serde::Serialize + 'doc> {
+        self.node.blocks.get(index).map(ShallowBlock)
+    }
+
     /// Read the document title; a supplied empty title remains present.
     #[must_use]
     pub fn title(self) -> Option<ContentRef<'doc>> {
@@ -320,6 +339,19 @@ impl<'doc> SectionRef<'doc> {
     #[must_use]
     pub fn block(self, index: usize) -> Option<BlockRef<'doc>> {
         self.node.content.get(index).map(BlockRef::from)
+    }
+
+    /// How many blocks [`Self::blocks`] holds.
+    #[must_use]
+    pub fn block_count(self) -> usize {
+        self.node.content.len()
+    }
+
+    /// The block at `index` of [`Self::blocks`] as it serializes, a section with a null in
+    /// place of each of its blocks.
+    #[must_use]
+    pub fn block_shallow(self, index: usize) -> Option<impl serde::Serialize + 'doc> {
+        self.node.content.get(index).map(ShallowBlock)
     }
 
     /// Read the section title; a supplied empty title remains present.
@@ -409,6 +441,20 @@ impl<'doc> ParagraphRef<'doc> {
 impl<'doc> DocumentRef<'doc> {
     pub(crate) fn as_document(self) -> &'doc Document<'doc> {
         self.node
+    }
+}
+
+struct ShallowBlock<'doc>(&'doc Block<'doc>);
+
+impl serde::Serialize for ShallowBlock<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self.0 {
+            Block::Section(section) => crate::model::SectionShell(section).serialize(serializer),
+            block => block.serialize(serializer),
+        }
     }
 }
 

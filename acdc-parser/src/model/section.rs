@@ -1399,6 +1399,24 @@ impl Serialize for Section<'_> {
     where
         S: Serializer,
     {
+        self.serialize_as(true, serializer)
+    }
+}
+
+/// A section serialized with a null in place of each of its blocks.
+pub(crate) struct SectionShell<'a>(pub(crate) &'a Section<'a>);
+
+impl Serialize for SectionShell<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.0.serialize_as(false, serializer)
+    }
+}
+
+impl Section<'_> {
+    fn serialize_as<S: Serializer>(&self, blocks: bool, serializer: S) -> Result<S::Ok, S::Error> {
         let mut state = serializer.serialize_map(None)?;
         state.serialize_entry("name", "section")?;
         state.serialize_entry("type", "block")?;
@@ -1411,7 +1429,11 @@ impl Serialize for Section<'_> {
             state.serialize_entry("metadata", &self.metadata)?;
         }
         if !self.content.is_empty() {
-            state.serialize_entry("blocks", &self.content)?;
+            if blocks {
+                state.serialize_entry("blocks", &self.content)?;
+            } else {
+                state.serialize_entry("blocks", &vec![(); self.content.len()])?;
+            }
         }
         state.serialize_entry("location", &self.location)?;
         state.end()

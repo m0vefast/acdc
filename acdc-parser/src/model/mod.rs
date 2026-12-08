@@ -1459,25 +1459,43 @@ impl Serialize for Document<'_> {
     where
         S: Serializer,
     {
+        serialize_document(self, true, serializer)
+    }
+}
+
+/// A document serialized without its blocks.
+pub(crate) struct DocumentShell<'a>(pub(crate) &'a Document<'a>);
+
+impl Serialize for DocumentShell<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serialize_document(self.0, false, serializer)
+    }
+}
+
+fn serialize_document<S: Serializer>(this: &Document<'_>, blocks: bool, serializer: S) -> Result<S::Ok, S::Error> {
+    {
         let mut state = serializer.serialize_map(None)?;
         state.serialize_entry("name", "document")?;
         state.serialize_entry("type", "block")?;
-        if let Some(header) = &self.header {
+        if let Some(header) = &this.header {
             state.serialize_entry("header", header)?;
             // We serialize the attributes even if they're empty because that's what the
             // TCK expects (odd but true)
-            state.serialize_entry("attributes", &self.attributes)?;
-        } else if !self.attributes.serialization_is_empty() {
-            state.serialize_entry("attributes", &self.attributes)?;
+            state.serialize_entry("attributes", &this.attributes)?;
+        } else if !this.attributes.serialization_is_empty() {
+            state.serialize_entry("attributes", &this.attributes)?;
         }
-        let parts = self.attributes.serialized_parts();
+        let parts = this.attributes.serialized_parts();
         if !parts.is_empty() {
             state.serialize_entry("attribute_parts", &parts)?;
         }
-        if !self.blocks.is_empty() {
-            state.serialize_entry("blocks", &self.blocks)?;
+        if blocks && !this.blocks.is_empty() {
+            state.serialize_entry("blocks", &this.blocks)?;
         }
-        state.serialize_entry("location", &self.location)?;
+        state.serialize_entry("location", &this.location)?;
         state.end()
     }
 }
