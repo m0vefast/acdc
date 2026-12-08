@@ -198,6 +198,10 @@ pub(crate) fn strip(html: &str) -> String {
 /// Its places: `{id}` (a heading always has one: the id the page gives it when none is
 /// written), `{role}`, `{lang}`, `{start}`, `{target}`, `{alt}`, `{caption}` (an image title's
 /// "Figure N. ").
+///
+/// Filling it: each place takes its value escaped as HTML attribute text (`&`, `<`, `>`, `"`),
+/// `{role}` the block's roles joined by one space; the TeX slot takes the TeX escaped as HTML
+/// text; every other slot takes its piece as the page draws it.
 pub fn template(kind: &str, params: &ShellParams) -> Result<String, String> {
     let v = &STAND_IN;
     let (mut shell, pieces) = cut(&glyph_html(&source_of(kind, params, v)?)?)?;
@@ -234,6 +238,25 @@ mod tests {
         caption: "Figure 1. ",
     };
 
+    /// Values holding what HTML escapes, two roles and an id of every character an id may hold.
+    const ODD: Values = Values {
+        id: "x.y-z_1",
+        role: "r1.r2",
+        lang: "c++",
+        start: "12",
+        tex: "a<b & c>d",
+        target: "pics/a&b.png",
+        alt: "a \"b\" & <c>",
+        text: "Odd words",
+        title: "T & <x> \"q\"",
+        auto_id: "_odd_words",
+        caption: "Figure 1. ",
+    };
+
+    fn escape(v: &str) -> String {
+        v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    }
+
     /// The first block's own HTML in `html`, its markers off.
     fn block_of(html: &str) -> String {
         let all = markers(html);
@@ -252,12 +275,14 @@ mod tests {
         panic!("a block marker left open")
     }
 
-    /// `template` filled as the page fills it: each place with its value, slot `k` with `pieces[k]`.
+    /// `template` filled as `template`'s rule says: each place with its value escaped, slot `k`
+    /// with `pieces[k]`.
     fn fill(template: &str, pieces: &[String], kind: &str, p: &ShellParams, v: &Values) -> String {
         let id = if kind == "heading" && !p.id { v.auto_id } else { v.id };
+        let roles = v.role.replace('.', " ");
         let mut out = template.to_string();
-        for (name, value) in [("{id}", id), ("{role}", v.role), ("{lang}", v.lang), ("{start}", v.start), ("{target}", v.target), ("{alt}", v.alt), ("{caption}", v.caption)] {
-            out = out.replace(name, value);
+        for (name, value) in [("{id}", id), ("{role}", roles.as_str()), ("{lang}", v.lang), ("{start}", v.start), ("{target}", v.target), ("{alt}", v.alt), ("{caption}", v.caption)] {
+            out = out.replace(name, &escape(value));
         }
         for (k, piece) in pieces.iter().enumerate() {
             out = out.replacen(&format!("<glyph-slot data-k=\"{k}\"></glyph-slot>"), piece, 1);
@@ -274,26 +299,28 @@ mod tests {
         for kind in KINDS {
             let levels: Vec<Option<u8>> = if *kind == "heading" { (2..=6).map(Some).collect() } else { vec![None] };
             let types: Vec<Option<String>> = if *kind == "admonition" { ["note", "tip", "important", "warning", "caution"].map(|t| Some(t.to_string())).to_vec() } else { vec![None] };
-            for level in &levels {
-                for admonition in &types {
-                    for flags in 0..32u8 {
-                        let p = ShellParams { id: flags & 1 != 0, role: flags & 2 != 0, title: flags & 4 != 0, lang: flags & 8 != 0, start: flags & 16 != 0, level: *level, admonition: admonition.clone() };
-                        let html = glyph_html(&source_of(kind, &p, &REAL).unwrap()).unwrap();
-                        let (_, mut pieces) = cut(&html).unwrap();
-                        if *kind == "stem" {
-                            pieces.push(REAL.tex.to_string());
+            for (values, v) in [("real", &REAL), ("odd", &ODD)] {
+                for level in &levels {
+                    for admonition in &types {
+                        for flags in 0..32u8 {
+                            let p = ShellParams { id: flags & 1 != 0, role: flags & 2 != 0, title: flags & 4 != 0, lang: flags & 8 != 0, start: flags & 16 != 0, level: *level, admonition: admonition.clone() };
+                            let html = glyph_html(&source_of(kind, &p, v).unwrap()).unwrap();
+                            let (_, mut pieces) = cut(&html).unwrap();
+                            if *kind == "stem" {
+                                pieces.push(escape(v.tex));
+                            }
+                            let got = fill(&template(kind, &p).unwrap(), &pieces, kind, &p, v);
+                            let drawn = block_of(&html);
+                            if got != drawn {
+                                wrong.push(format!("{kind} {values} {p:?}\n  filled: {got:?}\n  drawn:  {drawn:?}"));
+                            }
+                            cases += 1;
                         }
-                        let got = fill(&template(kind, &p).unwrap(), &pieces, kind, &p, &REAL);
-                        let drawn = block_of(&html);
-                        if got != drawn {
-                            wrong.push(format!("{kind} {p:?}\n  filled: {got:?}\n  drawn:  {drawn:?}"));
-                        }
-                        cases += 1;
                     }
                 }
             }
         }
-        assert!(cases >= 600, "fixture control: {cases} cases");
+        assert!(cases >= 1300, "fixture control: {cases} cases");
         assert!(wrong.is_empty(), "{} of {cases} differ:\n{}", wrong.len(), wrong.join("\n"));
     }
 
