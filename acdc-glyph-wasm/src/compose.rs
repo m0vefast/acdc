@@ -2218,7 +2218,264 @@ mod tests {
         std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i <= text.len()).collect()
     }
 
-    const EDIT_KINDS: [&str; 9] = ["replace char", "blank lines", "attribute entry", "title", "delimiter", "delete line", "Return", "list continued", "insert char"];
+    /// How a piece of state acdc carries from one block to the next stays out of a local compose.
+    enum Crosses {
+        /// A local compose refuses with this reason when an edit could change it; each edit kind
+        /// named here hits that refusal in `kept_plus_changed_equals_full`.
+        Guard { refusal: &'static str, edits: &'static [&'static str] },
+        /// Only the whole-page check (`drawn outside`) catches a change to it today; what reads it.
+        Insured(&'static str),
+        /// It does not carry a value from one block into another block's drawing; why.
+        Within(&'static str),
+    }
+
+    const HEADER: Crosses = Crosses::Guard { refusal: "document header", edits: &["replace char", "insert char"] };
+    const ENTRIES: Crosses = Crosses::Guard { refusal: "global facts", edits: &["attribute entry"] };
+    const SECTIONS: Crosses = Crosses::Guard { refusal: "global facts", edits: &["section"] };
+    const TITLES: Crosses = Crosses::Guard { refusal: "global facts", edits: &["title"] };
+    const FOOTNOTES: Crosses = Crosses::Guard { refusal: "global facts", edits: &["footnote"] };
+    const INDEX: Crosses = Crosses::Guard { refusal: "global facts", edits: &["index term"] };
+    const COUNTERS: Crosses = Crosses::Guard { refusal: "counters", edits: &["counter"] };
+    const DIRECTIVES: Crosses = Crosses::Guard { refusal: "directives", edits: &["directive"] };
+    const FENCES: Crosses = Crosses::Guard { refusal: "fence", edits: &["delimiter"] };
+    const PLUMBING: Crosses = Crosses::Within("how the input, its options and its output are held");
+    const INLINE: Crosses = Crosses::Within("one inline parse's own bookkeeping");
+    const PLACES: Crosses = Crosses::Within("maps a block's own text back to the source");
+    const NOT_DRAWN: Crosses = Crosses::Within("diagnostics, never drawn");
+
+    /// Every field of acdc's parser, preprocessor and converter state, and every mutable local of
+    /// the preprocessor's line loop.
+    const CROSS_BLOCK_STATE: &[(&str, &str, Crosses)] = &[
+        ("ParserState", "attribute_sources", PLACES),
+        ("ParserState", "reference_text_sources", TITLES),
+        ("ParserState", "reference_text_context", INLINE),
+        ("ParserState", "document_attributes", ENTRIES),
+        ("ParserState", "header_reftext_source", HEADER),
+        ("ParserState", "body_reftext_source", ENTRIES),
+        ("ParserState", "untitled_header_entries", HEADER),
+        ("ParserState", "header_attributes", HEADER),
+        ("ParserState", "header_definitions", HEADER),
+        ("ParserState", "doctitle_entries", HEADER),
+        ("ParserState", "derived_doctitle", HEADER),
+        ("ParserState", "nested_parent_attributes", Crosses::Within("a table cell's document reads the block holding it")),
+        ("ParserState", "hardbreaks", ENTRIES),
+        ("ParserState", "empty_attribute_offsets", INLINE),
+        ("ParserState", "attribute_value_ranges", INLINE),
+        ("ParserState", "late_attribute_sources", INLINE),
+        ("ParserState", "last_url_boundary", INLINE),
+        ("ParserState", "line_map", PLACES),
+        ("ParserState", "options", PLUMBING),
+        ("ParserState", "input", PLUMBING),
+        ("ParserState", "arena", PLUMBING),
+        ("ParserState", "footnote_tracker", FOOTNOTES),
+        ("ParserState", "counters", COUNTERS),
+        ("ParserState", "origin", PLACES),
+        ("ParserState", "xref_caption_label_snapshots", ENTRIES),
+        ("ParserState", "toc_entries", SECTIONS),
+        ("ParserState", "manname_from_section", SECTIONS),
+        ("ParserState", "block_context", Crosses::Within("the block being read")),
+        ("ParserState", "callout_list_offset", Crosses::Within("the callout list being read")),
+        ("ParserState", "list_item_offset", Crosses::Within("the list item being read")),
+        ("ParserState", "placeholder_lines", Crosses::Within("the list item being read")),
+        ("ParserState", "pending_callouts", Crosses::Insured("a listing's callout markers number the callout list after it")),
+        ("ParserState", "current_file", PLACES),
+        ("ParserState", "leveloffset_ranges", ENTRIES),
+        ("ParserState", "leveloffset_scopes", ENTRIES),
+        ("ParserState", "source_ranges", DIRECTIVES),
+        ("ParserState", "text_gaps", PLACES),
+        ("ParserState", "written_cells", PLACES),
+        ("ParserState", "included_files", DIRECTIVES),
+        ("ParserState", "warnings", NOT_DRAWN),
+        ("ParserState", "warnings_start", NOT_DRAWN),
+        ("ParserState", "quotes_only", INLINE),
+        ("ParserState", "attribute_passthroughs", INLINE),
+        ("ParserState", "resolved_reference_ranges", INLINE),
+        ("ParserState", "passthrough_spans", INLINE),
+        ("ParserState", "outer_constrained_delimiter", INLINE),
+        ("ParserState", "scope", INLINE),
+        ("ParserState", "inline_ctx", INLINE),
+        ("ParserState", "next_at_sign_cache", INLINE),
+        ("ParserState", "failed_link_target_range", INLINE),
+        ("Counters", "taken", COUNTERS),
+        ("Counters", "header", HEADER),
+        ("Counters", "parse", COUNTERS),
+        ("Counters", "convert", COUNTERS),
+        ("Counters", "counters", COUNTERS),
+        ("Counters", "context", Crosses::Within("whether a reference stands in the header, the body or a directive")),
+        ("Counters", "references", COUNTERS),
+        ("CommentScanner", "blocks", FENCES),
+        ("CommentScanner", "prev_attaches", Crosses::Within("the line above, which a line written under it joins in the window")),
+        ("CommentScanner", "setext", HEADER),
+        ("CommentScanner", "compatibility_mode", HEADER),
+        ("PreprocessorState", "input", PLUMBING),
+        ("PreprocessorState", "output", PLUMBING),
+        ("PreprocessorState", "borrowed_run", PLUMBING),
+        ("PreprocessorState", "byte_offset", PLACES),
+        ("PreprocessorState", "leveloffset_ranges", ENTRIES),
+        ("PreprocessorState", "leveloffset_scopes", ENTRIES),
+        ("PreprocessorState", "current_leveloffset", ENTRIES),
+        ("PreprocessorState", "leveloffset_index", ENTRIES),
+        ("PreprocessorState", "source_ranges", DIRECTIVES),
+        ("PreprocessorState", "included_files", DIRECTIVES),
+        ("PreprocessorState", "conditionals", DIRECTIVES),
+        ("PreprocessorState", "include_directives", DIRECTIVES),
+        ("PreprocessorState", "source_file", PLUMBING),
+        ("PreprocessorState", "src_line_starts", PLACES),
+        ("PreprocessorState", "line_origins", PLACES),
+        ("PreprocessorState", "run", PLACES),
+        ("PreprocessorState", "run_expected_src_line", PLACES),
+        ("process_mapped", "input", PLUMBING),
+        ("process_mapped", "options", PLUMBING),
+        ("process_mapped", "state", PLACES),
+        ("process_slow_path", "lines", PLUMBING),
+        ("process_slow_path", "line_number", PLACES),
+        ("process_slow_path", "out", PLUMBING),
+        ("process_slow_path", "scanner", FENCES),
+        ("process_slow_path", "conditional_stack", DIRECTIVES),
+        ("Converter", "options", PLUMBING),
+        ("Converter", "parser_options", PLUMBING),
+        ("Converter", "toc_entries", SECTIONS),
+        ("Converter", "references", TITLES),
+        ("Converter", "xref_guard", Crosses::Within("one cross-reference's own text")),
+        ("Converter", "example_counter", Crosses::Insured("an example the parser left unnumbered takes the next number")),
+        ("Converter", "table_counter", Crosses::Insured("a table the parser left unnumbered takes the next number")),
+        ("Converter", "figure_counter", Crosses::Insured("a figure the parser left unnumbered takes the next number")),
+        ("Converter", "listing_counter", Crosses::Insured("a listing the parser left unnumbered takes the next number")),
+        ("Converter", "index_term_counter", INDEX),
+        ("Converter", "index_catalog_counter", INDEX),
+        ("Converter", "index_entries", INDEX),
+        ("Converter", "generate_index", HEADER),
+        ("Converter", "variant", PLUMBING),
+        ("HtmlVisitor", "writer", PLUMBING),
+        ("HtmlVisitor", "converter", PLUMBING),
+        ("HtmlVisitor", "render_options", PLUMBING),
+        ("HtmlVisitor", "diagnostics", NOT_DRAWN),
+        ("HtmlVisitor", "current_subs", Crosses::Within("the block being drawn")),
+        ("HtmlVisitor", "section_style", SECTIONS),
+        ("HtmlVisitor", "current_section_title", SECTIONS),
+        ("HtmlVisitor", "inline_link", INLINE),
+        ("HtmlVisitor", "captured_raw_fragments", INLINE),
+        ("HtmlVisitor", "glyph_markers", PLUMBING),
+        ("HtmlVisitor", "glyph_text_depth", INLINE),
+        ("HtmlVisitor", "docinfo", HEADER),
+        ("HtmlVisitor", "manname_section", SECTIONS),
+        ("HtmlVisitor", "text_boundaries", INLINE),
+        ("TraversalContext", "header", HEADER),
+        ("TraversalContext", "doctype", HEADER),
+        ("TraversalContext", "overlay", ENTRIES),
+        ("TraversalContext", "scopes", ENTRIES),
+        ("TraversalContext", "footnotes", FOOTNOTES),
+    ];
+
+    /// Where acdc keeps state while it reads and draws a document: (file, struct) for fields,
+    /// (file, fn) for the line loop's mutable locals.
+    const STATE_SITES: &[(&str, &str)] = &[
+        ("acdc-parser/src/grammar/state.rs", "ParserState"),
+        ("acdc-parser/src/grammar/counters.rs", "Counters"),
+        ("acdc-parser/src/preprocessor/comment.rs", "CommentScanner"),
+        ("acdc-parser/src/preprocessor/mod.rs", "PreprocessorState"),
+        ("acdc-parser/src/preprocessor/mod.rs", "process_mapped"),
+        ("acdc-parser/src/preprocessor/mod.rs", "process_slow_path"),
+        ("converters/html/src/lib.rs", "Converter"),
+        ("converters/html/src/html_visitor.rs", "HtmlVisitor"),
+        ("converters/core/src/document_attributes.rs", "TraversalContext"),
+    ];
+
+    /// The names at one site, read from its syntax tree.
+    fn state_names(file: &str, site: &str) -> Result<Vec<String>, String> {
+        struct Names<'s> {
+            site: &'s str,
+            inside: bool,
+            found: bool,
+            names: Vec<String>,
+        }
+        impl<'ast> syn::visit::Visit<'ast> for Names<'_> {
+            fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+                if item.ident == self.site {
+                    self.found = true;
+                    self.names.extend(item.fields.iter().filter_map(|f| f.ident.as_ref().map(ToString::to_string)));
+                }
+            }
+            fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+                let inside = std::mem::replace(&mut self.inside, item.sig.ident == self.site);
+                self.found |= self.inside;
+                syn::visit::visit_item_fn(self, item);
+                self.inside = inside;
+            }
+            fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+                let inside = std::mem::replace(&mut self.inside, item.sig.ident == self.site);
+                self.found |= self.inside;
+                syn::visit::visit_impl_item_fn(self, item);
+                self.inside = inside;
+            }
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                if self.inside && pat.mutability.is_some() {
+                    self.names.push(pat.ident.to_string());
+                }
+                syn::visit::visit_pat_ident(self, pat);
+            }
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(file);
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let tree = syn::parse_file(&text).map_err(|e| format!("{file}: {e}"))?;
+        let mut names = Names { site, inside: false, found: false, names: Vec::new() };
+        syn::visit::Visit::visit_file(&mut names, &tree);
+        if !names.found {
+            return Err(format!("{file}: no {site}"));
+        }
+        Ok(names.names)
+    }
+
+    /// Every piece of state acdc keeps while it reads and draws has a row saying whether a local
+    /// compose guards it, and every row names state that still exists.
+    #[test]
+    fn every_cross_block_state_has_a_row() -> TestResult {
+        let mut missing = Vec::new();
+        let mut live = std::collections::BTreeSet::new();
+        for &(file, site) in STATE_SITES {
+            for name in state_names(file, site)? {
+                if !CROSS_BLOCK_STATE.iter().any(|&(s, n, _)| s == site && n == name) {
+                    missing.push(format!("{site}.{name}"));
+                }
+                live.insert((site, name));
+            }
+        }
+        let stale: Vec<String> = CROSS_BLOCK_STATE
+            .iter()
+            .filter(|&&(s, n, _)| !live.contains(&(s, n.to_string())))
+            .map(|&(s, n, _)| format!("{s}.{n}"))
+            .collect();
+        let unknown_edits: Vec<String> = CROSS_BLOCK_STATE
+            .iter()
+            .filter_map(|(s, n, c)| match c {
+                Crosses::Guard { edits, .. } => edits.iter().find(|e| !EDIT_KINDS.contains(e)).map(|e| format!("{s}.{n}: {e}")),
+                Crosses::Insured(_) | Crosses::Within(_) => None,
+            })
+            .collect();
+        assert!(
+            missing.is_empty() && stale.is_empty() && unknown_edits.is_empty(),
+            "{} without a row: {missing:?}\nrows for state gone: {stale:?}\nedit kinds the generator lacks: {unknown_edits:?}",
+            missing.len()
+        );
+        Ok(())
+    }
+
+    const EDIT_KINDS: [&str; 14] = [
+        "replace char",
+        "blank lines",
+        "attribute entry",
+        "title",
+        "delimiter",
+        "delete line",
+        "Return",
+        "list continued",
+        "section",
+        "footnote",
+        "index term",
+        "counter",
+        "directive",
+        "insert char",
+    ];
 
     /// One random edit of the kinds a person makes while typing, and its kind.
     fn edit(text: &str, rng: &mut Lcg) -> (String, usize) {
@@ -2252,6 +2509,12 @@ mod tests {
                 let end = text[line..].find('\n').map_or(text.len(), |n| line + n);
                 out.insert_str(end, "\n* ");
             }
+            8 => out.insert_str(line, "\n== A section\n\n"),
+            9..=11 => {
+                let end = text[line..].find('\n').map_or(text.len(), |n| line + n);
+                out.insert_str(end, [" footnote:[A note.]", " ((glyph term))", " {counter:glyph-n}"][kind - 9]);
+            }
+            12 => out.insert_str(line, "ifdef::glyph-edit[]\n"),
             _ => {
                 let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
                 if let Some(&at) = chars.get(rng.next(chars.len())) {
@@ -2379,6 +2642,15 @@ mod tests {
         for ((kind, why), count) in &whole {
             eprintln!("{:>16} {why:>18} {count}", EDIT_KINDS[*kind]);
         }
+        let unhit: Vec<String> = CROSS_BLOCK_STATE
+            .iter()
+            .filter_map(|(site, name, crosses)| match crosses {
+                Crosses::Guard { refusal, edits } => (!whole.iter().any(|(&(kind, why), _)| why == *refusal && edits.contains(&EDIT_KINDS[kind])))
+                    .then(|| format!("{site}.{name}: {refusal} by {edits:?}")),
+                Crosses::Insured(_) | Crosses::Within(_) => None,
+            })
+            .collect();
+        assert!(unhit.is_empty(), "guards no edit of theirs hit: {unhit:?}");
         assert!(checked > 10_000, "steps checked: {checked}");
         assert!(near > 2_000, "fixture control: steps that composed only what their edit changed: {near} of {checked}");
         Ok(())

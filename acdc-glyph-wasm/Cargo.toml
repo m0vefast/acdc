@@ -23,6 +23,9 @@ serde-wasm-bindgen = "0.6"
 quick-xml = "0.42"
 console_error_panic_hook = "0.1"
 
+[dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = [
     "-Oz",

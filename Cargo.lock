@@ -193,6 +193,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
+ "syn 2.0.119",
  "wasm-bindgen",
 ]
 

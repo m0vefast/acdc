@@ -170,12 +170,22 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     for line in (1..=last).filter(|&line| within(line)) {
         out.push(PageRow::new(line, line, "inactive"));
     }
-    // Two rows of one table on one line are not nested: they stand in the order they are written.
-    let written = |a: &PageRow, b: &PageRow| match (a.table, b.table, &a.place, &b.place) {
-        (Some(x), Some(y), Some(p), Some(q)) if x == y => p.start.offset.cmp(&q.start.offset),
-        _ => std::cmp::Ordering::Equal,
-    };
-    out.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| written(a, b)).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
+    out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.kind.cmp(b.kind)));
+    // Two rows of one table on one line are not nested: they stand in the order they are written,
+    // in the slots the rows of that table took.
+    for line in out.chunk_by_mut(|a, b| a.start == b.start) {
+        let mut tables: Vec<u32> = line.iter().filter(|r| r.place.is_some()).filter_map(|r| r.table).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        for table in tables {
+            let ours = |r: &PageRow| r.table == Some(table) && r.place.is_some();
+            let mut rows: Vec<PageRow> = line.iter().filter(|r| ours(r)).cloned().collect();
+            rows.sort_by_key(|r| r.place.as_ref().map(|p| p.start.offset));
+            for (slot, row) in line.iter_mut().filter(|r| ours(r)).zip(rows) {
+                *slot = row;
+            }
+        }
+    }
     out.dedup();
     out
 }
