@@ -901,6 +901,9 @@ struct RawUnit {
 /// A unit's tree as the parser serialized it, annotated only once it is drawn.
 enum Shape {
     Whole(Value),
+    /// A section without its blocks, which ends at the last character of its own lines (`last`,
+    /// a byte), not where its blocks do.
+    Heading { section: Value, last: Option<usize> },
     /// A list's own fields, at the list's place, and one of its items. `located`: the unit stands
     /// at its item, the first taking the list's start.
     Item { list: Value, item: Value, first: bool, located: bool },
@@ -913,6 +916,21 @@ impl RawUnit {
             Shape::Whole(mut tree) => {
                 annotations.annotate(&mut tree)?;
                 tree
+            }
+            Shape::Heading { mut section, last } => {
+                annotations.annotate(&mut section)?;
+                if let Some(last) = last
+                    && let Some(end) = section.get_mut("location").and_then(|l| l.get_mut(1)).and_then(Value::as_object_mut)
+                    && end.get("file").is_none()
+                {
+                    let (line, col) = positions.line_col(last);
+                    end.insert("line".into(), Value::from(line));
+                    end.insert("col".into(), Value::from(col));
+                    if let Some(offset) = positions.utf16(line, col).filter(|_| end.contains_key("offset")) {
+                        end.insert("offset".into(), Value::from(offset));
+                    }
+                }
+                section
             }
             Shape::Item { mut list, mut item, first, located } => {
                 annotations.annotate(&mut list)?;
@@ -1532,7 +1550,9 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
             }
             let drawn = format!("{}<!--/B-->", &html[node.open.at.start..heading_end]);
             let start = unit_start(&heading, positions);
-            let mut unit = context.unit(&digest, drawn, 0, found.seat, start, Shape::Whole(heading));
+            let (from, to) = found.seat.range;
+            let last = context.places.source.get(from..to).and_then(|seat| seat.char_indices().next_back()).map(|(at, _)| from + at);
+            let mut unit = context.unit(&digest, drawn, 0, found.seat, start, Shape::Heading { section: heading, last });
             unit.seen.heading = true;
             Ok(unit)
         }
@@ -3061,7 +3081,12 @@ mod tests {
                 keys.extend(map.keys().cloned());
                 if map.contains_key("location") && !list_shell {
                     let mut own = map.clone();
-                    own.remove("blocks");
+                    // A section's unit ends where its heading does (`build`), not where its blocks do.
+                    if own.remove("blocks").is_some() && own.get("name").and_then(Value::as_str) == Some("section")
+                        && let Some(location) = own.get_mut("location").and_then(Value::as_array_mut)
+                    {
+                        location.truncate(1);
+                    }
                     if own.remove("items").is_some() {
                         own.remove("location");
                     }
