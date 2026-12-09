@@ -1156,6 +1156,34 @@ impl<'a> Annotations<'a> {
     }
 
     /// Both passes over `value`, a node of the serialized tree or a list of nodes.
+    /// What `annotate_provenance` adds to `value` that names places elsewhere: a cross reference's
+    /// target and automatic text, a link's target, an inline's attribute list (`provenance_at`).
+    pub(crate) fn provenance_places<'s>(&'s self, value: &serde_json::Value, out: &mut Vec<&'s serde_json::Value>) {
+        match value {
+            serde_json::Value::Array(items) => items.iter().for_each(|v| self.provenance_places(v, out)),
+            serde_json::Value::Object(map) => {
+                if let Some(key) = json_span_key(map.get("location")) {
+                    let name = map.get("name").and_then(serde_json::Value::as_str);
+                    let found = &self.provenance;
+                    if name == Some("xref")
+                        && let Some((_, _, target)) = found.xrefs.get(&key)
+                    {
+                        out.push(target);
+                        out.extend(found.auto_texts.get(&key));
+                    }
+                    if name == Some("ref") {
+                        out.extend(found.link_targets.get(&key));
+                    }
+                    out.extend(found.attribute_lists.get(&key));
+                }
+                map.iter()
+                    .filter(|(field, _)| field.as_str() != "autoText")
+                    .for_each(|(_, v)| self.provenance_places(v, out));
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn annotate(&self, value: &mut serde_json::Value) -> Result<(), String> {
         annotate_early(value, &self.early(), true);
         annotate_late(value, &self.late())
@@ -1400,6 +1428,7 @@ pub fn compose_document(
                 })
                 .collect();
             let near = composed.near.map(|near| serde_json::json!({ "at": near.at, "gone": near.gone, "shift": near.shift }));
+            let edit = composed.edit.map(|edit| serde_json::json!({ "at": edit.at, "oldEnd": edit.old_end, "newEnd": edit.new_end, "lines": edit.lines, "reaching": composed.reaching }));
             let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
             let preamble = composed.preamble.as_ref().map(|range| [range.start, range.end]);
             let footnotes: Vec<serde_json::Value> = composed
@@ -1418,6 +1447,7 @@ pub fn compose_document(
                 ("full", serde_json::Value::Bool(composed.full)),
                 ("units", serde_json::Value::Array(units)),
                 ("near", near.unwrap_or(serde_json::Value::Null)),
+                ("edit", edit.unwrap_or(serde_json::Value::Null)),
                 ("document", composed.document),
                 ("header", serde_json::json!(composed.header)),
                 ("lists", serde_json::json!(lists)),

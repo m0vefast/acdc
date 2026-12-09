@@ -81,6 +81,22 @@ pub struct Composed {
     pub whole_because: Option<&'static str>,
     /// Set when only the units an edit touched were composed.
     pub near: Option<NearSpan>,
+    /// The bytes the edit replaced against the base frame (UTF-16): every place a kept unit holds
+    /// moves by where it stands against them (D725). Absent without a base frame.
+    pub edit: Option<EditSpan>,
+    /// The kept units before the edit holding a place past it (a reference to a heading further
+    /// on): their places move with the edit though they stand where they stood.
+    pub reaching: Vec<usize>,
+}
+
+/// `text[at..old_end]` of the base frame became `text[at..new_end]` (UTF-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditSpan {
+    pub at: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+    /// Lines the edit added (negative: removed); a place at or past `old_end` moves by it.
+    pub lines: isize,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -177,7 +193,7 @@ impl Seat {
 }
 
 /// What a frame keeps of each unit for the next keystroke.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Seen {
     key: (u64, u64),
     seat: Seat,
@@ -195,6 +211,12 @@ struct Seen {
     /// Where the next unit starts, the text's end after the last (D724): the bytes from its seat's
     /// start to here are its own, the blanks after it among them, which acdc may count in its end.
     reach: usize,
+    /// Each place it draws outside its own bytes (UTF-16), as a title written above a heading or
+    /// a reference's target: kept only where the edit moves them (D725).
+    foreign: Vec<usize>,
+    /// The first and last place its HTML marks counted from its start (`write_relative`): a unit
+    /// kept beside the window has them all on its own side of the edit.
+    marks: Option<(usize, usize)>,
 }
 
 impl Seen {
@@ -418,6 +440,21 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         let (html, tree) = unit.drawn(&annotations, &positions)?;
         Ok(Unit::Changed { index, tree, html, start })
     };
+    let edit16 = edit.zip(base.as_ref()).map(|(edit, base)| {
+        let at = positions.utf16_at(edit.at);
+        EditSpan { at, old_end: at + base.text[edit.at..edit.old_end].encode_utf16().count(), new_end: positions.utf16_at(edit.new_end), lines: lines.cast_signed() - base.lines.cast_signed() }
+    });
+    let move16 = |at: usize| edit16.map_or(at, |e| if at >= e.old_end { at + e.new_end - e.old_end } else { at });
+    // A unit is kept only where the edit moves it: its places, its own and those it draws from
+    // elsewhere, are moved by the edit (D725).
+    let moved_alike = |was: &Seen, now: &Seen| {
+        edit16.is_some_and(|e| {
+            let untouched = |at: usize| at <= e.at || at >= e.old_end;
+            now.start == was.start.map(move16)
+                && was.foreign.iter().all(|&at| untouched(at))
+                && now.foreign.iter().copied().eq(was.foreign.iter().map(|&at| move16(at)))
+        })
+    };
     let (units, seen, after, placed, near_span) = match (near, &base) {
         (Some(near), Some(base)) => {
             let old = &base.units;
@@ -430,18 +467,18 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             let mut seen = Vec::with_capacity(units.capacity());
             for (index, unit) in old[..near.at].iter().enumerate() {
                 units.push(Unit::Kept { index, from: index, start: unit.start });
-                seen.push(*unit);
+                seen.push(Seen { foreign: unit.foreign.iter().map(|&at| move16(at)).collect(), ..unit.clone() });
             }
             for (k, unit) in near.units.into_iter().enumerate() {
                 let index = near.at + k;
-                seen.push(unit.seen);
+                seen.push(unit.seen.clone());
                 units.push(match from[k] {
-                    Some(o) => Unit::Kept { index, from: near.at + o, start: unit.seen.start },
-                    None => draw(unit, index)?,
+                    Some(o) if moved_alike(&old[near.at + o], &unit.seen) => Unit::Kept { index, from: near.at + o, start: unit.seen.start },
+                    _ => draw(unit, index)?,
                 });
             }
             for (k, unit) in old[near.at + near.gone..].iter().enumerate() {
-                let moved = Seen { start: unit.start.map(|s| s.saturating_add_signed(shift16)), ..unit.moved(near.edit) };
+                let moved = Seen { start: unit.start.map(|s| s.saturating_add_signed(shift16)), foreign: unit.foreign.iter().map(|&at| move16(at)).collect(), marks: unit.marks.map(|(a, b)| (move16(a), move16(b))), ..unit.clone().moved(near.edit) };
                 units.push(Unit::Kept { index: near.at + made + k, from: near.at + near.gone + k, start: moved.start });
                 seen.push(moved);
             }
@@ -455,21 +492,30 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             let (mut found, placed) = (walk.out, !walk.unplaced);
             reach_to(&mut found, context.places.source.len());
             let raw = found.iter().map(|found| build(found, &marked, &mut blocks, &html, &mut context, true)).collect::<Result<Vec<_>, _>>()?;
-            let seen: Vec<Seen> = raw.iter().map(|unit| unit.seen).collect();
+            let seen: Vec<Seen> = raw.iter().map(|unit| unit.seen.clone()).collect();
             let placed = placed && ordered(&seen);
             let from = base.as_ref().map(|base| align(&base.units.iter().map(|u| u.key).collect::<Vec<_>>(), &seen.iter().map(|u| u.key).collect::<Vec<_>>()));
             let units = raw
                 .into_iter()
                 .enumerate()
-                .map(|(index, unit)| match from.as_ref().and_then(|from| from[index]) {
-                    Some(from) => Ok(Unit::Kept { index, from, start: unit.seen.start }),
-                    None => draw(unit, index),
+                .map(|(index, unit)| match (from.as_ref().and_then(|from| from[index]), &base) {
+                    (Some(from), Some(base)) if moved_alike(&base.units[from], &unit.seen) => Ok(Unit::Kept { index, from, start: unit.seen.start }),
+                    _ => draw(unit, index),
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             (units, seen, context.attributes, placed, None)
         }
     };
     let full = base.is_none();
+    let reaching: Vec<usize> = edit16.map_or_else(Vec::new, |e| {
+        units
+            .iter()
+            .zip(&seen)
+            .enumerate()
+            .filter(|(_, (unit, seen))| matches!(unit, Unit::Kept { .. }) && seen.start.is_some_and(|s| s < e.at) && seen.foreign.iter().any(|&at| at >= e.new_end))
+            .map(|(index, _)| index)
+            .collect()
+    });
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
     for (index, unit) in seen.iter().enumerate() {
         let Some((list, _)) = unit.seat.item else { continue };
@@ -549,7 +595,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         ("rows", rows_made),
         ("lines", input.source.len()),
     ];
-    Ok(Composed { full, units, document, header, lists, preamble, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because, near: near_span })
+    Ok(Composed { full, units, document, header, lists, preamble, warnings, fields, rows: delta, footnotes, ms: clock.ms, work, whole_because, near: near_span, edit: edit16, reaching })
 }
 
 /// The parse the last keyed compose made, which lint reads (D337: lint and the page share one parse).
@@ -836,6 +882,27 @@ impl Places<'_> {
 }
 
 /// A position's line and column in this file; `None` in an included one.
+/// Every place `tree` names in this text (UTF-16), in order: a position with no `file`.
+fn tree_places(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Array(items) => stack.extend(items.iter().rev()),
+            Value::Object(map) if map.get("line").is_some_and(Value::is_number) && (map.contains_key("offset") || map.contains_key("col")) => {
+                if !map.contains_key("file")
+                    && let Some(at) = position_offset(node, positions).and_then(|at| usize::try_from(at).ok())
+                {
+                    out.push(at);
+                }
+            }
+            Value::Object(map) => stack.extend(map.values().rev()),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn line_col(position: &Value) -> Option<(usize, usize)> {
     if position.get("file").is_some() {
         return None;
@@ -984,7 +1051,29 @@ impl Context<'_> {
         let before = self.attributes;
         let (seat, reach) = (found.seat, found.reach);
         let key = self.key(digest, &html, seat.range.0..reach.max(seat.range.0));
-        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, reach }, html, written, tree }
+        let positions = self.places.positions;
+        let own = positions.utf16_at(seat.range.0)..positions.utf16_at(reach.max(seat.range.0));
+        let values: Vec<&Value> = match &tree {
+            Shape::Whole(node) => vec![node],
+            Shape::Heading { section, .. } => vec![section],
+            Shape::Item { list, item, .. } => vec![list, item],
+        };
+        let mut drawn_from = Vec::new();
+        for node in values {
+            self.annotations.provenance_places(node, &mut drawn_from);
+        }
+        let foreign = comments(&html)
+            .filter_map(|c| c.numbers)
+            .flat_map(|(s, e)| [s, e])
+            .chain(drawn_from.into_iter().flat_map(|node| tree_places(node, &positions)))
+            .filter(|n| *n < own.start || *n > own.end)
+            .collect();
+        let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
+        let marks = comments(&html)
+            .filter(|c| c.chain.is_none() && !container(c))
+            .filter_map(|c| c.numbers)
+            .fold(None, |span: Option<(usize, usize)>, (s, e)| Some(span.map_or((s.min(e), s.max(e)), |(a, b)| (a.min(s).min(e), b.max(s).max(e)))));
+        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, reach, foreign, marks }, html, written, tree }
     }
 
     /// The key of the unit `digest` read and `html` draws: what it holds, the source lines its
@@ -1721,7 +1810,7 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     }
     // A title written above a heading goes down to the block after it (`near_build`): an edit at
     // the heading or under it moves that title's place in the block, made again with it.
-    let b = if a < b && old[a..b].iter().any(|u| u.heading) { (b + 1).min(old.len()) } else { b };
+    let b = if a < b && old[b - 1].heading { (b + 1).min(old.len()) } else { b };
     let refused = if !base.placed {
         Some("frame not placed")
     } else if old.first().is_none_or(|first| edit.at < first.seat.range.0) {
@@ -1810,8 +1899,16 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     if heading && units.first().is_none_or(|u| !u.seen.heading) {
         return Ok(Err("heading gone"));
     }
+    // A unit kept beside the window keeps its HTML, marked from its start: none of its marks may
+    // stand across the edit from it, as a title written above a heading the edit moved (D725).
+    let at16 = context.places.positions.utf16_at(edit.at);
+    let old_end16 = at16 + base.text[edit.at..edit.old_end].encode_utf16().count();
+    let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16));
+    if across {
+        return Ok(Err("marks across the edit"));
+    }
     // An item made again reads its list's own fields, as every item of that list beside it does.
-    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| u.moved(edit))];
+    let beside = [a.checked_sub(1).map(|i| old[i].clone()), old.get(b).map(|u| u.clone().moved(edit))];
     let list_changed = units.iter().any(|unit| {
         beside.iter().flatten().any(|other| matches!((unit.seen.seat.item, other.seat.item), (Some((l, _)), Some((m, _))) if l == m) && other.list != unit.seen.list)
     });
@@ -1981,6 +2078,25 @@ mod tests {
     }
 
     /// A tree with its places left out, whole.
+    /// Every place `tree` holds in the text, in order, as a UTF-16 offset.
+    fn places(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Vec<Option<u64>> {
+        let mut out = Vec::new();
+        let mut stack = vec![tree];
+        while let Some(node) = stack.pop() {
+            match node {
+                Value::Array(items) => stack.extend(items.iter().rev()),
+                Value::Object(map) if map.get("line").is_some_and(Value::is_number) && (map.contains_key("offset") || map.contains_key("col")) => {
+                    if !map.contains_key("file") {
+                        out.push(position_offset(node, positions));
+                    }
+                }
+                Value::Object(map) => stack.extend(map.values().rev()),
+                _ => {}
+            }
+        }
+        out
+    }
+
     fn placeless(tree: &Value) -> Result<String, String> {
         serde_json::to_string(&Placeless(tree)).map_err(|e| e.to_string())
     }
@@ -1998,9 +2114,10 @@ mod tests {
     /// order, index terms, attribute entries) is as it was; when it changed, the whole.
     #[test]
     fn only_a_changed_global_fact_composes_the_whole() -> TestResult {
-        let base = "= T\n\nIntro para.\n\nA para with a note.footnote:[The note.] More words.\n\n[[pid,Para ref]]Anchored para here.\n\n.Table title\n[#tid]\n|===\n| a\n|===\n\n.Plain title\n----\ncode\n----\n\n:shade: blue\n\nTerm ((alpha)) here.\n\n== Heading one\n\nBody text.\n\nSee <<tid>> and <<pid>> and <<_heading_one>>, {shade}.\n";
-        let cases: [(&str, &str, Option<&str>); 16] = [
+        let base = "= T\n\nIntro para.\n\nA para with a note.footnote:[The note.] More words.\n\n[[pid,Para ref]]Anchored para here.\n\n.Table title\n[#tid]\n|===\n| a\n|===\n\n.Plain title\n----\ncode\n----\n\n:shade: blue\n\nTerm ((alpha)) here.\n\n== Heading one\n\nBody text.\n\nSee <<tid>> and <<pid>> and <<_heading_one>>, {shade}.\n\n== Heading two\n\nLone body.\n\n== Heading three\n\nEnd.\n";
+        let cases: [(&str, &str, Option<&str>); 17] = [
             ("More words", "More wordz", None),
+            ("Lone body", "Lone bodx", None),
             ("The note.", "The notx.", None),
             ("Anchored", "Anchorex", None),
             ("| a", "| b", None),
@@ -2544,6 +2661,24 @@ mod tests {
                     return Err(format!("doc {n} tick {tick} ({:?}): a kept unit's tree holds what the full frame's does not, at unit {at:?}\n  rebuilt {:?}\n  full    {:?}\n{edit_note}\n{text}", incremental.whole_because, tree(&rebuilt_held), tree(&full_held)));
                 }
                 let positions = acdc_parser::SourcePositions::new(&text);
+                // Every place a kept unit holds, its own or another unit's, moves by where it stands
+                // against the edit (D725): before it it stays, after it it moves by the edit's shift.
+                let was_places = acdc_parser::SourcePositions::new(&was);
+                for unit in &incremental.units {
+                    let Unit::Kept { index, from, .. } = unit else { continue };
+                    let edit = incremental.edit.ok_or_else(|| format!("doc {n} tick {tick}: unit {index} kept by a composition without its edit"))?;
+                    let (Some(old), Some(new)) = (shown.get(*from), full.get(*index)) else { continue };
+                    let moved: Vec<Option<u64>> = places(&old.tree, &was_places)
+                        .into_iter()
+                        .map(|place| place.map(|at| if at >= edit.old_end as u64 { at + edit.new_end as u64 - edit.old_end as u64 } else { at }))
+                        .collect();
+                    let inside = places(&old.tree, &was_places).into_iter().flatten().find(|&at| at > edit.at as u64 && at < edit.old_end as u64);
+                    let full_places = places(&new.tree, &positions);
+                    if inside.is_some() || moved != full_places {
+                        let at = moved.iter().zip(&full_places).position(|(a, b)| a != b);
+                        return Err(format!("doc {n} tick {tick} ({:?}, near {:?}): kept unit {index} (from {from}) holds places", incremental.whole_because, incremental.near) + &format!(" the edit did not move as the full frame has them: first at {at:?} ({:?} vs {:?}), inside the edit {inside:?}, edit {edit:?}\n{edit_note}\n{text}", at.and_then(|k| moved.get(k)), at.and_then(|k| full_places.get(k))));
+                    }
+                }
                 for unit in &incremental.units {
                     if let Unit::Kept { index, start, .. } = unit
                         && *start != unit_start(&full[*index].tree, &positions)
