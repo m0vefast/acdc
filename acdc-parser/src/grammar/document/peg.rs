@@ -1717,10 +1717,11 @@ peg::parser! {
               source_text:$(until_block_close(open.1) (eol() &block_close_delim(open.1))?) body_end:position!()
               close:(close_start:position!() close_delim:block_close_delim(open.1) { (close_start, close_delim) })?
         {
+            // An unclosed block reads to the end, its trailing blank lines dropped (asciidoctor).
             let content = if close.is_some() {
                 source_text.strip_suffix('\n').unwrap_or(source_text)
             } else {
-                source_text
+                source_text.trim_end_matches('\n')
             };
             let content_end = body_end - (source_text.len() - content.len());
             build_delimited_block(state, block_metadata, &DelimitedParams {

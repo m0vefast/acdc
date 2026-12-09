@@ -47,5 +47,6 @@ mod table_presentation;
 mod table_resource_limits;
 mod table_rowspan_no_cascade;
 mod table_separators;
+mod unclosed_block_ends;
 mod unterminated_tables;
 mod verse_inline_content;
