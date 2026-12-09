@@ -952,15 +952,16 @@ impl Context<'_> {
     /// The unit `digest` read and `html` draws, keyed where it stands.
     fn unit(&mut self, digest: &Digest<'_>, html: String, written: usize, seat: Seat, start: Option<usize>, tree: Shape) -> RawUnit {
         let before = self.attributes;
-        let key = self.key(digest, &html);
+        let key = self.key(digest, &html, seat);
         RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start }, html, written, tree }
     }
 
-    /// The key of the unit `digest` read and `html` draws: what it holds, the source lines it
-    /// stands on, the attributes in force where it stands, the document's own, and what acdc
+    /// The key of the unit `digest` read and `html` draws: what it holds, the source lines its
+    /// places name and the bytes of its seat (a two-line title's underline is named by none),
+    /// the attributes in force where it stands, the document's own, and what acdc
     /// drew for it, its places aside (what the converter counts across the document, as an
     /// index term's anchor, is in no tree).
-    fn key(&mut self, digest: &Digest<'_>, html: &str) -> (u64, u64) {
+    fn key(&mut self, digest: &Digest<'_>, html: &str, seat: Seat) -> (u64, u64) {
         self.keyed += 1;
         let own = digest.finish();
         let mut key = Digest::new(self.annotations);
@@ -973,6 +974,7 @@ impl Context<'_> {
             let to = positions.byte(last + 1, 1).unwrap_or(self.places.source.len());
             self.places.source.get(from..to.max(from)).unwrap_or("").hash(&mut key);
         }
+        self.places.source.get(seat.range.0..seat.range.1.max(seat.range.0)).unwrap_or("").hash(&mut key);
         for (a, b) in [self.attributes, self.document] {
             key.write_u64(a);
             key.write_u64(b);
