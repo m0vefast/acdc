@@ -38,7 +38,7 @@ peg::parser! {
             }
 
         pub(in crate::grammar::inline_preprocessor) rule content() -> String
-            = parts:inlines()+ { parts.join("") }
+            = parts:inlines()* { parts.join("") }
 
         pub(in crate::grammar::inline_preprocessor) rule stem_content() -> String
             = parts:(

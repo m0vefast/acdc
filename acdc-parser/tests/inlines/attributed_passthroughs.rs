@@ -209,3 +209,73 @@ fn passthrough_id_locations_retain_the_include_chain() -> Result<(), Error> {
     );
     Ok(())
 }
+
+/// The text of every inline `value` in document order, and the shape of every block.
+fn reading(value: &Value, text: &mut Vec<String>, shape: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(name)) = map.get("name") {
+                if map.contains_key("blocks") || map.contains_key("inlines") {
+                    shape.push(name.clone());
+                }
+            }
+            if let (Some(Value::String(kind)), Some(Value::String(v))) = (map.get("type"), map.get("value")) {
+                if kind == "string" {
+                    text.push(v.clone());
+                }
+            }
+            for (key, v) in map {
+                if key != "location" && key != "substitutions" {
+                    reading(v, text, shape);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| reading(v, text, shape)),
+        _ => {}
+    }
+}
+
+#[test]
+fn an_empty_passthrough_reads_the_same_whatever_substitutions_it_names() -> Result<(), Error> {
+    let contexts: [(&str, &str); 10] = [
+        ("paragraph", "a {} b\n"),
+        ("block title", ".{}\nparagraph\n"),
+        ("list item", "* item {} x\n"),
+        ("table cell", "|===\n| {} | b\n|===\n"),
+        ("admonition", "NOTE: a {} b\n"),
+        ("section title", "== {} Title\n"),
+        ("footnote", "a footnote:[x {} y] b\n"),
+        ("description term", "term {}:: def\n"),
+        ("quoted text", "a *x {} y* b\n"),
+        ("document title", ""),
+    ];
+    let mut differ = Vec::new();
+    let mut rows = 0;
+    for (context, body) in contexts {
+        for subs in ["a", "a,q", "q,a", "c,a", "attributes", "normal", "a,r", "a,m,p"] {
+            rows += 1;
+            let doc = |pass: &str| {
+                if body.is_empty() {
+                    format!("= T {pass} x\n\nparagraph\n")
+                } else {
+                    format!("= T\n\n{}", body.replace("{}", pass))
+                }
+            };
+            let read = |source: String| -> Result<(Vec<String>, Vec<String>), String> {
+                let parsed = parse(&source, &Options::default()).map_err(|e| e.to_string())?;
+                let value = serde_json::to_value(parsed.document()).map_err(|e| e.to_string())?;
+                let (mut text, mut shape) = (Vec::new(), Vec::new());
+                reading(&value, &mut text, &mut shape);
+                Ok((vec![text.concat()], shape))
+            };
+            let plain = read(doc("pass:[]"));
+            let named = read(doc(&format!("pass:{subs}[]")));
+            if named != plain {
+                differ.push(format!("{context} pass:{subs}[]: {named:?} vs pass:[] {plain:?}"));
+            }
+        }
+    }
+    assert_eq!(rows, 80);
+    assert!(differ.is_empty(), "{} of {rows} rows differ:\n{}", differ.len(), differ.join("\n"));
+    Ok(())
+}
