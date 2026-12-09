@@ -1427,6 +1427,7 @@ pub fn compose_document(
                 ("footnotes", serde_json::Value::Array(footnotes)),
                 ("ms", serde_json::json!(composed.ms)),
                 ("work", serde_json::json!(composed.work)),
+                ("wholeBecause", serde_json::json!(composed.whole_because)),
             ] {
                 envelope.insert(key.into(), value);
             }
