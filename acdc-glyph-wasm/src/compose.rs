@@ -192,6 +192,17 @@ struct Seen {
     /// For a list item, the key of its list's own fields, which every item of the list reads.
     list: Option<(u64, u64)>,
     start: Option<usize>,
+    /// Where the next unit starts, the text's end after the last (D724): the bytes from its seat's
+    /// start to here are its own, the blanks after it among them, which acdc may count in its end.
+    reach: usize,
+}
+
+impl Seen {
+    fn moved(self, edit: Edit) -> Self {
+        let by = edit.new_end.cast_signed() - edit.old_end.cast_signed();
+        let reach = if self.reach < edit.at { self.reach } else { self.reach.saturating_add_signed(by) };
+        Self { seat: self.seat.moved(edit), reach, ..self }
+    }
 }
 
 /// What an edit changed, in bytes: from `at` to `old_end` of the frame's text became `at` to
@@ -430,7 +441,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
                 });
             }
             for (k, unit) in old[near.at + near.gone..].iter().enumerate() {
-                let moved = Seen { seat: unit.seat.moved(near.edit), start: unit.start.map(|s| s.saturating_add_signed(shift16)), ..*unit };
+                let moved = Seen { start: unit.start.map(|s| s.saturating_add_signed(shift16)), ..unit.moved(near.edit) };
                 units.push(Unit::Kept { index: near.at + made + k, from: near.at + near.gone + k, start: moved.start });
                 seen.push(moved);
             }
@@ -441,7 +452,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             context.attributes = (0, 0);
             let mut walk = Walk { places: &context.places, from: 0, to: usize::MAX, path: Vec::new(), out: Vec::new(), unplaced: false };
             walk.window(&marked, &mut blocks)?;
-            let (found, placed) = (walk.out, !walk.unplaced);
+            let (mut found, placed) = (walk.out, !walk.unplaced);
+            reach_to(&mut found, context.places.source.len());
             let raw = found.iter().map(|found| build(found, &marked, &mut blocks, &html, &mut context, true)).collect::<Result<Vec<_>, _>>()?;
             let seen: Vec<Seen> = raw.iter().map(|unit| unit.seen).collect();
             let placed = placed && ordered(&seen);
@@ -902,8 +914,8 @@ struct RawUnit {
 enum Shape {
     Whole(Value),
     /// A section without its blocks, which ends at the last character of its own lines (`last`,
-    /// a byte), not where its blocks do.
-    Heading { section: Value, last: Option<usize> },
+    /// its line and column), not where its blocks do.
+    Heading { section: Value, last: Option<(usize, usize)> },
     /// A list's own fields, at the list's place, and one of its items. `located`: the unit stands
     /// at its item, the first taking the list's start.
     Item { list: Value, item: Value, first: bool, located: bool },
@@ -923,7 +935,7 @@ impl RawUnit {
                     && let Some(end) = section.get_mut("location").and_then(|l| l.get_mut(1)).and_then(Value::as_object_mut)
                     && end.get("file").is_none()
                 {
-                    let (line, col) = positions.line_col(last);
+                    let (line, col) = last;
                     end.insert("line".into(), Value::from(line));
                     end.insert("col".into(), Value::from(col));
                     if let Some(offset) = positions.utf16(line, col).filter(|_| end.contains_key("offset")) {
@@ -968,18 +980,20 @@ struct Context<'a> {
 
 impl Context<'_> {
     /// The unit `digest` read and `html` draws, keyed where it stands.
-    fn unit(&mut self, digest: &Digest<'_>, html: String, written: usize, seat: Seat, start: Option<usize>, tree: Shape) -> RawUnit {
+    fn unit(&mut self, digest: &Digest<'_>, html: String, written: usize, found: &Found, start: Option<usize>, tree: Shape) -> RawUnit {
         let before = self.attributes;
-        let key = self.key(digest, &html, seat);
-        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start }, html, written, tree }
+        let (seat, reach) = (found.seat, found.reach);
+        let key = self.key(digest, &html, seat.range.0..reach.max(seat.range.0));
+        RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, reach }, html, written, tree }
     }
 
     /// The key of the unit `digest` read and `html` draws: what it holds, the source lines its
-    /// places name and the bytes of its seat (a two-line title's underline is named by none),
+    /// places name and the bytes `seat` (its start to its reach: a two-line title's underline and
+    /// the blanks after it are named by none),
     /// the attributes in force where it stands, the document's own, and what acdc
     /// drew for it, its places aside (what the converter counts across the document, as an
     /// index term's anchor, is in no tree).
-    fn key(&mut self, digest: &Digest<'_>, html: &str, seat: Seat) -> (u64, u64) {
+    fn key(&mut self, digest: &Digest<'_>, html: &str, seat: std::ops::Range<usize>) -> (u64, u64) {
         self.keyed += 1;
         let own = digest.finish();
         let mut key = Digest::new(self.annotations);
@@ -992,7 +1006,7 @@ impl Context<'_> {
             let to = positions.byte(last + 1, 1).unwrap_or(self.places.source.len());
             self.places.source.get(from..to.max(from)).unwrap_or("").hash(&mut key);
         }
-        self.places.source.get(seat.range.0..seat.range.1.max(seat.range.0)).unwrap_or("").hash(&mut key);
+        self.places.source.get(seat).unwrap_or("").hash(&mut key);
         for (a, b) in [self.attributes, self.document] {
             key.write_u64(a);
             key.write_u64(b);
@@ -1354,6 +1368,22 @@ struct Found {
     path: Vec<usize>,
     part: Part,
     seat: Seat,
+    /// `Seen::reach`, once every unit after it is found (`reach_to`).
+    reach: usize,
+}
+
+/// Each unit's reach: the start of the next unit that starts after it (units of one include line
+/// share theirs), `end` after the last.
+fn reach_to(found: &mut [Found], end: usize) {
+    let (mut next, mut group, mut group_next) = (end, usize::MAX, end);
+    for unit in found.iter_mut().rev() {
+        if unit.seat.range.0 != group {
+            group = unit.seat.range.0;
+            group_next = next;
+        }
+        unit.reach = group_next.max(unit.seat.range.1);
+        next = unit.seat.range.0;
+    }
 }
 
 /// The units that start within `from..=to`, in order.
@@ -1428,7 +1458,7 @@ impl Walk<'_> {
     /// window's start, which no unit of the frame it is compared with does.
     fn take(&mut self, seat: Seat, part: Part) -> bool {
         if (self.from..=self.to).contains(&seat.range.0) {
-            self.out.push(Found { path: self.path.clone(), part, seat });
+            self.out.push(Found { path: self.path.clone(), part, seat, reach: seat.range.1 });
             true
         } else {
             !(seat.range.0 < self.from && seat.range.1 > self.from)
@@ -1551,8 +1581,13 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
             let drawn = format!("{}<!--/B-->", &html[node.open.at.start..heading_end]);
             let start = unit_start(&heading, positions);
             let (from, to) = found.seat.range;
-            let last = context.places.source.get(from..to).and_then(|seat| seat.char_indices().next_back()).map(|(at, _)| from + at);
-            let mut unit = context.unit(&digest, drawn, 0, found.seat, start, Shape::Heading { section: heading, last });
+            let source = context.places.source;
+            let last = source.get(from..to).and_then(|seat| seat.char_indices().next_back()).map(|(at, _)| from + at).map(|last| {
+                let line = positions.line_of(last);
+                let start = positions.byte(line, 1).unwrap_or(last).min(last);
+                (line, source[start..last].chars().count() + 1)
+            });
+            let mut unit = context.unit(&digest, drawn, 0, found, start, Shape::Heading { section: heading, last });
             unit.seen.heading = true;
             Ok(unit)
         }
@@ -1596,7 +1631,7 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
             digest.value(&item_tree, true);
             let drawn = format!("{open}{head}{}{tail}", &html[item.open.at.start..item.close.end]);
             let start = unit_start(&item_tree, positions);
-            let mut unit = context.unit(&digest, drawn, written, found.seat, start, Shape::Item { list, item: item_tree, first: k == 0, located });
+            let mut unit = context.unit(&digest, drawn, written, found, start, Shape::Item { list, item: item_tree, first: k == 0, located });
             unit.seen.list = Some(fields);
             Ok(unit)
         }
@@ -1606,7 +1641,7 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
             digest.value(&block, true);
             let drawn = html[node.open.at.start..node.close.end].to_string();
             let start = unit_start(&block, positions);
-            Ok(context.unit(&digest, drawn, 0, found.seat, start, Shape::Whole(block)))
+            Ok(context.unit(&digest, drawn, 0, found, start, Shape::Whole(block)))
         }
     }
 }
@@ -1669,16 +1704,19 @@ struct Window {
 /// were (`near_build`). `Err` names why the keystroke goes to the whole composition.
 fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, blocks: &mut Tree<'_>, places: &Places<'_>, parse: &Read<'_>) -> Result<Result<Window, &'static str>, String> {
     let old = &base.units;
-    let mut a = old.partition_point(|u| u.seat.range.1 < edit.at);
+    // A unit whose reach the edit meets, its own blanks after it included (D724).
+    let mut a = old.partition_point(|u| u.reach < edit.at);
     let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
-    // The heading right before the edit reads the block after it: made again with it.
-    let heading = a > 0 && old[a - 1].heading;
+    // The heading right before the edit reads the block after it: made again with it. An edit in
+    // the reach of a heading past its own lines is right after it the same way.
+    let past_own = old.get(a).is_some_and(|u| u.heading && u.seat.range.1 < edit.at);
+    let heading = past_own || (a > 0 && old[a - 1].heading);
     // A line written right under a unit, no blank line between, may be one more line of it.
     let joins = |u: &Seen| {
         let gap: Vec<&str> = base.text[u.seat.range.1..edit.at].split('\n').collect();
         gap.len() < 3 || !gap[1..gap.len() - 1].iter().any(|line| line.trim().is_empty())
     };
-    if heading || (a > 0 && a <= b && joins(&old[a - 1])) {
+    if !past_own && (heading || (a > 0 && a <= b && joins(&old[a - 1]))) {
         a -= 1;
     }
     // A title written above a heading goes down to the block after it (`near_build`): an edit at
@@ -1715,6 +1753,7 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         return Ok(Err("window"));
     }
     let mut found = walk.out;
+    reach_to(&mut found, places.source.len());
     if let Some(before) = before {
         if found.first().map(|f| f.seat) != Some(before) {
             return Ok(Err("unit before moved"));
@@ -1772,7 +1811,7 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
         return Ok(Err("heading gone"));
     }
     // An item made again reads its list's own fields, as every item of that list beside it does.
-    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| Seen { seat: u.seat.moved(edit), ..*u })];
+    let beside = [a.checked_sub(1).map(|i| old[i]), old.get(b).map(|u| u.moved(edit))];
     let list_changed = units.iter().any(|unit| {
         beside.iter().flatten().any(|other| matches!((unit.seen.seat.item, other.seat.item), (Some((l, _)), Some((m, _))) if l == m) && other.list != unit.seen.list)
     });
@@ -1805,7 +1844,7 @@ fn scope_of<'d>(document: acdc_parser::ast::DocumentRef<'d>, base: &Frame, windo
         if !walk.window(marked, blocks)? {
             return Ok(Err("attributes before"));
         }
-        let [Found { path, part: Part::Whole, seat }] = walk.out.as_slice() else { return Ok(Err("attributes before")) };
+        let [Found { path, part: Part::Whole, seat, .. }] = walk.out.as_slice() else { return Ok(Err("attributes before")) };
         if *seat != setter.seat {
             return Ok(Err("attributes before"));
         }

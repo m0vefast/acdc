@@ -893,15 +893,6 @@ impl<'a> SourcePositions<'a> {
             + self.input[start..byte].encode_utf16().count()
     }
 
-    /// The line and column (1-based, columns count characters) of the character at input byte
-    /// `byte`: [`Self::byte`]'s inverse.
-    #[must_use]
-    pub fn line_col(&self, byte: usize) -> (usize, usize) {
-        let index = self.starts.partition_point(|&s| s <= byte).saturating_sub(1);
-        let start = self.starts[index].min(byte);
-        (index + 1, self.input[start..byte].chars().count() + 1)
-    }
-
     /// The byte offset of the character at `line` and `column` (1-based; columns count
     /// characters; column 0, an empty element's end, is the line's start). A column past the
     /// line as parsed is its break: the `\n`, or the end of the input after the last line.
