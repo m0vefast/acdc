@@ -777,6 +777,12 @@ where
                         if let Some(taken) = &mut col.taken_spec_location {
                             (self.visit_location)(taken)?;
                         }
+                        if let Some(field) = &mut col.field_location {
+                            (self.visit_location)(field)?;
+                        }
+                        if let Some(text) = &mut col.field_text_location {
+                            (self.visit_location)(text)?;
+                        }
                         if (self.visit_cell)(col)? {
                             self.blocks(&mut col.content)?;
                             if self.include_derived

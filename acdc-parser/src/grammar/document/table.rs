@@ -493,13 +493,17 @@ pub(super) fn parse_table_block_impl<'input>(
                 } else {
                     state.create_empty_location(cell.start)
                 };
-                parsed.taken_spec_location = cell.taken_spec.map(|(from, to)| {
+                let span = |from: usize, to: usize| {
                     if from < to {
                         state.create_location(from, crate::grammar::utf8_utils::safe_decrement_offset(state.input, to))
                     } else {
                         state.create_empty_location(to)
                     }
-                });
+                };
+                parsed.taken_spec_location = cell.taken_spec.map(|(from, to)| span(from, to));
+                parsed.field_location = cell.field.map(|f| span(f.from, f.to));
+                parsed.field_text_location = cell.field.map(|f| span(f.text_from, f.text_to));
+                parsed.quoted = cell.field.is_some_and(|f| f.quoted);
                 columns.push(parsed);
             }
         }

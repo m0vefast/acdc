@@ -1334,8 +1334,8 @@ impl<'a> Digest<'a> {
         if block {
             if let Some((cells, format, separator, missing_lead)) = annotations.cells.get(key) {
                 self.write_u8(40);
-                for (location, spec, text, style, taken) in cells {
-                    for value in [location, spec, style, taken] {
+                for (location, spec, text, style, taken, line_field) in cells {
+                    for value in [location, spec, style, taken, line_field] {
                         self.value(value, false);
                     }
                     text.hash(self);

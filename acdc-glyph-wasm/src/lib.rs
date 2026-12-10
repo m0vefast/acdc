@@ -577,7 +577,15 @@ fn annotate_unset_attributes(value: &mut serde_json::Value, document: DocumentRe
 
 /// What the serialized tree leaves out of one cell: its content location, its opener's, its
 /// text, and the style its own specifier writes.
-type CellExtra = (serde_json::Value, serde_json::Value, String, serde_json::Value, serde_json::Value);
+type CellExtra = (serde_json::Value, serde_json::Value, String, serde_json::Value, serde_json::Value, serde_json::Value);
+
+/// A CSV, TSV or DSV cell's `lineField` (`field`, `text`, `quoted`); null in a PSV table.
+fn line_field(cell: acdc_parser::ast::TableCellRef<'_>) -> serde_json::Value {
+    match (cell.field_location(), cell.field_text_location()) {
+        (Some(field), Some(text)) => serde_json::json!({ "field": json_location(field), "text": json_location(text), "quoted": cell.quoted() }),
+        _ => serde_json::Value::Null,
+    }
+}
 
 /// What the serialized tree leaves out of one table: its cells' extras, its body format, its
 /// separator and whether it recovers from a body not opening with that separator.
@@ -603,6 +611,7 @@ fn table_cell_locations(scope: &Scope<'_>) -> HashMap<SpanKey, TableExtra> {
                             cell.text().to_string(),
                             cell.own_style().map_or(serde_json::Value::Null, |s| serde_json::to_value(s).unwrap_or(serde_json::Value::Null)),
                             cell.taken_spec_location().map_or(serde_json::Value::Null, json_location),
+                            line_field(cell),
                         ))
                         .collect(), table.body_format(), table.separator().to_string(), table.missing_lead()),
                 )),
@@ -728,7 +737,10 @@ fn put_table_cells(map: &mut serde_json::Map<String, serde_json::Value>, (found,
     let mut locations = found.iter();
     let mut put = |row: &mut serde_json::Value| {
         for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
-            if let (Some(cell), Some((location, spec, text, own_style, taken))) = (cell.as_object_mut(), locations.next()) {
+            if let (Some(cell), Some((location, spec, text, own_style, taken, line))) = (cell.as_object_mut(), locations.next()) {
+                if !line.is_null() {
+                    cell.insert("lineField".to_string(), line.clone());
+                }
                 cell.insert("location".to_string(), location.clone());
                 cell.insert("specLocation".to_string(), spec.clone());
                 cell.insert("text".to_string(), serde_json::Value::String(text.clone()));

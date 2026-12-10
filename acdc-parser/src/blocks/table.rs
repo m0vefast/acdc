@@ -4,6 +4,18 @@ use crate::{ColumnStyle, HorizontalAlignment, Table, VerticalAlignment};
 /// a span, a copy count) ask for, together. Rows and columns have no bound of their own.
 pub(crate) const MAX_TABLE_CELLS: usize = 100_000;
 
+/// A CSV, TSV or DSV field: `[from, to)` the field whole, from the separator (or line start)
+/// before it to the separator (or line end) after it; `[text_from, text_to)` the field stripped
+/// as asciidoctor strips it, its quotes included; `quoted` when a quote opens and closes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineField {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) text_from: usize,
+    pub(crate) text_to: usize,
+    pub(crate) quoted: bool,
+}
+
 /// A cell part with its unescaped content and original start position.
 struct CellPart {
     /// Unescaped content (e.g., `\|` becomes `|`)
@@ -12,6 +24,8 @@ struct CellPart {
     start: usize,
     /// Content offsets each preceded by one source byte the splitter removed.
     removed: Vec<usize>,
+    /// The CSV field the part was read from.
+    field: Option<LineField>,
 }
 
 impl CellPart {
@@ -20,6 +34,7 @@ impl CellPart {
             content,
             start,
             removed: Vec::new(),
+            field: None,
         }
     }
 }
@@ -69,6 +84,7 @@ fn trimmed_cell(
         spec,
         lead,
         taken_spec: None,
+        field: None,
     }
 }
 
@@ -196,7 +212,8 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8, unclosed_quote
                 at.push(line_end);
                 cell_open = has_unclosed_quote(&buf);
                 if !cell_open {
-                    record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
+                    let to = if bytes.get(line_end.wrapping_sub(1)) == Some(&b'\r') && line_end > line_from { line_end - 1 } else { line_end };
+                    record.push(csv_cell(&buf, &at, from, to, base_offset, unclosed_quotes));
                     buf.clear();
                     at.clear();
                     rows.push(std::mem::take(&mut record));
@@ -212,7 +229,7 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8, unclosed_quote
                 }
                 continue;
             }
-            record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
+            record.push(csv_cell(&buf, &at, from, found, base_offset, unclosed_quotes));
             buf.clear();
             at.clear();
             cell_open = false;
@@ -221,7 +238,8 @@ fn parse_csv_table(text: &str, base_offset: usize, delimiter: u8, unclosed_quote
         line_from = line_end + 1;
     }
     if !buf.is_empty() {
-        record.push(csv_cell(&buf, &at, from, base_offset, unclosed_quotes));
+        let to = at.last().copied().unwrap_or(from);
+        record.push(csv_cell(&buf, &at, from, to, base_offset, unclosed_quotes));
     }
     if !record.is_empty() {
         rows.push(record);
@@ -273,11 +291,22 @@ fn has_unclosed_quote(buf: &[u8]) -> bool {
 /// opening and closing with a quote unquoted and stripped again, a lone quote read as an empty
 /// cell; runs of quotes squeezed to one. `at` holds each byte's offset in the body, `from` where
 /// the cell's text starts: an empty cell stands there, or right after its opening quote. A lone
-/// quote's place goes to `unclosed_quotes`.
-fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize, unclosed_quotes: &mut Vec<usize>) -> CellPart {
+/// quote's place goes to `unclosed_quotes`. The field runs `[from, to)`.
+fn csv_cell(buf: &[u8], at: &[usize], from: usize, to: usize, base_offset: usize, unclosed_quotes: &mut Vec<usize>) -> CellPart {
     let (mut lo, mut hi) = ruby_strip(buf, 0, buf.len());
     let mut empty_at = from;
     let text = buf.get(lo..hi).unwrap_or_default();
+    let (text_from, text_to) = match (at.get(lo), hi.checked_sub(1).and_then(|h| at.get(h))) {
+        (Some(&a), Some(&b)) if lo < hi => (a, b + 1),
+        _ => (from, from),
+    };
+    let field = Some(LineField {
+        from: base_offset + from,
+        to: base_offset + to,
+        text_from: base_offset + text_from,
+        text_to: base_offset + text_to,
+        quoted: text.len() >= 2 && text.starts_with(b"\"") && text.ends_with(b"\""),
+    });
     if text == b"\"" {
         unclosed_quotes.push(base_offset + at.get(lo).copied().unwrap_or(from));
         hi = lo;
@@ -300,7 +329,7 @@ fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize, unclosed_
         kept.push((p, p));
     }
     let Some(&(first, first_end)) = kept.first() else {
-        return CellPart::plain(String::new(), base_offset + empty_at);
+        return CellPart { field, ..CellPart::plain(String::new(), base_offset + empty_at) };
     };
     let mut removed = vec![0; first_end - first];
     for (j, pair) in kept.windows(2).enumerate() {
@@ -308,7 +337,7 @@ fn csv_cell(buf: &[u8], at: &[usize], from: usize, base_offset: usize, unclosed_
             removed.extend(std::iter::repeat_n(j + 1, b.saturating_sub(a + 1)));
         }
     }
-    CellPart { content: String::from_utf8_lossy(&content).into_owned(), start: base_offset + first, removed }
+    CellPart { content: String::from_utf8_lossy(&content).into_owned(), start: base_offset + first, removed, field }
 }
 
 /// How a table body is read (asciidoctor `Table::ParserContext`). The separator
@@ -624,6 +653,8 @@ pub(crate) struct ParsedCell {
     /// While the table recovers: the specifier the cell takes, `[start, end)` before the
     /// separator that ends it (empty at that separator when none); None for the last cell.
     pub(crate) taken_spec: Option<(usize, usize)>,
+    /// A CSV, TSV or DSV cell's field; None in a PSV table.
+    pub(crate) field: Option<LineField>,
 }
 
 impl ParsedCell {
@@ -653,6 +684,10 @@ impl ParsedCell {
             end: place(self.end),
             removed,
             taken_spec: self.taken_spec.map(|(s, e)| (place(s), place(e))),
+            field: self.field.map(|f| {
+                let end = |e: usize, s: usize| if e > s { place(e - 1) + 1 } else { place(s) };
+                LineField { from: place(f.from), to: end(f.to, f.from), text_from: place(f.text_from), text_to: end(f.text_to, f.text_from), quoted: f.quoted }
+            }),
             ..self
         }
     }
@@ -1120,17 +1155,23 @@ impl Table<'_> {
         let mut offset = base_offset;
         for line in lines {
             if !line.trim_matches(crate::is_ruby_space).is_empty() {
-                let cells: Vec<ParsedCell> = split_row_line(line, separator)
-                    .into_iter()
-                    .map(|part| {
-                        trimmed_cell(
+                let parts = split_row_line(line, separator);
+                let cells: Vec<ParsedCell> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(j, part)| {
+                        let mut cell = trimmed_cell(
                             &part.content,
                             &part.removed,
                             offset + part.start,
                             None,
                             CellSpecifier::default(),
                             None,
-                        )
+                        );
+                        let to = parts.get(j + 1).map_or(line.len(), |next| next.start - separator_width(line, next.start, separator));
+                        let text_to = if cell.content.is_empty() { cell.content_start } else { cell.end + 1 };
+                        cell.field = Some(LineField { from: offset + part.start, to: offset + to, text_from: cell.content_start, text_to, quoted: false });
+                        cell
                     })
                     .collect();
                 if !cells.is_empty() {
@@ -1157,14 +1198,16 @@ impl Table<'_> {
         for csv_row in csv_rows {
             let mut cells = Vec::new();
             for part in csv_row {
-                cells.push(trimmed_cell(
+                let mut cell = trimmed_cell(
                     &part.content,
                     &part.removed,
                     part.start,
                     None,
                     CellSpecifier::default(),
                     None,
-                ));
+                );
+                cell.field = part.field;
+                cells.push(cell);
             }
             if !cells.is_empty() {
                 rows.push(cells);

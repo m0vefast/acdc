@@ -612,6 +612,16 @@ pub struct TableCell<'a> {
     /// recover.
     #[serde(skip)]
     pub(crate) taken_spec_location: Option<Location>,
+    /// A CSV, TSV or DSV cell's field whole, from the separator (or line start) before it to
+    /// the separator (or line end) after it; None in a PSV table.
+    #[serde(skip)]
+    pub(crate) field_location: Option<Location>,
+    /// The field stripped as asciidoctor strips it, its quotes included.
+    #[serde(skip)]
+    pub(crate) field_text_location: Option<Location>,
+    /// A quote opens and closes the field.
+    #[serde(skip)]
+    pub(crate) quoted: bool,
     /// The cell's text as read: its content trimmed and its escaped separators unescaped.
     #[serde(skip)]
     pub(crate) text: &'a str,
@@ -670,6 +680,9 @@ impl<'a> TableCell<'a> {
             location: Location::default(),
             spec_location: Location::default(),
             taken_spec_location: None,
+            field_location: None,
+            field_text_location: None,
+            quoted: false,
             text: "",
             own_style: None,
         }

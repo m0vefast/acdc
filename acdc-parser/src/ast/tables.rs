@@ -326,6 +326,25 @@ impl<'doc> TableCellRef<'doc> {
     pub fn taken_spec_location(self) -> Option<LocationRef<'doc>> {
         self.cell.taken_spec_location.as_ref().map(LocationRef::new)
     }
+
+    /// A CSV, TSV or DSV cell's field whole, from the separator (or line start) before it to
+    /// the separator (or line end) after it; None in a PSV table.
+    #[must_use]
+    pub fn field_location(self) -> Option<LocationRef<'doc>> {
+        self.cell.field_location.as_ref().map(LocationRef::new)
+    }
+
+    /// The field stripped as asciidoctor strips it, its quotes included; None in a PSV table.
+    #[must_use]
+    pub fn field_text_location(self) -> Option<LocationRef<'doc>> {
+        self.cell.field_text_location.as_ref().map(LocationRef::new)
+    }
+
+    /// A quote opens and closes the cell's field.
+    #[must_use]
+    pub fn quoted(self) -> bool {
+        self.cell.quoted
+    }
 }
 
 impl<'doc> From<&'doc TableCell<'doc>> for TableCellRef<'doc> {
