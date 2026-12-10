@@ -322,7 +322,7 @@ pub fn kind_of(kind: &BlockKind<'_>) -> &'static str {
         BlockKind::Quote(_) | BlockKind::Verse(_) => "quote",
         BlockKind::Passthrough(_) => "html",
         BlockKind::UnorderedList(_) | BlockKind::OrderedList(_) | BlockKind::CalloutList(_) | BlockKind::DescriptionList(_) => "list",
-        BlockKind::ThematicBreak(_) | BlockKind::PageBreak(_) => "line",
+        BlockKind::ThematicBreak(_) | BlockKind::PageBreak(_) | BlockKind::DocumentAttribute(_) => "line",
         _ => "other",
     }
 }
@@ -624,6 +624,7 @@ mod tests {
             ("a two-line heading row holds its underline: no newline at the end", "= Doc\n\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (3, 4, "heading"), (3, 4, "section")]),
             ("a two-line heading row holds its underline: discrete, no newline at the end", "= Doc\n\n[discrete]\nAbcd\n----", &[(1, 1, "heading"), (1, 1, "line"), (4, 5, "heading")]),
             ("a thematic break", "a\n\n'''\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "line"), (5, 5, "paragraph")]),
+            ("an attribute entry in the body", "a\n\n:pic: a.png\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "line"), (5, 5, "paragraph")]),
         ];
         let mut failed = Vec::new();
         for (name, source, want) in cases {
