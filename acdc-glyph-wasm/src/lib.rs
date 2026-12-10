@@ -587,6 +587,24 @@ fn line_field(cell: acdc_parser::ast::TableCellRef<'_>) -> serde_json::Value {
     }
 }
 
+/// A field's UTF-16 `{from, to}` in the caller's text: from the separator (or line start) before
+/// it to the separator after it, or to its line's content end — the blanks the reader dropped
+/// at the end of the line are the last field's. None in an included file.
+fn field_range(field: &serde_json::Value, positions: &acdc_parser::SourcePositions<'_>) -> Option<serde_json::Value> {
+    let at = |p: &serde_json::Value| {
+        if p.get("file").is_some() {
+            return None;
+        }
+        Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?))
+    };
+    let (start, end) = (at(field.get(0)?)?, at(field.get(1)?)?);
+    let span = positions.span(start, end)?;
+    let after = positions.byte(end.0, end.1 + 1)?;
+    let line_end = positions.line_around(span.end)?.content_end.max(span.end);
+    let to = after.clamp(span.end, line_end);
+    Some(serde_json::json!({ "from": positions.utf16_at(span.start), "to": positions.utf16_at(to) }))
+}
+
 /// What the serialized tree leaves out of one table: its cells' extras, its body format, its
 /// separator and whether it recovers from a body not opening with that separator.
 type TableExtra = (Vec<CellExtra>, &'static str, String, bool);
@@ -702,7 +720,7 @@ fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) -> Result<(), S
                 && let Some(key) = json_span_key(map.get("location"))
             {
                 if let Some(found) = late.cells.get(&key) {
-                    put_table_cells(map, found);
+                    put_table_cells(map, found, late.positions);
                 }
                 if let Some(found) = late.doc_attrs.get(&key) {
                     map.insert("docAttrs".to_string(), found.clone());
@@ -725,7 +743,7 @@ fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) -> Result<(), S
 /// recovers (the specifier it takes, before the separator that ends it), and each table's
 /// `format`, `separator` (how its body was read) and `missingLead` (it recovers), which the
 /// parser's serialized tree leaves out.
-fn put_table_cells(map: &mut serde_json::Map<String, serde_json::Value>, (found, body_format, separator, missing_lead): &TableExtra) {
+fn put_table_cells(map: &mut serde_json::Map<String, serde_json::Value>, (found, body_format, separator, missing_lead): &TableExtra, positions: &acdc_parser::SourcePositions<'_>) {
     let Some(content) = map.get_mut("content") else { return };
     if let Some(content) = content.as_object_mut() {
         content.insert("format".to_string(), serde_json::Value::String((*body_format).to_string()));
@@ -738,8 +756,10 @@ fn put_table_cells(map: &mut serde_json::Map<String, serde_json::Value>, (found,
     let mut put = |row: &mut serde_json::Value| {
         for cell in row.get_mut("columns").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
             if let (Some(cell), Some((location, spec, text, own_style, taken, line))) = (cell.as_object_mut(), locations.next()) {
-                if !line.is_null() {
-                    cell.insert("lineField".to_string(), line.clone());
+                if let Some(field) = line.get("field").and_then(|f| field_range(f, positions)) {
+                    let mut line = line.clone();
+                    line["field"] = field;
+                    cell.insert("lineField".to_string(), line);
                 }
                 cell.insert("location".to_string(), location.clone());
                 cell.insert("specLocation".to_string(), spec.clone());
@@ -1653,5 +1673,74 @@ pub fn lint_block(source: &str) -> Result<JsValue, JsValue> {
             to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics }))
         }
         Err(e) => err_envelope(e),
+    }
+}
+
+#[cfg(test)]
+mod line_field_tests {
+    /// Every field of `csv-quoted-blanks.json`, read through a whole document (each line's
+    /// trailing blanks dropped by the reader), runs from the separator (or line start) before it
+    /// to the separator (or line end) after it: the blanks at a line's end are its last field's.
+    #[test]
+    fn a_field_runs_separator_to_separator_in_the_written_text() -> Result<(), String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../acdc-parser/tests/fixtures/csv-quoted-blanks.json");
+        let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let strings = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect() };
+        let rows: Vec<Vec<String>> = spec["rows"].as_array().into_iter().flatten().map(strings).collect();
+        let (head, foot) = (spec["head"].as_str().unwrap_or_default(), spec["foot"].as_str().unwrap_or_default());
+        let mut cases = 0;
+        let mut wrong = Vec::new();
+        for (format, sep) in spec["formats"].as_object().into_iter().flatten() {
+            let sep = sep.as_str().unwrap_or_default();
+            for blank in strings(&spec["blanks"]) {
+                if blank.contains(sep) {
+                    continue;
+                }
+                for place in spec["places"].as_array().into_iter().flatten() {
+                    let [l, r] = [0, 1].map(|i| place[i].as_str().unwrap_or_default().replace("{B}", &blank));
+                    let fill = |s: &str| s.replace("{F}", format).replace("{S}", sep).replace("{L}", &l).replace("{R}", &r);
+                    let mut text = fill(head);
+                    let mut want = Vec::new();
+                    for row in &rows {
+                        for (j, field) in row.iter().map(|f| fill(f)).enumerate() {
+                            if j > 0 {
+                                text.push_str(sep);
+                            }
+                            want.push((text.len() as u64, (text.len() + field.len()) as u64));
+                            text.push_str(&field);
+                        }
+                        text.push('\n');
+                    }
+                    text.push_str(&fill(foot));
+                    let options = crate::options_builder(None).build().map_err(|e| e.to_string())?;
+                    let parsed = crate::parse_text(&text, None, &options).map_err(|e| e.to_string())?;
+                    let json = crate::document_json(&parsed, &text)?;
+                    let mut got = Vec::new();
+                    collect(&json, &mut got);
+                    got.sort_unstable();
+                    cases += 1;
+                    if got != want {
+                        wrong.push(format!("{text:?}: got {got:?}, want {want:?}"));
+                    }
+                }
+            }
+        }
+        if cases != 33 {
+            return Err(format!("fixture control: {cases} tables"));
+        }
+        if wrong.is_empty() { Ok(()) } else { Err(format!("{} of {cases} tables:\n{}", wrong.len(), wrong.join("\n"))) }
+    }
+
+    fn collect(value: &serde_json::Value, out: &mut Vec<(u64, u64)>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(field) = map.get("lineField").and_then(|l| l.get("field")) {
+                    out.push((field["from"].as_u64().unwrap_or(u64::MAX), field["to"].as_u64().unwrap_or(u64::MAX)));
+                }
+                map.values().for_each(|v| collect(v, out));
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
+            _ => {}
+        }
     }
 }
