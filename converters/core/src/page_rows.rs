@@ -94,13 +94,24 @@ impl PageRow {
 }
 
 /// Every kind a row carries.
-pub const KINDS: &[&str] = &["code", "comment", "container", "heading", "html", "inactive", "line", "list", "listItem", "math", "other", "paragraph", "quote", "section", "table", "tableRow"];
+pub const KINDS: &[&str] = &["code", "comment", "container", "frontMatter", "heading", "html", "inactive", "line", "list", "listItem", "math", "other", "paragraph", "quote", "section", "table", "tableRow"];
 
 /// The kinds a delimited block's row carries.
 const DELIMITED: &[&str] = &["code", "comment", "container", "html", "math", "quote", "table"];
 
 /// Deep enough for any authored nesting; a pathological document stops here.
 const MAX_DEPTH: usize = 32;
+
+/// The last line of the front matter block the parse skipped (`skip-front-matter`): its `---`
+/// fences on line 1 and on the line after the YAML acdc kept as `front-matter`.
+fn front_matter_end(doc: acdc_parser::ast::DocumentRef<'_>, source: &str) -> Option<u32> {
+    let mut yaml = String::new();
+    let _ = doc.attributes().get("front-matter")?.write_text(&mut yaml);
+    let end = if yaml.is_empty() { 2 } else { yaml.split('\n').count() + 2 };
+    let mut lines = source.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let fence = |l: Option<&str>| l == Some("---");
+    (fence(lines.next()) && fence(lines.nth(end - 2))).then(|| u32::try_from(end).ok()).flatten()
+}
 
 /// The rows of `parsed`, a parse of the file whose text is `source`: its blocks, each
 /// conditional's directive lines, every line of a conditional that does not hold (each a
@@ -109,6 +120,9 @@ const MAX_DEPTH: usize = 32;
 pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&str>) -> Vec<PageRow> {
     let mut out = Vec::new();
     let doc = parsed.document();
+    if let Some(end) = front_matter_end(doc, source) {
+        out.push(PageRow::new(1, end, "frontMatter"));
+    }
     let refs = doc.references();
     if let Some(header) = doc.header() {
         push(&mut out, header.location(), "line");
@@ -662,6 +676,14 @@ mod tests {
             }
         }
         assert!(parsed_files > 100, "{parsed_files} of {} fixtures parsed", paths.len());
+        // A front matter row stands only where the caller passes `skip-front-matter`.
+        let skipping = Options::builder().with_safe_mode(SafeMode::Unsafe).with_attribute("skip-front-matter", true).build();
+        let skipping = skipping.unwrap_or_else(|e| panic!("options: {e}"));
+        let source = "---\nstatus: draft\n---\n= Doc\n\nBody.\n";
+        let parsed = acdc_parser::parse(source, &skipping).unwrap_or_else(|e| panic!("front matter: {e}"));
+        for row in page_rows(&parsed, source, None) {
+            seen.entry(row.kind).or_insert_with(|| format!("front matter:{}", row.start));
+        }
         let unlisted: Vec<_> = seen.iter().filter(|(k, _)| !KINDS.contains(k)).collect();
         let unseen: Vec<_> = KINDS.iter().filter(|k| !seen.contains_key(*k)).collect();
         assert!(unlisted.is_empty() && unseen.is_empty(), "not in KINDS (first row): {unlisted:?}\nin KINDS, on no row: {unseen:?}");
