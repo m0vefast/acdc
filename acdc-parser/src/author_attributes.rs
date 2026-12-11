@@ -26,7 +26,11 @@ impl Document<'_> {
     }
 }
 
-fn is_author_attribute(name: &str) -> bool {
+/// Whether `name` is an attribute the header's author entries set: `author`, `email`, the name
+/// parts and initials asciidoctor derives from them (with their `_2`… forms), `authors` and
+/// `authorcount`.
+#[must_use]
+pub fn is_author_attribute(name: &str) -> bool {
     if matches!(name, "authors" | "authorcount") {
         return true;
     }

@@ -156,6 +156,7 @@ use tracing::instrument;
 pub mod asg;
 pub mod ast;
 mod author_attributes;
+pub use author_attributes::is_author_attribute;
 mod line_index;
 pub use line_index::LineIndex;
 
