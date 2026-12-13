@@ -1,0 +1,100 @@
+use super::{CompletionOwner as O, CompletionPart as P, CompletionPlace, completion_place};
+use crate::Options;
+
+const CURSOR: char = '█';
+
+fn at(marked: &str) -> Option<CompletionPlace> {
+    let cursor = marked.find(CURSOR).expect("cursor mark");
+    let text = marked.replacen(CURSOR, "", 1);
+    completion_place(&text, cursor, &Options::default())
+}
+
+fn place(marked: &str) -> (O, P, String, Vec<String>) {
+    let cursor = marked.find(CURSOR).expect("cursor mark");
+    let text = marked.replacen(CURSOR, "", 1);
+    let p = at(marked).unwrap_or_else(|| panic!("no place for {marked:?}"));
+    assert_eq!(p.written.end, cursor, "{marked:?}: written {:?} does not end at the cursor", p.written);
+    (p.owner, p.part, text[p.written].to_string(), p.used)
+}
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| (*x).to_string()).collect()
+}
+
+fn mac(name: &str) -> O {
+    O::Macro(name.to_string())
+}
+
+fn entry(index: usize, name: Option<&str>) -> P {
+    P::Entry { index, name: name.map(str::to_string) }
+}
+
+#[test]
+fn a_finished_block_image_answers_each_part() {
+    assert_eq!(place("image::a.p█ng[]"), (mac("image::"), P::Target, "a.p".into(), s(&[])));
+    assert_eq!(place("image::a.png[Alt,█]"), (mac("image::"), entry(2, None), String::new(), s(&[])));
+    assert_eq!(place("image::a.png[width=200,fl█]"), (mac("image::"), entry(2, None), "fl".into(), s(&["width"])));
+    assert_eq!(place("image::a.png[width=200,align=ce█]"), (mac("image::"), entry(2, Some("align")), "ce".into(), s(&["width"])));
+}
+
+#[test]
+fn an_empty_target_or_list_is_still_the_macro() {
+    assert_eq!(place("image::█[]"), (mac("image::"), P::Target, String::new(), s(&[])));
+    assert_eq!(place("See image:█[] here."), (mac("image:"), P::Target, String::new(), s(&[])));
+    assert_eq!(place("video::█[]"), (mac("video::"), P::Target, String::new(), s(&[])));
+    assert_eq!(place("include::█[]"), (O::Include, P::Target, String::new(), s(&[])));
+    assert_eq!(place("See <<█>>."), (O::XrefShorthand, P::Target, String::new(), s(&[])));
+    assert_eq!(place("See xref:█[]."), (mac("xref:"), P::Target, String::new(), s(&[])));
+    assert_eq!(place(":experimental:\n\nHit kbd:[█]."), (mac("kbd:"), entry(1, None), String::new(), s(&[])));
+    assert_eq!(place("A claim.footnote:[█]"), (mac("footnote:"), entry(1, None), String::new(), s(&[])));
+    assert_eq!(place("The stem:[█] value."), (mac("stem:"), entry(1, None), String::new(), s(&[])));
+}
+
+#[test]
+fn a_half_typed_line_is_read_as_if_closed() {
+    assert_eq!(place("image::a.png[wid█"), (mac("image::"), entry(1, None), "wid".into(), s(&[])));
+    assert_eq!(place("image::a.png[中文,wid█"), (mac("image::"), entry(2, None), "wid".into(), s(&[])));
+    assert_eq!(place("image::a.pn█"), (mac("image::"), P::Target, "a.pn".into(), s(&[])));
+    assert_eq!(place("image:a.png[] and image:b.png[w█"), (mac("image:"), entry(1, None), "w".into(), s(&[])));
+    assert_eq!(place("See <<intro█"), (O::XrefShorthand, P::Target, "intro".into(), s(&[])));
+    assert_eq!(place("include::part.adoc[le█"), (O::Include, entry(1, None), "le".into(), s(&[])));
+    assert_eq!(place("[source,py█\n----\nx = 1\n----"), (O::BlockAttributes("listing".into()), entry(2, None), "py".into(), s(&[])));
+}
+
+#[test]
+fn a_block_attribute_line_belongs_to_the_block_below() {
+    assert_eq!(place("[█]\n====\nBody.\n===="), (O::BlockAttributes("example".into()), P::Style, String::new(), s(&[])));
+    assert_eq!(place("[NO█]\n====\nBody.\n===="), (O::BlockAttributes("example".into()), P::Style, "NO".into(), s(&[])));
+    assert_eq!(place("[sq█]\n* one\n* two"), (O::BlockAttributes("ulist".into()), P::Style, "sq".into(), s(&[])));
+    assert_eq!(place("[frame=█]\n|===\n|a\n|==="), (O::BlockAttributes("table".into()), entry(1, Some("frame")), String::new(), s(&[])));
+    assert_eq!(place("[█]\n++++\nx^2\n++++"), (O::BlockAttributes("pass".into()), P::Style, String::new(), s(&[])));
+}
+
+#[test]
+fn a_title_line_belongs_to_the_block_below() {
+    assert_eq!(place(".█\nimage::a.png[]"), (O::BlockTitle("image".into()), P::Title, String::new(), s(&[])));
+    assert_eq!(place(".█\n|===\n|a\n|==="), (O::BlockTitle("table".into()), P::Title, String::new(), s(&[])));
+}
+
+#[test]
+fn an_admonition_label_being_typed_is_its_style() {
+    assert_eq!(place("TI█: Body."), (O::AdmonitionLabel, P::Style, "TI".into(), s(&[])));
+}
+
+#[test]
+fn attributes_and_directives() {
+    assert_eq!(place(":product: Glyph\n\nThe {pro█"), (O::AttributeReference, P::AttributeName, "pro".into(), s(&[])));
+    assert_eq!(place("= Doc\n:toc█\n\nText."), (O::AttributeEntry, P::AttributeName, "toc".into(), s(&[])));
+    assert_eq!(place("= Doc\n:toc: █\n\nText."), (O::AttributeEntry, P::AttributeValue("toc".into()), String::new(), s(&[])));
+    assert_eq!(place("ifdef::env-gi█"), (O::Conditional, P::AttributeName, "env-gi".into(), s(&[])));
+    assert_eq!(place("ifndef::backend-html5,█[]\nText.\nendif::[]"), (O::Conditional, P::AttributeName, String::new(), s(&[])));
+}
+
+#[test]
+fn nothing_is_answered_where_no_syntax_takes_the_cursor() {
+    assert!(at("plain text█").is_none());
+    assert!(at("Text [with brackets█] here.").is_none());
+    assert!(at("----\nimage::a.png[█]\n----").is_none());
+    assert!(at("// image::a.png[█]").is_none());
+    assert!(at("Note: an ordinary█ sentence.").is_none());
+}
