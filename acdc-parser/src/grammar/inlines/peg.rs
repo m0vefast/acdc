@@ -30,6 +30,7 @@ use crate::{
                 formatting_link_prefix, formatting_text_end, has_at_sign_ahead,
                 has_inline_line_break_prefix, index_content_present, link_label_opening_ahead,
                 macro_token_allowed, plain_text_end, plain_text_start, record_url_boundary,
+                space_from_late_attribute,
                 structural_token_allowed, url_opening_allowed,
             },
             text::{
@@ -2138,7 +2139,7 @@ peg::parser! {
 
         /// Parse superscript text (^text^)
         rule superscript_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "^" content_start:position!() content:$(empty_quote_content() &"^" / [^('^' | ' ' | '\t' | '\n')]+) close:position!() "^" check_quote_markers((start, 1), (close, 1)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "^" content_start:position!() content:$(empty_quote_content() &"^" / script_char('^')+) close:position!() "^" check_quote_markers((start, 1), (close, 1)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2171,11 +2172,16 @@ peg::parser! {
 
         /// Match superscript text without consuming - for use in negative lookaheads.
         rule superscript_text_match()
-        = inline_attributes()? open:position!() "^" (empty_quote_content() &"^" / [^('^' | ' ' | '\t' | '\n')]+) close:position!() "^" check_quote_markers((open, 1), (close, 1))
+        = inline_attributes()? open:position!() "^" (empty_quote_content() &"^" / script_char('^')+) close:position!() "^" check_quote_markers((open, 1), (close, 1))
+
+        /// A superscript's or subscript's character: neither its mark nor a space, unless a
+        /// reference put the space in after quotes ran (`\^(\S+?)\^`, substitutors.rb QUOTE_SUBS).
+        rule script_char(mark: char)
+        = p:position!() c:[_] {? if c == mark || c == '\n' || (matches!(c, ' ' | '\t') && !space_from_late_attribute(state, p)) { Err("script char") } else { Ok(()) } }
 
         /// Parse subscript text (~text~)
         rule subscript_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "~" content_start:position!() content:$(empty_quote_content() &"~" / [^('~' | ' ' | '\t' | '\n')]+) close:position!() "~" check_quote_markers((start, 1), (close, 1)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "~" content_start:position!() content:$(empty_quote_content() &"~" / script_char('~')+) close:position!() "~" check_quote_markers((start, 1), (close, 1)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2208,7 +2214,7 @@ peg::parser! {
 
         /// Match subscript text without consuming - for use in negative lookaheads.
         rule subscript_text_match()
-        = inline_attributes()? open:position!() "~" (empty_quote_content() &"~" / [^('~' | ' ' | '\t' | '\n')]+) close:position!() "~" check_quote_markers((open, 1), (close, 1))
+        = inline_attributes()? open:position!() "~" (empty_quote_content() &"~" / script_char('~')+) close:position!() "~" check_quote_markers((open, 1), (close, 1))
 
         /// Parse curved quotation text (`"text"`)
         rule curved_quotation_text() -> InlineNode<'input>

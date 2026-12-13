@@ -383,6 +383,19 @@ pub(super) fn has_inline_line_break_prefix(state: &ParserState<'_>, span_start: 
             .is_ok()
 }
 
+/// A space a reference put in where quotes ran before attributes: asciidoctor matched the
+/// superscript and subscript (`\^(\S+?)\^`, `~(\S+?)~`) on the reference, which had none.
+pub(super) fn space_from_late_attribute(state: &ParserState<'_>, position: usize) -> bool {
+    state
+        .inline_ctx
+        .substitutions
+        .precedes(&Substitution::Quotes, &Substitution::Attributes)
+        && state
+            .late_attribute_sources
+            .iter()
+            .any(|(range, _)| range.contains(&position))
+}
+
 pub(super) fn code_followed_by_attribute(state: &ParserState<'_>, position: usize) -> bool {
     state
         .inline_ctx
