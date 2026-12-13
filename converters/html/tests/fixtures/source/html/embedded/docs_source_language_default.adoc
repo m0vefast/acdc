@@ -1,0 +1,8 @@
+= Document Title
+:source-language: java
+
+----
+public void setAttributes(Attributes attributes) {
+    this.options.put(ATTRIBUTES, attributes.map());
+}
+----

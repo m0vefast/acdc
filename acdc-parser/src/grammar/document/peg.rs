@@ -22,7 +22,7 @@ use crate::{
             author::{derive_author_attrs, register_author_attrs},
             delimited::{DelimitedKind, DelimitedParams, build_delimited_block},
             doctype::{is_book_doctype, is_manpage_doctype},
-            header::{ParsedHeader, header_span, merge_header_metadata},
+            header::{ParsedHeader, header_span, merge_header_metadata, revision_line_fields},
             lists::{
                 ItemHead, ListMarker, assemble_principal_text, calculate_item_end, find_dlist_marker,
             },
@@ -589,10 +589,16 @@ peg::parser! {
                   / line:header_metadata_line() { Some(line) }
               )*
               &document_title_match()
+              !header_lines_name_discrete(&lines)
             {
                 merge_header_metadata(state, lines.into_iter().flatten())
             }
             / { Ok(BlockMetadata::default()) }
+
+        // A level-0 title styled `discrete` or `float` is a heading in the body, never the
+        // document's title (parser.rb:1668, `is_next_line_section?`).
+        rule header_lines_name_discrete(lines: &[Option<AttributeOrAnchorLine<'input>>])
+            = {? if lines.iter().flatten().any(|line| matches!(line, AttributeOrAnchorLine::Attributes(a) if matches!(a.metadata.style, Some("discrete" | "float")))) { Ok(()) } else { Err("not discrete") } }
 
         rule header_metadata_line() -> AttributeOrAnchorLine<'input>
             = anchor:anchor(0) { AttributeOrAnchorLine::Anchor(anchor) }
@@ -870,7 +876,23 @@ peg::parser! {
                             RevisionLocations { number: at(spans.number), date: at(spans.date), remark: at(spans.remark) }
                         }))
                     }
-                    Err(_) => Err("line did not parse as revision")
+                    // Any other line under the author line is the revision line too, read by
+                    // asciidoctor's permissive pattern (parser.rb:1838).
+                    Err(_) => match revision_line_fields(substituted) {
+                        Some((number, date, remark)) => {
+                            let before = state.header_assignments();
+                            for (key, value) in [("revnumber", number), ("revdate", date), ("revremark", remark)] {
+                                if let Some(value) = value && !state.document_attributes.contains_key(key) {
+                                    let value = state.intern_str(value);
+                                    Rc::make_mut(&mut state.document_attributes).insert_text(key.into(), value.into());
+                                }
+                            }
+                            let line = state.create_block_location(line_start, line_start + rev_line.len(), 0);
+                            state.define_changed_in_header(&before, &line);
+                            Ok(None)
+                        }
+                        None => Err("line did not parse as revision"),
+                    }
                 }
             }
 

@@ -1,0 +1,13 @@
+<div class="literalblock">
+<div class="content">
+<pre>  timings.start :parse
+end
+# end::timings[{empty}] # <b class="conum">(1)</b> <b class="conum">(2)</b>
+# tag::parse[{empty}] # <b class="conum">(3)</b>
+doc = (options[:parse] == false ? (Document.new lines, options) :
+    (Document.new lines,options).parse)
+timings.record :parse if timings
+doc
+# end::parse[{empty}] # <b class="conum">(4)</b></pre>
+</div>
+</div>

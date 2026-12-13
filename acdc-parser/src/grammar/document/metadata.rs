@@ -714,7 +714,12 @@ pub(super) fn route_block_positions<'a>(
                 metadata.style = Some("source");
                 extract_source_attributes(state, metadata, Some(language));
                 return;
-            } else if metadata.style.is_none() && metadata.positional_attribute(0).is_some() {
+            } else if metadata.style.is_none()
+                && (metadata.positional_attribute(0).is_some()
+                    || state.document_attributes.contains_key("source-language"))
+            {
+                // A listing with no style is a source block when it names a language, by its
+                // second position or the document's `source-language` (parser.rb:822).
                 metadata.style = Some("source");
             }
             (metadata.style == Some("source"), false)
@@ -782,6 +787,12 @@ fn extract_source_attributes<'a>(
             {
                 metadata.attributes.set(name.into(), attribute.value.into());
             }
+        }
+        // A source block that names no language takes the document's (parser.rb:829).
+        if !metadata.attributes.contains_key("language")
+            && let Some(language) = state.document_attributes.get("source-language").and_then(|v| v.as_str())
+        {
+            metadata.attributes.set("language".into(), AttributeValue::String(Cow::Owned(language.to_string())));
         }
     }
     if !metadata.attributes.contains_key("linenums")

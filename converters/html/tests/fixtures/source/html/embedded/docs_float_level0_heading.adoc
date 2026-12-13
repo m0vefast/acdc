@@ -1,0 +1,21 @@
+// the float style is required to create standalone (non-section) headings
+[float]
+= Document Title (Level 0)
+
+[float]
+== Level 1 Section Title
+
+[float]
+=== Level 2 Section Title
+
+[float]
+==== Level 3 Section Title
+
+[float]
+===== Level 4 Section Title
+
+[float]
+====== Level 5 Section Title
+
+[float]
+== Another Level 1 Section Title

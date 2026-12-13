@@ -280,6 +280,7 @@
       "delimiter": "----",
       "metadata": {
         "attributes": {
+          "language": "ruby",
           "linenums": ""
         },
         "style": "source"

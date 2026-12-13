@@ -179,7 +179,7 @@ peg::parser! {
             / &['l'] node:link_macro() { node }
             / &['l'] node:literal_link_target() { node }
             / &['m'] node:mailto_macro() { node }
-            / &['h' | 'f'] node:url_macro() { node }
+            / &['h' | 'f' | 'i'] node:url_macro() { node }
             / check_autolinks() node:inline_autolink() { node }
         ) { node }
 
@@ -346,7 +346,7 @@ peg::parser! {
             // mailto has to come before the url_macro because url_macro calls url() which
             // also matches against mailto:
             / &['m'] check_macros() mailto_macro:mailto_macro() { mailto_macro }
-            / &['h' | 'f'] check_macros() url_macro:url_macro() { url_macro }
+            / &['h' | 'f' | 'i'] check_macros() url_macro:url_macro() { url_macro }
             / &['p'] check_macros() pass:inline_pass() { pass }
             / &['l'] check_macros() link_macro:link_macro() { link_macro }
             / &['l'] check_macros() target:literal_link_target() { target }

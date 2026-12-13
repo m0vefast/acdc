@@ -59,3 +59,52 @@ pub(super) fn merge_header_metadata<'input>(
     }
     Ok(metadata)
 }
+
+/// The revision line's fields as asciidoctor reads any line under the author line:
+/// `RevisionInfoLineRx` (`^(?:[^\d{]*(.*?),)? *(?!:)(.*?)(?: *(?!^),?: *(.*))?$`, rx.rb:42) and
+/// parser.rb:1840-1849 — the number before the first comma, else a leading `v` on the date;
+/// the date; the remark after a colon. `None` where the line starts with a colon (thrown back).
+pub(super) fn revision_line_fields(line: &str) -> Option<(Option<&str>, Option<&str>, Option<&str>)> {
+    let lead = line.find(|c: char| c.is_ascii_digit() || c == '{').unwrap_or(line.len());
+    for k in (0..=lead).rev().filter(|k| line.is_char_boundary(*k)) {
+        for (c, _) in line[k..].match_indices(',') {
+            if let Some((date, remark)) = rest_fields(&line[k + c + 1..], k + c + 1) {
+                return Some((Some(line[k..k + c].trim_end()), non_empty(date.trim()), remark.map(str::trim_end)));
+            }
+        }
+    }
+    let (date, remark) = rest_fields(line, 0)?;
+    let date = date.trim();
+    let (number, date) = match date.strip_prefix('v') {
+        Some(number) => (Some(number), None),
+        None => (None, non_empty(date)),
+    };
+    Some((number, date, remark.map(str::trim_end)))
+}
+
+/// ` *(?!:)(.*?)(?: *(?!^),?: *(.*))?$` on `rest`, which starts at `at` in the line.
+fn rest_fields(rest: &str, at: usize) -> Option<(&str, Option<&str>)> {
+    let body = rest.trim_start_matches(' ');
+    if body.starts_with(':') {
+        return None;
+    }
+    let body_at = at + rest.len() - body.len();
+    for (i, _) in body.char_indices().chain(std::iter::once((body.len(), ' '))) {
+        let tail = &body[i..];
+        if body_at + i > 0 {
+            let t = tail.trim_start_matches(' ');
+            let t = t.strip_prefix(',').unwrap_or(t);
+            if let Some(remark) = t.strip_prefix(':') {
+                return Some((&body[..i], Some(remark.trim_start_matches(' '))));
+            }
+        }
+        if tail.is_empty() {
+            return Some((body, None));
+        }
+    }
+    None
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
