@@ -124,6 +124,13 @@ fn a_spelled_target_is_still_the_target() {
 }
 
 #[test]
+fn an_include_target_typed_before_other_text_on_its_line() {
+    assert_eq!(place("include::pa█ [x]"), (O::Include, P::Target, "pa".into(), s(&[])));
+    assert_eq!(at("include::pa█ [x]").map(|p| p.closer), Some("[]".to_string()));
+    assert_eq!(at("See image:pic█ and image:b.png[]").map(|p| p.closer), Some("[]".to_string()));
+}
+
+#[test]
 fn a_formula_block_answers_its_content_lines() {
     let (owner, part, written, _) = place("[stem]\n++++\nx + \\fr█\n++++");
     assert!(matches!(owner, O::BlockContent(_)), "{owner:?}");

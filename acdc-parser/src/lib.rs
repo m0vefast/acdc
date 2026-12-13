@@ -171,7 +171,7 @@ mod constants;
 mod document_attribute;
 mod error;
 mod grammar;
-pub use grammar::completion::{CompletionOwner, CompletionPart, CompletionPlace, completion_place};
+pub use grammar::completion::{CompletionOwner, CompletionPart, CompletionPlace, completion_place, completion_place_as_written};
 pub use grammar::footnotes::FootnoteRebuildError;
 mod model;
 mod options;

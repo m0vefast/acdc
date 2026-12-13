@@ -110,6 +110,15 @@ pub fn completion_place(text: &str, cursor: usize, options: &Options<'_>) -> Opt
     None
 }
 
+/// The construct the cursor is in as the text reads exactly as written: nothing is inserted.
+/// For a caller that tries its own completion of the line (closing a picked reference).
+pub fn completion_place_as_written(text: &str, cursor: usize, options: &Options<'_>) -> Option<CompletionPlace> {
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return None;
+    }
+    read(text, &Line::at(text, cursor), cursor, options)
+}
+
 /// The cursor's line, `start..end` in the text, the newline excluded.
 struct Line {
     start: usize,
@@ -150,11 +159,16 @@ fn completing_insertion(text: &str, line: &Line, cursor: usize) -> (&'static str
     if open_shorthand && !after.contains(">>") {
         closer.push_str(">>");
     }
-    let line_text = format!("{before}{stand_in}{closer}{after}");
-    let block_macro = line_text.split_once("::").is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()));
+    // A macro's list follows its target directly: the target's word, from the cursor to the
+    // next blank, holds its `[` or the macro has none yet.
+    let after_word = after.split([' ', '\t']).next().unwrap_or("");
+    let unlisted = closer.is_empty() && !after_word.contains('[');
+    let block_macro = before.split_once("::").is_some_and(|(name, target)| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()) && !target.contains('[')
+    });
     let word = &before[before.rfind([' ', '\t']).map_or(0, |i| i + 1)..];
-    let inline_macro = word.contains(':') && !word.starts_with(':') && !after.contains('[');
-    if (block_macro && !line_text.contains('[')) || (inline_macro && !word.contains('[')) {
+    let inline_macro = word.contains(':') && !word.starts_with(':') && !word.contains('[');
+    if unlisted && (block_macro || inline_macro) {
         closer.push_str("[]");
     }
     (stand_in, closer)
