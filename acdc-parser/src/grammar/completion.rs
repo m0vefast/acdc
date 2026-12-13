@@ -152,9 +152,14 @@ fn completing_insertion(text: &str, line: &Line, cursor: usize) -> (&'static str
     if open_bracket && !after.contains(']') {
         closer.push(']');
     }
-    // `<<` opens a reference where a word starts, not inside a name (`xref:a<<b.adoc`).
+    // `<<` opens a reference where a word starts, not inside a name (`xref:a<<b.adoc`); a
+    // macro whose word starts after it is the nearer opener and is the one being typed.
+    let word_start = before.rfind([' ', '\t']).map_or(0, |i| i + 1);
+    let macro_word = before[word_start..].contains(':') && !before[word_start..].starts_with(':');
     let open_shorthand = before.rfind("<<").is_some_and(|open| {
-        !before[open..].contains(">>") && before[..open].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
+        !before[open..].contains(">>")
+            && before[..open].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
+            && !(macro_word && word_start > open)
     });
     if open_shorthand && !after.contains(">>") {
         closer.push_str(">>");
