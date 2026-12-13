@@ -1727,8 +1727,7 @@
               "type": "string",
               "value": " ",
               "substitutions": [
-                "special_chars",
-                "replacements"
+                "special_chars"
               ],
               "location": [
                 {
@@ -1761,8 +1760,7 @@
               "type": "string",
               "value": " ",
               "substitutions": [
-                "special_chars",
-                "replacements"
+                "special_chars"
               ],
               "location": [
                 {
@@ -1795,8 +1793,7 @@
               "type": "string",
               "value": " ",
               "substitutions": [
-                "special_chars",
-                "replacements"
+                "special_chars"
               ],
               "location": [
                 {

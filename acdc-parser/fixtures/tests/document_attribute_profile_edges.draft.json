@@ -350,9 +350,27 @@
               ]
             },
             {
-              "name": "raw",
-              "type": "string",
-              "value": "*Literal*",
+              "name": "span",
+              "type": "inline",
+              "variant": "strong",
+              "form": "constrained",
+              "inlines": [
+                {
+                  "name": "raw",
+                  "type": "string",
+                  "value": "Literal",
+                  "location": [
+                    {
+                      "line": 36,
+                      "col": 12
+                    },
+                    {
+                      "line": 36,
+                      "col": 22
+                    }
+                  ]
+                }
+              ],
               "location": [
                 {
                   "line": 36,
@@ -428,9 +446,45 @@
               ]
             },
             {
+              "name": "ref",
+              "type": "inline",
+              "variant": "link",
+              "target": {
+                "type": "url",
+                "value": "https://example.org"
+              },
+              "inlines": [
+                {
+                  "name": "raw",
+                  "type": "string",
+                  "value": "Protected",
+                  "location": [
+                    {
+                      "line": 36,
+                      "col": 26
+                    },
+                    {
+                      "line": 36,
+                      "col": 41
+                    }
+                  ]
+                }
+              ],
+              "location": [
+                {
+                  "line": 36,
+                  "col": 26
+                },
+                {
+                  "line": 36,
+                  "col": 41
+                }
+              ]
+            },
+            {
               "name": "raw",
               "type": "string",
-              "value": "https://example.org[Protected] before ",
+              "value": " before ",
               "location": [
                 {
                   "line": 36,
@@ -584,9 +638,30 @@
               ]
             },
             {
-              "name": "raw",
-              "type": "string",
-              "value": "https://example.org[Literal]",
+              "name": "ref",
+              "type": "inline",
+              "variant": "link",
+              "target": {
+                "type": "url",
+                "value": "https://example.org"
+              },
+              "inlines": [
+                {
+                  "name": "raw",
+                  "type": "string",
+                  "value": "Literal",
+                  "location": [
+                    {
+                      "line": 36,
+                      "col": 63
+                    },
+                    {
+                      "line": 36,
+                      "col": 75
+                    }
+                  ]
+                }
+              ],
               "location": [
                 {
                   "line": 36,
@@ -662,9 +737,30 @@
               ]
             },
             {
-              "name": "raw",
-              "type": "string",
-              "value": "https://example.org[Literal]",
+              "name": "ref",
+              "type": "inline",
+              "variant": "link",
+              "target": {
+                "type": "url",
+                "value": "https://example.org"
+              },
+              "inlines": [
+                {
+                  "name": "raw",
+                  "type": "string",
+                  "value": "Literal",
+                  "location": [
+                    {
+                      "line": 36,
+                      "col": 63
+                    },
+                    {
+                      "line": 36,
+                      "col": 75
+                    }
+                  ]
+                }
+              ],
               "location": [
                 {
                   "line": 36,

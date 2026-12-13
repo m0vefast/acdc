@@ -401,6 +401,7 @@ fn process_passthrough_stages<'a>(
                     ..raw.clone()
                 },
                 fragment,
+                &remaining,
                 state,
             ));
             cursor = fragment.range.end;
@@ -466,10 +467,27 @@ fn process_passthrough_stages<'a>(
 fn process_attribute_fragment<'a>(
     raw: Raw<'a>,
     fragment: &crate::model::AttributeInlineFragment,
+    remaining: &[Substitution],
     state: &ParserState<'a>,
 ) -> Vec<InlineNode<'a>> {
+    // The value its own substitutions made is text in the reference's place: the stages after
+    // attributes run on it too (a `footnote:` it holds is a macro, document.rb:1102 then
+    // substitutors.rb `apply_subs`). Quotes have already turned it into markup when macros read
+    // it, so a macro may hold formatted text: the two run as one stage (QUOTES_THEN_MACROS). A
+    // profile this parser does not take keeps its whole `pass:…[…]` spelling as text
+    // (`resolve_attribute_entry_text`): drawn as written, no stage reads it.
+    let remaining = if raw.content.starts_with("pass:") { &[][..] } else { remaining };
+    let mut substitutions = fragment.substitutions.to_vec();
+    if substitutions.last() == Some(&Substitution::Quotes) && remaining.contains(&Substitution::Macros) {
+        substitutions.push(Substitution::Macros);
+    }
+    for stage in remaining {
+        if !substitutions.contains(stage) {
+            substitutions.push(stage.clone());
+        }
+    }
     let Some(source) = &fragment.source else {
-        return process_raw_substitutions(raw, &fragment.substitutions, state);
+        return process_raw_substitutions(raw, &substitutions, state);
     };
     let text = state.intern_str(&source.text);
     let mut child = ParserState::for_inline_parsing(text, state, state.inline_ctx);
@@ -494,7 +512,7 @@ fn process_attribute_fragment<'a>(
             location: child.create_block_location(0, text.len(), 0),
             subs: Vec::new(),
         },
-        &fragment.substitutions,
+        &substitutions,
         &child,
     )
 }

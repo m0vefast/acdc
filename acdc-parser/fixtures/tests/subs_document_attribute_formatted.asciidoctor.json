@@ -597,6 +597,9 @@
                   "name": "raw",
                   "type": "string",
                   "value": "Bold",
+                  "substitutions": [
+                    "special_chars"
+                  ],
                   "location": [
                     {
                       "line": 34,
@@ -645,6 +648,9 @@
                   "name": "raw",
                   "type": "string",
                   "value": "Early",
+                  "substitutions": [
+                    "special_chars"
+                  ],
                   "location": [
                     {
                       "line": 34,
@@ -780,6 +786,9 @@
                   "name": "raw",
                   "type": "string",
                   "value": "Site",
+                  "substitutions": [
+                    "special_chars"
+                  ],
                   "location": [
                     {
                       "line": 34,

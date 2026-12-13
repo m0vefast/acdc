@@ -1481,9 +1481,6 @@
               "name": "raw",
               "type": "string",
               "value": " ",
-              "substitutions": [
-                "replacements"
-              ],
               "location": [
                 {
                   "line": 55,
@@ -1514,9 +1511,6 @@
               "name": "raw",
               "type": "string",
               "value": " don",
-              "substitutions": [
-                "replacements"
-              ],
               "location": [
                 {
                   "line": 55,
@@ -1547,9 +1541,6 @@
               "name": "raw",
               "type": "string",
               "value": "t word",
-              "substitutions": [
-                "replacements"
-              ],
               "location": [
                 {
                   "line": 55,
@@ -1580,9 +1571,6 @@
               "name": "raw",
               "type": "string",
               "value": "word",
-              "substitutions": [
-                "replacements"
-              ],
               "location": [
                 {
                   "line": 55,
