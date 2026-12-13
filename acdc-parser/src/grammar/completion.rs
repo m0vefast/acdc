@@ -72,6 +72,9 @@ pub struct CompletionPlace {
     pub used: Vec<String>,
     /// The block style acdc read for a block attribute line (`source` above a listing).
     pub style: Option<String>,
+    /// What the line needed after the cursor for acdc to read the owner (`]`, `>>`, `[]`);
+    /// empty when the line already closes it. Stand-ins are never part of it.
+    pub closer: String,
 }
 
 const STAND_IN: &str = "x";
@@ -87,18 +90,20 @@ pub fn completion_place(text: &str, cursor: usize, options: &Options<'_>) -> Opt
     if let Some(place) = admonition_label(text, &line, cursor) {
         return Some(place);
     }
-    let insertion = completing_insertion(text, &line, cursor);
+    let (stand_in, closer) = completing_insertion(text, &line, cursor);
+    let insertion = format!("{stand_in}{closer}");
     let completed_line = format!("{}{insertion}{}", &text[line.start..cursor], &text[cursor..line.end]);
     let below = completing_line_below(text, &line, &completed_line);
     let mut tries = Vec::new();
     if !insertion.is_empty() || !below.is_empty() {
-        tries.push((insertion, below));
+        tries.push((insertion, closer, below));
     }
-    tries.push((String::new(), ""));
-    for (added, below) in tries {
+    tries.push((String::new(), String::new(), ""));
+    for (added, closer, below) in tries {
         let completed = format!("{}{added}{}{below}{}", &text[..cursor], &text[cursor..line.end], &text[line.end..]);
         let line = Line::at(&completed, cursor);
-        if let Some(place) = read(&completed, &line, cursor, options) {
+        if let Some(mut place) = read(&completed, &line, cursor, options) {
+            place.closer = closer;
             return Some(place);
         }
     }
@@ -125,33 +130,34 @@ impl Line {
 }
 
 /// The least text that lets acdc read the construct the cursor is typing: a stand-in for an
-/// empty target or value, then the closers the line still lacks.
-fn completing_insertion(text: &str, line: &Line, cursor: usize) -> String {
+/// empty target or value, and the closers the line still lacks.
+fn completing_insertion(text: &str, line: &Line, cursor: usize) -> (&'static str, String) {
     let before = &text[line.start..cursor];
     let after = &text[cursor..line.end];
     let next = after.chars().next();
-    let mut added = String::new();
     let empty_slot = before.ends_with(':') || before.ends_with("<<") || before.ends_with('[') || before.ends_with(',')
         || before.ends_with('=') || before == ".";
-    if empty_slot && matches!(next, None | Some(']' | '[' | '>' | ',')) {
-        added.push_str(STAND_IN);
-    }
+    let stand_in = if empty_slot && matches!(next, None | Some(']' | '[' | '>' | ',')) { STAND_IN } else { "" };
+    let mut closer = String::new();
     let open_bracket = before.rfind('[').is_some_and(|open| !before[open..].contains(']'));
     if open_bracket && !after.contains(']') {
-        added.push(']');
+        closer.push(']');
     }
-    let open_shorthand = before.rfind("<<").is_some_and(|open| !before[open..].contains(">>"));
+    // `<<` opens a reference where a word starts, not inside a name (`xref:a<<b.adoc`).
+    let open_shorthand = before.rfind("<<").is_some_and(|open| {
+        !before[open..].contains(">>") && before[..open].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
+    });
     if open_shorthand && !after.contains(">>") {
-        added.push_str(">>");
+        closer.push_str(">>");
     }
-    let line_text = format!("{before}{added}{after}");
+    let line_text = format!("{before}{stand_in}{closer}{after}");
     let block_macro = line_text.split_once("::").is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()));
     let word = &before[before.rfind([' ', '\t']).map_or(0, |i| i + 1)..];
     let inline_macro = word.contains(':') && !word.starts_with(':') && !after.contains('[');
     if (block_macro && !line_text.contains('[')) || (inline_macro && !word.contains('[')) {
-        added.push_str("[]");
+        closer.push_str("[]");
     }
-    added
+    (stand_in, closer)
 }
 
 /// What goes after the cursor's line: an attribute line with no block under it describes
@@ -198,7 +204,8 @@ fn read(text: &str, line: &Line, cursor: usize, options: &Options<'_>) -> Option
     let (range, what) = candidates
         .into_iter()
         .filter(|(range, _)| range.start <= cursor && cursor <= range.end)
-        .min_by_key(|(range, _)| range.len())?;
+        // The smallest span; on a tie the inline node, which the block holds.
+        .min_by_key(|(range, what)| (range.len(), !matches!(what, Owned::Inline(_))))?;
     match what {
         Owned::Inline(inline) => inline_macro(text, range, cursor, inline),
         Owned::Block(block) => block_place(text, line, cursor, range, block, options),
@@ -320,6 +327,51 @@ fn is_macro(kind: InlineKind<'_>) -> bool {
 fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRef<'_>) -> Option<CompletionPlace> {
     if !is_macro(inline.kind()) {
         return None;
+    }
+    let lines = LineIndex::new(text);
+    let span = |location: LocationRef<'_>| lines.range(&Location::from(location));
+    // Where acdc records the target, its parts come from the tree: a reference into another
+    // document is located at its target alone, and a spelled target may hold any character.
+    match inline.kind() {
+        InlineKind::CrossReference(x) => {
+            let target = span(x.target_location())?;
+            let shorthand = x.form() == crate::XrefForm::Shorthand;
+            let owner = if shorthand { CompletionOwner::XrefShorthand } else { CompletionOwner::Macro("xref:".into()) };
+            if cursor >= target.start && cursor <= target.end {
+                return Some(place(owner, CompletionPart::Target, target.start..cursor));
+            }
+            if shorthand {
+                let comma = text[target.end..cursor].find(',').map(|i| target.end + i)?;
+                return Some(place(owner, CompletionPart::Entry { index: 1, name: None }, comma + 1..cursor));
+            }
+            let open = text[target.end..].find('[').map(|i| target.end + i)?;
+            let close = text[open..].find(']').map_or(text.len(), |i| open + i);
+            return entry_place(text, open + 1..close, cursor, owner, scan_attribute_list, false);
+        }
+        InlineKind::Link(l) => {
+            let target = span(l.target_location())?;
+            if text[..target.start].ends_with("link:") {
+                let owner = CompletionOwner::Macro("link:".into());
+                if cursor >= target.start && cursor <= target.end {
+                    return Some(place(owner, CompletionPart::Target, target.start..cursor));
+                }
+                let open = text[target.end..].find('[').map(|i| target.end + i)?;
+                let close = text[open..].find(']').map_or(text.len(), |i| open + i);
+                return entry_place(text, open + 1..close, cursor, owner, scan_attribute_list, false);
+            }
+        }
+        InlineKind::Image(i) => {
+            if let Some(list) = i.attribute_list_location().and_then(span) {
+                let open = list.start.checked_sub(1)?;
+                let name_end = text[range.start..open].find(':').map(|c| range.start + c + 1)?;
+                let owner = CompletionOwner::Macro("image:".into());
+                if cursor >= name_end && cursor <= open {
+                    return Some(place(owner, CompletionPart::Target, name_end..cursor));
+                }
+                return entry_place(text, list.start..list.end.max(list.start), cursor, owner, scan_attribute_list, false);
+            }
+        }
+        _ => {}
     }
     let node = &text[range.clone()];
     if let Some(inner) = node.strip_prefix("<<") {
@@ -571,5 +623,5 @@ fn admonition_label(text: &str, line: &Line, cursor: usize) -> Option<Completion
 }
 
 fn place(owner: CompletionOwner, part: CompletionPart, written: Range<usize>) -> CompletionPlace {
-    CompletionPlace { owner, part, written, used: Vec::new(), style: None }
+    CompletionPlace { owner, part, written, used: Vec::new(), style: None, closer: String::new() }
 }

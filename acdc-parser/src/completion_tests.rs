@@ -91,6 +91,39 @@ fn attributes_and_directives() {
 }
 
 #[test]
+fn the_closer_is_what_the_line_lacked_and_never_a_stand_in() {
+    let closer = |marked: &str| at(marked).map(|p| p.closer);
+    assert_eq!(closer("image::a.png█"), Some("[]".to_string()));
+    assert_eq!(closer("See <<intro█"), Some(">>".to_string()));
+    assert_eq!(closer("See <<█"), Some(">>".to_string()));
+    assert_eq!(closer("image::a.png[wid█"), Some("]".to_string()));
+    assert_eq!(closer("See image:pic.png█ here."), Some("[]".to_string()));
+    assert_eq!(closer("image::a.p█ng[]"), Some(String::new()));
+    assert_eq!(closer("image::█[]"), Some(String::new()));
+    assert_eq!(closer("See <<intro█>> again."), Some(String::new()));
+    // The reference fills its paragraph: the same span, and the reference is the owner.
+    assert_eq!(closer("<<guide.adoc#█"), Some(">>".to_string()));
+    assert_eq!(closer("link:part.adoc█"), Some("[]".to_string()));
+}
+
+#[test]
+fn a_spelled_target_is_still_the_target() {
+    for (line, target, closer) in [
+        ("See xref:my%20manual.adoc█", "my%20manual.adoc", "[]"),
+        ("See xref:a%3C%3Cb.adoc█", "a%3C%3Cb.adoc", "[]"),
+        ("See image:%E5%AE%89%E8%A3%85%20%E6%8C%87%E5%8D%97.png█", "%E5%AE%89%E8%A3%85%20%E6%8C%87%E5%8D%97.png", "[]"),
+        ("See <<other.adoc#intro█", "other.adoc#intro", ">>"),
+        ("See link:part.adoc█", "part.adoc", "[]"),
+        ("See xref:a<<b.adoc█", "a<<b.adoc", "[]"),
+    ] {
+        let cursor = line.find(CURSOR).unwrap();
+        let text = line.replacen(CURSOR, "", 1);
+        let p = completion_place(&text, cursor, &Options::default()).unwrap_or_else(|| panic!("no place for {line:?}"));
+        assert_eq!((p.part, &text[p.written], p.closer.as_str()), (P::Target, target, closer), "{line:?}");
+    }
+}
+
+#[test]
 fn a_formula_block_answers_its_content_lines() {
     let (owner, part, written, _) = place("[stem]\n++++\nx + \\fr█\n++++");
     assert!(matches!(owner, O::BlockContent(_)), "{owner:?}");
