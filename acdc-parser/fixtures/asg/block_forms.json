@@ -658,39 +658,6 @@
           "value": "Quoted Author"
         }
       ],
-      "blocks": [
-        {
-          "inlines": [
-            {
-              "location": [
-                {
-                  "col": 2,
-                  "line": 35
-                },
-                {
-                  "col": 20,
-                  "line": 35
-                }
-              ],
-              "name": "text",
-              "type": "string",
-              "value": "A quoted paragraph."
-            }
-          ],
-          "location": [
-            {
-              "col": 2,
-              "line": 35
-            },
-            {
-              "col": 20,
-              "line": 35
-            }
-          ],
-          "name": "paragraph",
-          "type": "block"
-        }
-      ],
       "citetitle": [
         {
           "location": [
@@ -708,7 +675,24 @@
           "value": "Quoted Book"
         }
       ],
-      "form": "marked",
+      "form": "paragraph",
+      "inlines": [
+        {
+          "location": [
+            {
+              "col": 2,
+              "line": 35
+            },
+            {
+              "col": 20,
+              "line": 35
+            }
+          ],
+          "name": "text",
+          "type": "string",
+          "value": "A quoted paragraph."
+        }
+      ],
       "location": [
         {
           "col": 1,
@@ -719,7 +703,6 @@
           "line": 36
         }
       ],
-      "marker": "\"",
       "metadata": {
         "attributes": {
           "style": "quote"

@@ -3,10 +3,25 @@
   "type": "block",
   "blocks": [
     {
-      "name": "quote",
+      "name": "paragraph",
       "type": "block",
-      "form": "delimited",
-      "delimiter": "\"",
+      "inlines": [
+        {
+          "name": "text",
+          "type": "string",
+          "value": "This is the text of the quote.",
+          "location": [
+            {
+              "line": 1,
+              "col": 2
+            },
+            {
+              "line": 1,
+              "col": 31
+            }
+          ]
+        }
+      ],
       "metadata": {
         "style": "quote",
         "attribution": [
@@ -48,39 +63,6 @@
           }
         ]
       },
-      "blocks": [
-        {
-          "name": "paragraph",
-          "type": "block",
-          "inlines": [
-            {
-              "name": "text",
-              "type": "string",
-              "value": "This is the text of the quote.",
-              "location": [
-                {
-                  "line": 1,
-                  "col": 2
-                },
-                {
-                  "line": 1,
-                  "col": 31
-                }
-              ]
-            }
-          ],
-          "location": [
-            {
-              "line": 1,
-              "col": 2
-            },
-            {
-              "line": 1,
-              "col": 31
-            }
-          ]
-        }
-      ],
       "location": [
         {
           "line": 1,

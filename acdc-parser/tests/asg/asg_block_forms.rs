@@ -32,7 +32,8 @@ fn block_forms_keep_actual_markers_and_native_body_owners() -> Result<(), Error>
             (7, "quote", "paragraph"),
             (8, "abstract", "paragraph"),
             (9, "partintro", "paragraph"),
-            (10, "quote", "marked"),
+            // `"…"` / `-- ` is asciidoctor's simple quote (parser.rb:801): a paragraph form.
+            (10, "quote", "paragraph"),
             (11, "quote", "marked"),
         ] {
             assert_eq!(
@@ -54,11 +55,13 @@ fn block_forms_keep_actual_markers_and_native_body_owners() -> Result<(), Error>
         for (path, token) in [
             ("/blocks/2/delimiter", "======"),
             ("/blocks/3/delimiter", "--"),
-            ("/blocks/10/marker", "\""),
+            ("/blocks/10/inlines/0/value", "A quoted paragraph."),
             ("/blocks/11/marker", ">"),
         ] {
             assert_eq!(value.pointer(path), Some(&json!(token)));
         }
+        assert!(value.pointer("/blocks/10/blocks").is_none());
+        assert!(value.pointer("/blocks/10/marker").is_none());
         assert!(value.pointer("/blocks/4/blocks").is_none());
         assert_eq!(
             value.pointer("/blocks/4/inlines/0/value"),
@@ -97,10 +100,17 @@ fn strict_export_accepts_real_admonition_delimiters_only() -> Result<(), Error> 
                 matches!(asg::export_document(parsed.document()), Err(asg::Error::Unsupported {path, ..}) if path == "/blocks/0/form")
             );
         }
-        for source in ["> Text.", "\"Text.\"\n-- Author"] {
+        let parsed = parse("> Text.", &options)?;
+        assert!(
+            matches!(asg::export_document(parsed.document()), Err(asg::Error::Unsupported {path, ..}) if path == "/blocks/0/delimiter")
+        );
+        // The `"…"` / `-- ` quote exports as `[quote, Author]` over a paragraph does: its
+        // attribution has no upstream mapping (the acdc profile's, in the fixture above).
+        for source in ["\"Text.\"\n-- Author", "[quote,Author]\nText."] {
             let parsed = parse(source, &options)?;
             assert!(
-                matches!(asg::export_document(parsed.document()), Err(asg::Error::Unsupported {path, ..}) if path == "/blocks/0/delimiter")
+                matches!(asg::export_document(parsed.document()), Err(asg::Error::Unsupported {path, ..}) if path == "/blocks/0/metadata/attribution"),
+                "{source}"
             );
         }
     }
@@ -179,7 +189,7 @@ fn block_form_schema_rejects_invented_delimiters_and_wrong_body_shapes() -> Resu
     for (index, field) in [
         (0, "blocks"),
         (4, "inlines"),
-        (10, "marker"),
+        (10, "inlines"),
         (2, "delimiter"),
     ] {
         let mut invalid = valid.clone();

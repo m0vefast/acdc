@@ -2659,10 +2659,18 @@ peg::parser! {
                 None
             };
 
-            let blocks = document_parser::blocks(quoted_content, state, content_start + offset, block_metadata.parent_section_level, None).unwrap_or_else(|e| {
-                adjust_and_log_parse_error(&e, quoted_content, content_start + offset, state, "Error parsing content as blocks in quoted paragraph");
-                Ok(Vec::new())
-            })?;
+            // A quote paragraph, as `[quote, Author, Source]` over a paragraph is: asciidoctor
+            // builds this form as a `:quote` block of the simple content model, its lines the
+            // quote's own text with no paragraph inside (asciidoctor 2.0.26 parser.rb:801,
+            // `Block.new(parent, :quote, content_model: :simple, ...)`; Glyph DECISIONS 1141).
+            let (content, _) = process_inlines(
+                state,
+                block_metadata,
+                content_start,
+                content_start + quoted_content.len(),
+                offset,
+                quoted_content,
+            )?;
 
             let mut metadata = block_metadata.metadata.clone();
             metadata.style = Some("quote");
@@ -2671,15 +2679,12 @@ peg::parser! {
                 metadata.citetitle = Some(CiteTitle::new(inlines));
             }
 
-            Ok(Block::DelimitedBlock(DelimitedBlock {
-                source_text: None,
+            Ok(Block::Paragraph(Paragraph {
+                source_text: Some(quoted_content),
+                content,
                 metadata,
-                delimiter: "\"",
-                inner: DelimitedBlockType::DelimitedQuote(blocks),
                 title: block_metadata.title.clone(),
                 location: state.create_block_location(start, span_end, offset),
-                open_delimiter_location: None,
-                close_delimiter_location: None,
             }))
         }
 
