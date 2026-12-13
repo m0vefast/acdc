@@ -42,6 +42,9 @@ pub enum CompletionOwner {
     BlockTitle(String),
     /// `NOTE: ` and the other admonition labels opening a paragraph, still being typed.
     AdmonitionLabel,
+    /// A content line of a block whose content is not read as AsciiDoc (`stem`, `pass`), with
+    /// the block and its style.
+    BlockContent(String),
 }
 
 /// The part of the owner the cursor is in.
@@ -55,6 +58,8 @@ pub enum CompletionPart {
     Title,
     AttributeName,
     AttributeValue(String),
+    /// The block's content, from the start of the cursor's line.
+    Content,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -412,6 +417,7 @@ fn block_style(kind: BlockKind<'_>) -> Option<&str> {
         BlockKind::Paragraph(b) => b.style(),
         BlockKind::Example(b) => b.style(),
         BlockKind::Passthrough(b) => b.style(),
+        BlockKind::Stem(b) => b.style(),
         BlockKind::Table(b) => b.style(),
         BlockKind::UnorderedList(b) => b.style(),
         BlockKind::OrderedList(b) => b.style(),
@@ -447,8 +453,19 @@ fn block_place(
     }
     match block.kind() {
         BlockKind::Image(_) | BlockKind::Video(_) | BlockKind::Audio(_) => macro_parts(text, line.start..line.end, cursor),
+        BlockKind::Stem(_) | BlockKind::Passthrough(_) if !delimiter_line(line_text) => {
+            let mut out = place(CompletionOwner::BlockContent(name.into()), CompletionPart::Content, line.start..cursor);
+            out.style = block_style(block.kind()).map(str::to_string);
+            Some(out)
+        }
         _ => None,
     }
+}
+
+/// A block's opening or closing delimiter line (`++++`, `----`, ...): one character, four or more times.
+fn delimiter_line(line: &str) -> bool {
+    let mut chars = line.chars();
+    chars.next().is_some_and(|first| line.len() >= 4 && chars.all(|c| c == first) && !first.is_alphanumeric())
 }
 
 /// Whether `line` holds the block's own content rather than its title or attribute lines:

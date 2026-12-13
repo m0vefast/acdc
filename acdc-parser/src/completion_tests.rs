@@ -91,6 +91,15 @@ fn attributes_and_directives() {
 }
 
 #[test]
+fn a_formula_block_answers_its_content_lines() {
+    let (owner, part, written, _) = place("[stem]\n++++\nx + \\fr█\n++++");
+    assert!(matches!(owner, O::BlockContent(_)), "{owner:?}");
+    assert_eq!((part, written.as_str()), (P::Content, "x + \\fr"));
+    let p = at("[latexmath]\n++++\na\n++++█").map(|p| p.part);
+    assert_ne!(p, Some(P::Content), "a delimiter line is no content");
+}
+
+#[test]
 fn nothing_is_answered_where_no_syntax_takes_the_cursor() {
     assert!(at("plain text█").is_none());
     assert!(at("Text [with brackets█] here.").is_none());
