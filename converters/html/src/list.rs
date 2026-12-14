@@ -419,6 +419,19 @@ fn visit_horizontal_description_list<'a, W: Write>(
     visitor.render_title_content(traversal, data.title(), "<div class=\"title\">", "</div>\n")?;
     let mut writer = visitor.writer_mut();
     writeln!(writer, "<table>")?;
+    // asciidoctor's html5 converter: either width written gives both columns a `<col>`.
+    let width = |name: &str| data.attributes().get(name).and_then(AttributeValueRef::as_str);
+    let (label, item) = (width("labelwidth"), width("itemwidth"));
+    if label.is_some() || item.is_some() {
+        writeln!(writer, "<colgroup>")?;
+        for w in [label, item] {
+            match w {
+                Some(w) => writeln!(writer, "<col style=\"width: {}%;\">", w.strip_suffix('%').unwrap_or(w))?,
+                None => writeln!(writer, "<col>")?,
+            }
+        }
+        writeln!(writer, "</colgroup>")?;
+    }
     let _ = writer;
 
     for item in data.items() {
