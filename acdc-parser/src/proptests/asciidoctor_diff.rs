@@ -1439,6 +1439,44 @@ fn asciidoctor_diff_blank_expansions() {
     differ_named_table("blank expansion", BLANK_EXPANSION_CASES);
 }
 
+/// The sources Glyph's AsciiDoc extensions read (AsciiDoc extensions plan, D891): acdc reads each
+/// as Asciidoctor does, so none is a known difference here. What Glyph does above the tree is its
+/// renderer's, each a registered L2a difference:
+/// - `task::<id>[]` / `task:<id>[]` drawn as a global task from paragraph text (D905, D938, D1167;
+///   web `syntax/glyph/task-macro.ts`, glyph-core `parser/asciidoc.rs` `task_macros`);
+/// - an unpaired `#tag` in text drawn as a tag, a paired `#…#` left a highlight (D905; web
+///   `syntax/glyph/tag.ts` `tagsIn`);
+/// - `[source,dataview]` / `[source,dataviewjs]` / `[source,query]` drawn as the query's result
+///   (D907; web `renderer/adoc-compose.ts` `drawCode`);
+/// - the opening `---` block read as front matter: Glyph passes `skip-front-matter`, which
+///   Asciidoctor takes from its API only (D937; web `renderer/asciidoc.ts`), so the case below
+///   reads the document without it, as both do by default.
+const GLYPH_EXTENSION_CASES: &[(&str, &str, Option<&str>)] = &[
+    ("a task macro alone", "task::abc12[]\n", None),
+    ("a task macro in a sentence", "See task:abc12[] today.\n", None),
+    ("a task macro in a checklist item", "* [ ] task::abc12[]\n* [x] task:xy-9[]\n", None),
+    ("a task macro in a heading", "== Plan task:abc12[]\n\np\n", None),
+    ("tags and a highlight", "#a# #b and #c #d#\n", None),
+    ("a tag in a list and a quote", "* #todo item\n\n____\nquoted #tag\n____\n", None),
+    ("a dataview listing", "[source,dataview]\n----\nLIST FROM #x\n----\n", None),
+    ("a dataviewjs listing", "[source,dataviewjs]\n----\ndv.list([1])\n----\n", None),
+    ("a query listing", "[source,query]\n----\ntag:#x\n----\n", None),
+    ("a mermaid literal", "[mermaid]\n....\ngraph TD\nA-->B\n....\n", None),
+    ("a mermaid listing", "[mermaid]\n----\ngraph TD\nA-->B\n----\n", None),
+    ("a vega-lite listing", "[vegalite]\n----\n{\"mark\": \"point\"}\n----\n", None),
+    ("a graphviz literal", "[graphviz]\n....\ndigraph { a -> b }\n....\n", None),
+    ("a d2 listing", "[d2]\n----\na -> b\n----\n", None),
+    ("a style drawn as its source", "[plantuml]\n----\nA -> B\n----\n", None),
+    ("document attributes as fields", "= Doc\n:status: draft\n:tags: a, b\n\n:owner: Ana\n\nBody.\n", None),
+    ("an opening --- block without skip-front-matter", "---\nstatus: draft\n---\n= Doc\n\nBody.\n", None),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_glyph_extensions() {
+    differ_named_table("Glyph extension source", GLYPH_EXTENSION_CASES);
+}
+
 #[test]
 #[ignore = "needs asciidoctor; run with --ignored"]
 fn asciidoctor_diff_doctitle() {
