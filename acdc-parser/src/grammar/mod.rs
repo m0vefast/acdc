@@ -7,6 +7,7 @@
 mod attributes;
 pub(crate) mod brackets;
 mod character_references;
+pub(crate) mod completion;
 mod counters;
 pub(crate) use counters::{Counters, draw_directive};
 mod document;
