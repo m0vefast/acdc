@@ -2830,17 +2830,19 @@ peg::parser! {
 
         // A line opening a delimited block ends a paragraph and, without a list
         // continuation, a list item (`Parser.read_lines_for_list_item`).
+        // The delimiter alone on its line, trailing blanks aside (asciidoctor reads `---- x` as
+        // text); a Markdown fence keeps its info string.
         rule block_delimiter_line()
-        = example_delimiter() &(eol() / ![_])
-        / listing_delimiter()
-        / literal_delimiter()
-        / sidebar_delimiter()
-        / quote_delimiter()
-        / pass_delimiter()
-        / table_delimiter()
+        = (example_delimiter()
+          / listing_delimiter()
+          / literal_delimiter()
+          / sidebar_delimiter()
+          / quote_delimiter()
+          / pass_delimiter()
+          / table_delimiter()
+          / comment_delimiter()
+          / open_delimiter()) &(whitespace()* (eol() / ![_]))
         / markdown_code_delimiter()
-        / comment_delimiter()
-        / open_delimiter() &(whitespace()* eol())
 
         rule paragraph_text_run(offset: usize)
         = !at_line_start(offset) #{|input, start| {

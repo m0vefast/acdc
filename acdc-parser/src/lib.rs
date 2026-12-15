@@ -1004,6 +1004,42 @@ mod tests {
         Ok(())
     }
 
+    /// A delimiter line is the delimiter alone (trailing blanks aside): with text after it, it is a
+    /// line of the paragraph (asciidoctor 2.0.26: `a\n<delim> x\nb` is one paragraph for every
+    /// delimiter; `<delim>  ` still opens its block).
+    #[test]
+    fn a_delimiter_with_text_after_it_is_paragraph_text() -> Result<(), Error> {
+        for delim in ["----", "....", "****", "____", "++++", "|===", "////", "====", "--"] {
+            let source = format!("a\n{delim} x\nb\n");
+            let parsed = parse(&source, &Options::default())?;
+            let blocks = &parsed.document_storage().blocks;
+            assert!(
+                matches!(blocks.as_slice(), [Block::Paragraph(_)]),
+                "{delim:?} with text after it: want one paragraph, got {blocks:?}"
+            );
+        }
+        // Opening a block, where no other syntax reads it (`....` is a list, `====` a title).
+        for delim in ["----", "____", "++++", "|===", "////", "--"] {
+            let source = format!("{delim} x\nb\n");
+            let parsed = parse(&source, &Options::default())?;
+            let blocks = &parsed.document_storage().blocks;
+            assert!(
+                matches!(blocks.as_slice(), [Block::Paragraph(_)]),
+                "{delim:?} with text after it, opening: want one paragraph, got {blocks:?}"
+            );
+        }
+        for delim in ["----", "....", "****", "____", "====", "--"] {
+            let source = format!("a\n\n{delim}  \nb\n{delim}\n");
+            let parsed = parse(&source, &Options::default())?;
+            let blocks = &parsed.document_storage().blocks;
+            assert!(
+                matches!(blocks.as_slice(), [Block::Paragraph(_), b] if !matches!(b, Block::Paragraph(_))),
+                "{delim:?} with blanks after it opens its block, got {blocks:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn parse_inline_accepts_pass_macros_without_substitution_names() {
         let parsed = parse_inline("pass:[raw] pass:[]", &Options::default())
