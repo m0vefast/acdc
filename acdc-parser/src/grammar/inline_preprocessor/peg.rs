@@ -273,8 +273,9 @@ peg::parser! {
             new_content
         }
 
+        // `++` around nothing passes nothing through (asciidoctor: `x++++y` is `xy`).
         rule double_plus_passthrough() -> String
-            = start:position() "++" content:$((!"++" [_])+) "++" {
+            = start:position() "++" content:$((!"++" [_])*) "++" {
                 let location = state.calculate_location(start, content, 4);
                 state.passthroughs.borrow_mut().push(Passthrough {
                 attribute_fragments: Box::default(),
@@ -427,7 +428,7 @@ peg::parser! {
 
         rule passthrough_pattern(escaped: bool) = &['+' | 'p'] &("+" / "pass:") check_macros() (
         "+++" (!("+++") [_])+ "+++" /
-        "++" (!("++") [_])+ "++" /
+        "++" (!("++") [_])* "++" /
         single_plus_pattern(escaped) /
         pass_macro_pattern())
 

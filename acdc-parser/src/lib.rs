@@ -1004,6 +1004,32 @@ mod tests {
         Ok(())
     }
 
+    /// `++` around nothing is a passthrough of nothing (asciidoctor 2.0.26: `a ++++ b` is `a  b`,
+    /// `x++++y` is `xy`); the rest as asciidoctor draws them.
+    #[test]
+    fn an_empty_double_plus_passthrough_draws_nothing() {
+        for (source, want) in [
+            ("a ++++ b", "a  b"),
+            ("x++++y", "xy"),
+            ("a ++ b", "a ++ b"),
+            ("a +++ b", "a + b"),
+            ("a ++x++ b", "a x b"),
+            ("a +++x+++ b", "a x b"),
+        ] {
+            let parsed = parse_inline(source, &Options::default()).expect("parse");
+            let text: String = parsed
+                .inlines()
+                .iter()
+                .map(|node| match node {
+                    InlineNode::PlainText(t) => t.content.to_string(),
+                    InlineNode::RawText(t) => t.content.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(text, want, "{source:?}");
+        }
+    }
+
     /// A delimiter line is the delimiter alone (trailing blanks aside): with text after it, it is a
     /// line of the paragraph (asciidoctor 2.0.26: `a\n<delim> x\nb` is one paragraph for every
     /// delimiter; `<delim>  ` still opens its block).
