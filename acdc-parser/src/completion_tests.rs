@@ -147,3 +147,41 @@ fn nothing_is_answered_where_no_syntax_takes_the_cursor() {
     assert!(at("// image::a.png[█]").is_none());
     assert!(at("Note: an ordinary█ sentence.").is_none());
 }
+
+// A place is an answer about the text before the cursor: whatever the document and wherever
+// the cursor stands, the answer comes back, and what it names as written is a range of the
+// text that ends at the cursor and starts at or before it. Every cursor position (on a char
+// boundary) of every parser fixture, with both entries.
+#[test]
+fn every_cursor_of_every_fixture_gets_a_place_inside_the_text_before_it() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tests");
+    let mut docs: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .expect("the parser fixtures")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "adoc"))
+        .filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p.display().to_string(), t)))
+        .collect();
+    docs.sort();
+    assert!(docs.len() >= 500, "the parser fixtures hold {} documents", docs.len());
+    let options = Options::default();
+    let (mut cases, mut bad) = (0usize, Vec::new());
+    for (name, text) in &docs {
+        for cursor in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            for (entry, ask) in [
+                ("completion_place", completion_place as fn(&str, usize, &Options<'_>) -> Option<CompletionPlace>),
+                ("completion_place_as_written", super::completion_place_as_written),
+            ] {
+                cases += 1;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(text, cursor, &options))) {
+                    Err(_) => bad.push(format!("{name} @{cursor} {entry}: panicked")),
+                    Ok(Some(p)) if !(p.written.start <= p.written.end && p.written.end == cursor) => {
+                        bad.push(format!("{name} @{cursor} {entry}: written {:?}", p.written));
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of {cases} places were not about the text before the cursor, e.g.:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+}
