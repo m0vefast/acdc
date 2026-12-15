@@ -79,7 +79,19 @@ pub struct CompletionPlace {
 
 const STAND_IN: &str = "x";
 
+/// The place the cursor is in. Every place this module answers leaves through here or through
+/// `completion_place_as_written`, and only as one about the text before the cursor: what it
+/// names as written ends at the cursor and starts at or before it. A reading that names
+/// anything else is no place.
 pub fn completion_place(text: &str, cursor: usize, options: &Options<'_>) -> Option<CompletionPlace> {
+    place_in(text, cursor, options).filter(|p| before_cursor(p, cursor))
+}
+
+fn before_cursor(place: &CompletionPlace, cursor: usize) -> bool {
+    place.written.start <= place.written.end && place.written.end == cursor
+}
+
+fn place_in(text: &str, cursor: usize, options: &Options<'_>) -> Option<CompletionPlace> {
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return None;
     }
@@ -116,7 +128,7 @@ pub fn completion_place_as_written(text: &str, cursor: usize, options: &Options<
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return None;
     }
-    read(text, &Line::at(text, cursor), cursor, options)
+    read(text, &Line::at(text, cursor), cursor, options).filter(|p| before_cursor(p, cursor))
 }
 
 /// The cursor's line, `start..end` in the text, the newline excluded.
@@ -360,7 +372,7 @@ fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRe
                 return Some(place(owner, CompletionPart::Target, target.start..cursor));
             }
             if shorthand {
-                let comma = text[target.end..cursor].find(',').map(|i| target.end + i)?;
+                let comma = text.get(target.end..cursor)?.find(',').map(|i| target.end + i)?;
                 return Some(place(owner, CompletionPart::Entry { index: 1, name: None }, comma + 1..cursor));
             }
             let open = text[target.end..].find('[').map(|i| target.end + i)?;
@@ -369,7 +381,7 @@ fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRe
         }
         InlineKind::Link(l) => {
             let target = span(l.target_location())?;
-            if text[..target.start].ends_with("link:") {
+            if text.get(..target.start)?.ends_with("link:") {
                 let owner = CompletionOwner::Macro("link:".into());
                 if cursor >= target.start && cursor <= target.end {
                     return Some(place(owner, CompletionPart::Target, target.start..cursor));
@@ -382,7 +394,7 @@ fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRe
         InlineKind::Image(i) => {
             if let Some(list) = i.attribute_list_location().and_then(span) {
                 let open = list.start.checked_sub(1)?;
-                let name_end = text[range.start..open].find(':').map(|c| range.start + c + 1)?;
+                let name_end = text.get(range.start..open)?.find(':').map(|c| range.start + c + 1)?;
                 let owner = CompletionOwner::Macro("image:".into());
                 if cursor >= name_end && cursor <= open {
                     return Some(place(owner, CompletionPart::Target, name_end..cursor));
@@ -392,11 +404,11 @@ fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRe
         }
         _ => {}
     }
-    let node = &text[range.clone()];
+    let node = text.get(range.clone())?;
     if let Some(inner) = node.strip_prefix("<<") {
         let start = range.start + 2;
         let body_end = inner.find(">>").map_or(range.end, |i| start + i);
-        let comma = text[start..body_end].find(',').map(|i| start + i);
+        let comma = text.get(start..body_end)?.find(',').map(|i| start + i);
         return Some(match comma {
             Some(comma) if cursor > comma => place(CompletionOwner::XrefShorthand, CompletionPart::Entry { index: 1, name: None }, comma + 1..cursor),
             _ => place(CompletionOwner::XrefShorthand, CompletionPart::Target, start..cursor),
@@ -407,7 +419,7 @@ fn inline_macro(text: &str, range: Range<usize>, cursor: usize, inline: InlineRe
 
 /// `name:target[list]` / `name::target[list]` spanning `range`.
 fn macro_parts(text: &str, range: Range<usize>, cursor: usize) -> Option<CompletionPlace> {
-    let node = &text[range.clone()];
+    let node = text.get(range.clone())?;
     let colon = node.find(':')?;
     let name_len = if node[colon..].starts_with("::") { colon + 2 } else { colon + 1 };
     let owner = CompletionOwner::Macro(node[..name_len].to_string());
@@ -415,7 +427,7 @@ fn macro_parts(text: &str, range: Range<usize>, cursor: usize) -> Option<Complet
     let open = node.find('[').map(|i| range.start + i);
     match open {
         Some(open) if cursor > open => {
-            let close = text[open..range.end.min(text.len())].rfind(']').map_or(range.end, |i| open + i);
+            let close = text.get(open..range.end.min(text.len()))?.rfind(']').map_or(range.end, |i| open + i);
             entry_place(text, open + 1..close.max(open + 1), cursor, owner, scan_attribute_list, false)
         }
         _ if cursor >= target_start => Some(place(owner, CompletionPart::Target, target_start..cursor)),
@@ -434,7 +446,7 @@ fn entry_place(
     if cursor < list.start || cursor > list.end {
         return None;
     }
-    let source = &text[list.clone()];
+    let source = text.get(list.clone())?;
     let entries = scan(source, &[]);
     let at = cursor - list.start;
     let commas: Vec<usize> = entries.iter().map(|e| e.value_end).collect();
@@ -562,8 +574,8 @@ fn include(text: &str, line: &Line, cursor: usize, target_column: usize, target_
     if cursor >= target.start && cursor <= target.end {
         return Some(place(CompletionOwner::Include, CompletionPart::Target, target.start..cursor));
     }
-    let open = text[target.end..line.end].find('[').map(|i| target.end + i)?;
-    let close = text[open..line.end].rfind(']').map_or(line.end, |i| open + i);
+    let open = text.get(target.end..line.end)?.find('[').map(|i| target.end + i)?;
+    let close = text.get(open..line.end)?.rfind(']').map_or(line.end, |i| open + i);
     entry_place(text, open + 1..close.max(open + 1), cursor, CompletionOwner::Include, scan_attribute_list, false)
 }
 
