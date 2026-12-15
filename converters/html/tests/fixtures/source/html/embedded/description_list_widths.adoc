@@ -1,0 +1,9 @@
+[horizontal,labelwidth=25,itemwidth=75]
+A short term:: The definition.
+A long term:: Another definition.
+
+[horizontal,labelwidth=20%]
+Label only:: Its item column takes the rest.
+
+[horizontal]
+No widths:: No column group.
