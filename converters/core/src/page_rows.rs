@@ -134,6 +134,9 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
             let end = header.heading_location().map_or(line, |at| at.end().line().max(line));
             out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, end, "heading") });
         }
+    } else if let Some(at) = doc.header_location() {
+        // A header with no title: its entries are one line row, as a titled header's are.
+        push(&mut out, at, "line");
     }
     let positions = acdc_parser::SourcePositions::new(source);
     let includes = Includes { source, positions: &positions };
@@ -578,7 +581,14 @@ mod tests {
     fn every_line_of_the_file_is_named_by_the_block_the_page_draws_it_in() {
         let cases: &[(&str, &str, &[(u32, u32, &str)])] = &[
             ("a line comment", "a\n\n// note\n\nb\n", &[(1, 1, "paragraph"), (3, 3, "comment"), (5, 5, "paragraph")]),
-            ("a comment block", "a\n\n////\nx\n\ny\n////\n\nb\n", &[(1, 1, "paragraph"), (3, 7, "comment"), (9, 9, "paragraph")]),
+            // A header with no title (B116) is one line row, as a titled header is. Asciidoctor
+            // reads comments after its blank lines as the header's (acdc fixture
+            // header_boundary_untitled_comment), so they are inside that row.
+            ("a header of one entry, no title", ":attr: v\n\nomega\n", &[(1, 1, "line"), (3, 3, "paragraph")]),
+            ("a comment after a header with no title is the header's", ":attr: v\n\n// x\n\nomega\n", &[(1, 3, "line"), (5, 5, "paragraph")]),
+            ("a comment block after a header with no title is the header's", ":attr: v\n\n////\nx\n////\n\nomega\n", &[(1, 5, "line"), (7, 7, "paragraph")]),
+            ("a comment after two entries, no title, at the end", ":a: 1\n:b: 2\n\n// x\n", &[(1, 4, "line")]),
+            ("a comment between two entries of a header with no title is the header's", ":a: 1\n// x\n:b: 2\n\nomega\n", &[(1, 3, "line"), (5, 5, "paragraph")]),            ("a comment block", "a\n\n////\nx\n\ny\n////\n\nb\n", &[(1, 1, "paragraph"), (3, 7, "comment"), (9, 9, "paragraph")]),
             (
                 "a conditional that does not hold: its lines, blank ones too, each a block",
                 "a\n\nifdef::nope[]\nhidden\n\nmore\nendif::[]\n\nb\n",
