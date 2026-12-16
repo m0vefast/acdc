@@ -61,21 +61,9 @@ fn json_span_key(location: Option<&serde_json::Value>) -> Option<SpanKey> {
     Some((number(start, "line")?, number(start, "col")?, number(end, "line")?, number(end, "col")?, chain))
 }
 
-/// A location written as the serialized tree writes one (`[{line, col, file?}, {line, col, file?}]`).
+/// A location written by the serializer the tree is written with, include lines and all.
 fn json_location(location: LocationRef<'_>) -> serde_json::Value {
-    let position = |p: acdc_parser::ast::PositionRef<'_>| {
-        let mut map = serde_json::Map::new();
-        map.insert("line".to_string(), p.line().into());
-        map.insert("col".to_string(), p.column().into());
-        if let Some(chain) = p.include_chain() {
-            let files: Vec<serde_json::Value> = chain.map(Into::into).collect();
-            if !files.is_empty() {
-                map.insert("file".to_string(), files.into());
-            }
-        }
-        serde_json::Value::Object(map)
-    };
-    serde_json::Value::Array(vec![position(location.start()), position(location.end())])
+    acdc_parser::with_include_lines(|| serde_json::to_value(location)).unwrap_or(serde_json::Value::Null)
 }
 
 /// Source provenance the parser keeps and its serialized tree leaves out, by

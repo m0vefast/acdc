@@ -11,6 +11,13 @@ pub struct LocationRef<'doc> {
     location: &'doc Location,
 }
 
+/// Serialized as the location it views, the one form the tree writes.
+impl serde::Serialize for LocationRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(self.location, serializer)
+    }
+}
+
 impl<'doc> LocationRef<'doc> {
     pub(super) fn new(location: &'doc Location) -> Self {
         Self { location }
