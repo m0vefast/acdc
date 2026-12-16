@@ -483,7 +483,8 @@ where
                 self.metadata(&mut block.metadata)?;
                 self.inlines(block.title.inlines_mut())?;
             }
-            Block::DocumentAttribute(_) | Block::Comment(_) => {}
+            Block::DocumentAttribute(attribute) => self.optional_location(&mut attribute.value_location)?,
+            Block::Comment(_) => {}
         }
         Ok(())
     }

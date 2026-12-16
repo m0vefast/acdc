@@ -54,7 +54,16 @@ impl<'doc> DocumentRef<'doc> {
     pub fn header_attribute_definitions(
         self,
     ) -> impl Iterator<Item = (&'doc str, LocationRef<'doc>)> + Send + Sync + 'doc {
-        self.node.header_definitions.iter().map(|(name, at)| (*name, LocationRef::new(at)))
+        self.node.header_definitions.iter().map(|(name, at, _)| (*name, LocationRef::new(at)))
+    }
+
+    /// [`Self::header_attribute_definitions`], each with where its value is written: `None` for
+    /// an unset, an entry with no value, a value wrapped over lines, or a definition no entry
+    /// writes (the author line, the revision line).
+    pub fn header_attribute_values(
+        self,
+    ) -> impl Iterator<Item = (&'doc str, LocationRef<'doc>, Option<LocationRef<'doc>>)> + Send + Sync + 'doc {
+        self.node.header_definitions.iter().map(|(name, at, value)| (*name, LocationRef::new(at), value.as_ref().map(LocationRef::new)))
     }
 
     /// The header of a document with a title; `None` without one.
@@ -359,6 +368,13 @@ impl<'doc> DocumentAttributeRef<'doc> {
     #[must_use]
     pub fn assignment(self) -> &'doc DocumentAttributeAssignment<'doc> {
         self.node.assignment()
+    }
+
+    /// Where the value is written; `None` for an unset, an entry with no value, or a value
+    /// wrapped over lines.
+    #[must_use]
+    pub fn value_location(self) -> Option<LocationRef<'doc>> {
+        self.node.value_location.as_ref().map(LocationRef::new)
     }
 }
 

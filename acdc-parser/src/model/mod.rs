@@ -107,9 +107,9 @@ pub struct Document<'a> {
     pub(crate) attribute_references: Vec<Location>,
     /// The counter references among them. Not serialized.
     pub(crate) counter_references: Vec<Location>,
-    /// Each attribute the header defines and the line that defines it, in source order.
-    /// Not serialized.
-    pub(crate) header_definitions: Vec<(&'a str, Location)>,
+    /// Each attribute the header defines, the line that defines it and where its value is
+    /// written when that is one line of the source, in source order. Not serialized.
+    pub(crate) header_definitions: Vec<(&'a str, Location, Option<Location>)>,
 }
 
 impl<'a> Document<'a> {
@@ -815,6 +815,8 @@ impl Block<'_> {
 pub struct DocumentAttribute<'a> {
     pub(crate) name: AttributeName<'a>,
     pub(crate) location: Location,
+    /// Where the value is written, when it is one line of the source.
+    pub(crate) value_location: Option<Location>,
     assignment: DocumentAttributeAssignment<'a>,
     accepted: bool,
 }
@@ -828,15 +830,22 @@ impl<'a> DocumentAttribute<'a> {
         Self {
             name,
             location,
+            value_location: None,
             assignment: applied,
             accepted: true,
         }
+    }
+
+    pub(crate) fn with_value_location(mut self, value_location: Option<Location>) -> Self {
+        self.value_location = value_location;
+        self
     }
 
     pub(crate) fn rejected(name: AttributeName<'a>, location: Location) -> Self {
         Self {
             name,
             location,
+            value_location: None,
             assignment: DocumentAttributeAssignment::Unset,
             accepted: false,
         }
@@ -860,6 +869,7 @@ impl std::fmt::Debug for DocumentAttribute<'_> {
             .field("name", &self.name)
             .field("assignment", &self.assignment)
             .field("location", &self.location)
+            .field("value_location", &self.value_location)
             .field("accepted", &self.accepted)
             .finish()
     }
