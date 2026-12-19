@@ -25,6 +25,7 @@ mod document_attribute_pass;
 mod document_attribute_quotes;
 mod document_attribute_source_order;
 mod document_attribute_text_pass;
+mod document_attribute_value_location;
 mod document_control_quotes;
 mod formatted_attribute_order;
 mod header_boundary;

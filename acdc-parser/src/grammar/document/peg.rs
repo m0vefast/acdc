@@ -449,8 +449,8 @@ peg::parser! {
                     .header_definitions
                     .iter()
                     .rev()
-                    .find(|(name, _)| matches!(*name, "author" | "email"))
-                    .map(|(_, at)| at.clone());
+                    .find(|(name, _, _)| matches!(*name, "author" | "email"))
+                    .map(|(_, at, _)| at.clone());
                 if let Some(source) = source {
                     state.define_changed_in_header(&before, &source);
                 }

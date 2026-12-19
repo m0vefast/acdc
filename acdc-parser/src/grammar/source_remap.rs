@@ -83,8 +83,11 @@ pub(crate) fn remap_document_to_source(
     for location in doc.attribute_references.iter_mut().chain(&mut doc.counter_references) {
         remapper.remap_one(location);
     }
-    for (_, location) in &mut doc.header_definitions {
+    for (_, location, value) in &mut doc.header_definitions {
         remapper.remap_one(location);
+        if let Some(value) = value {
+            remapper.remap_one(value);
+        }
     }
 }
 

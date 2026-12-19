@@ -109,8 +109,9 @@ pub(crate) struct ParserState<'a> {
     pub(super) untitled_header_entries: Option<UntitledHeaderEntries<'a>>,
     /// A titled document's header attributes, as the header left them.
     pub(super) header_attributes: Option<Rc<DocumentAttributes<'a>>>,
-    /// Each attribute the header defined and the line that defined it, in source order.
-    pub(super) header_definitions: Vec<(&'a str, Location)>,
+    /// Each attribute the header defined, the line that defined it and where its one-line
+    /// value is written, in source order.
+    pub(super) header_definitions: Vec<(&'a str, Location, Option<Location>)>,
     /// Every `doctitle` entry applied, in source order (DECISIONS 368).
     pub(super) doctitle_entries: Vec<DoctitleEntry>,
     /// The `doctitle` the title line set (parser.rb:157-160).
@@ -986,20 +987,37 @@ impl<'a> ParserState<'a> {
             });
             self.counters.borrow_mut().assigned(key.as_ref(), value.as_deref(), in_header);
         }
+        let value_location = self.value_location(declaration);
         if in_header {
-            self.define_in_header(key.as_ref(), &location);
+            self.define_value_in_header(key.as_ref(), &location, value_location.clone());
         }
-        Some(DocumentAttribute::accepted(key, applied, location))
+        Some(DocumentAttribute::accepted(key, applied, location).with_value_location(value_location))
+    }
+
+    /// Where `declaration`'s value is written, trailing spaces left out: only a value that is a
+    /// slice of one line of the input has a place.
+    fn value_location(&self, declaration: &AttributeDeclaration<'a>) -> Option<Location> {
+        let RawAttributeValue::Text(Cow::Borrowed(text)) = &declaration.value else { return None };
+        let text = text.trim_end_matches(crate::is_ruby_space);
+        let start = self.input_offset(text)?;
+        if text.is_empty() || text.contains('\n') {
+            return None;
+        }
+        Some(self.create_block_location(start, start + text.len(), 0))
     }
 
     /// Record that the header line at `location` defines `name`.
     pub(super) fn define_in_header(&mut self, name: &str, location: &Location) {
+        self.define_value_in_header(name, location, None);
+    }
+
+    fn define_value_in_header(&mut self, name: &str, location: &Location, value_location: Option<Location>) {
         let name = self.intern_str(name);
-        let seen = self.header_definitions.iter().any(|(defined, at)| {
+        let seen = self.header_definitions.iter().any(|(defined, at, _)| {
             *defined == name && at.absolute_start == location.absolute_start
         });
         if !seen {
-            self.header_definitions.push((name, location.clone()));
+            self.header_definitions.push((name, location.clone(), value_location));
         }
     }
 
