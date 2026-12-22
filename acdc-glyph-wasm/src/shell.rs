@@ -25,7 +25,7 @@ pub struct ShellParams {
     pub lang: bool,
     /// An ordered list's `{start}`.
     pub start: bool,
-    /// A heading's level, 2 to 6 (`==` .. `======`).
+    /// A heading's level, 2 to 6 (`==` .. `======`); an ordered list's, 1 to 5 (`.` .. `.....`).
     pub level: Option<u8>,
     /// An admonition's type: `note`, `tip`, `important`, `warning`, `caution`.
     #[serde(rename = "type")]
@@ -110,7 +110,13 @@ fn source_of(kind: &str, p: &ShellParams, v: &Values) -> Result<String, String> 
             format!("{}{} {text}", attrs("", &[]), "=".repeat(usize::from(level)))
         }
         "ulist" => format!("{}* {text}", header("", &[])),
-        "olist" => format!("{}. {text}", header("", &if p.start { vec![format!("start={}", v.start)] } else { vec![] })),
+        "olist" => {
+            let level = p.level.unwrap_or(1);
+            if !(1..=5).contains(&level) {
+                return Err(format!("an ordered list's level is 1 to 5, not {level}"));
+            }
+            format!("{}{} {text}", header("", &if p.start { vec![format!("start={}", v.start)] } else { vec![] }), ".".repeat(usize::from(level)))
+        }
         "checklist" => format!("{}* [ ] {text}", header("", &[])),
         "quote" => format!("{}____\n{text}.\n____", header("", &[])),
         "admonition" => {
@@ -331,7 +337,11 @@ mod tests {
         let mut cases = 0;
         let mut wrong = Vec::new();
         for kind in KINDS {
-            let levels: Vec<Option<u8>> = if *kind == "heading" { (2..=6).map(Some).collect() } else { vec![None] };
+            let levels: Vec<Option<u8>> = match *kind {
+                "heading" => (2..=6).map(Some).collect(),
+                "olist" => std::iter::once(None).chain((1..=5).map(Some)).collect(),
+                _ => vec![None],
+            };
             let types: Vec<Option<String>> = if *kind == "admonition" { ["note", "tip", "important", "warning", "caution"].map(|t| Some(t.to_string())).to_vec() } else { vec![None] };
             for (values, v) in [("real", &REAL), ("odd", &ODD)] {
                 for level in &levels {
@@ -362,6 +372,7 @@ mod tests {
     fn an_unknown_kind_or_value_is_refused() {
         assert!(template("sidebar", &ShellParams::default()).is_err());
         assert!(template("heading", &ShellParams { level: Some(1), ..Default::default() }).is_err());
+        assert!(template("olist", &ShellParams { level: Some(6), ..Default::default() }).is_err());
         assert!(template("admonition", &ShellParams::default()).is_err());
         assert!(template("admonition", &ShellParams { admonition: Some("danger".into()), ..Default::default() }).is_err());
     }
