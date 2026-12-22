@@ -565,6 +565,12 @@ impl<'doc> AttributesRef<'doc> {
         self.metadata()?.attribute_positions.as_deref()?.first_value.as_ref().map(LocationRef::from)
     }
 
+    /// The source span of a named attribute's value, quotes excluded.
+    #[must_use]
+    pub fn value_location(self, name: &str) -> Option<LocationRef<'doc>> {
+        self.metadata()?.attribute_positions.as_deref()?.values.get(name).map(LocationRef::from)
+    }
+
     pub(super) fn metadata(self) -> Option<&'doc BlockMetadata<'doc>> {
         match self.owner {
             Owner::Header(node) => Some(&node.metadata),
@@ -672,7 +678,9 @@ impl<'doc> AttributesRef<'doc> {
         }
     }
 
-    pub(super) fn id(self) -> Option<ElementIdRef<'doc>> {
+    /// The element's written id.
+    #[must_use]
+    pub fn id(self) -> Option<ElementIdRef<'doc>> {
         match self.owner {
             Owner::Raw(node) => node
                 .metadata
