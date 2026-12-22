@@ -367,6 +367,25 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                             writeln!(self.writer, "</div>")?;
                         }
                     }
+                } else if data.style() == Some("abstract") {
+                    // asciidoctor's html5 convert_open: an abstract is a quote.
+                    write_block_div_open(
+                        &mut self.writer,
+                        Some(data.attributes()),
+                        "quoteblock abstract",
+                    )?;
+                    self.render_title_content(
+                        traversal,
+                        data.title(),
+                        "<div class=\"title\">",
+                        "</div>\n",
+                    )?;
+                    writeln!(self.writer, "<blockquote>")?;
+                    for nested_block in data.blocks() {
+                        traversal.visit_block(self, nested_block)?;
+                    }
+                    writeln!(self.writer, "</blockquote>")?;
+                    writeln!(self.writer, "</div>")?;
                 } else {
                     write_block_div_open(&mut self.writer, Some(data.attributes()), "openblock")?;
                     self.render_captioned_title_with_wrapper(

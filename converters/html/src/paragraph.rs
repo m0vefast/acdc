@@ -106,6 +106,25 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             return self.render_example_paragraph(traversal, data);
         }
 
+        if data.style() == Some("open") && self.converter.variant() != HtmlVariant::Semantic {
+            let class = build_class("openblock", data.roles().iter());
+            write!(self.writer, "<div")?;
+            write_element_id(&mut self.writer, data.id())?;
+            writeln!(self.writer, " class=\"{class}\">")?;
+            self.render_title_content(
+                traversal,
+                data.title(),
+                "<div class=\"title\">",
+                "</div>\n",
+            )?;
+            writeln!(self.writer, "<div class=\"content\">")?;
+            self.visit_content(traversal, data.content())?;
+            writeln!(self.writer)?;
+            writeln!(self.writer, "</div>")?;
+            writeln!(self.writer, "</div>")?;
+            return Ok(());
+        }
+
         if let Some(style) = data.style() {
             // Check if this paragraph should be rendered as a quote block
             if style == "quote" {

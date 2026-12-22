@@ -1856,6 +1856,32 @@ This is a paragraph.
     // Content Security Policy (:csp:) tests
     // ─────────────────────────────────────────────────────────────────────────
 
+    #[test]
+    fn an_open_block_is_drawn_as_asciidoctor_draws_its_style() -> Result<(), Box<dyn StdError>> {
+        let quoted = |attrs: &str, title: &str, body: &str| {
+            format!("<div{attrs}>\n{title}<blockquote>\n{body}\n</blockquote>\n</div>\n")
+        };
+        let open = |attrs: &str, title: &str, body: &str| {
+            format!("<div{attrs}>\n{title}<div class=\"content\">\n{body}\n</div>\n</div>\n")
+        };
+        let para = "<div class=\"paragraph\">\n<p>x</p>\n</div>";
+        let title = "<div class=\"title\">T</div>\n";
+        // Each answer is `asciidoctor -e` 2.0.26's.
+        let cases = [
+            ("[abstract]\n--\nx\n--\n", quoted(" class=\"quoteblock abstract\"", "", para)),
+            (".T\n[abstract]\n--\nx\n--\n", quoted(" class=\"quoteblock abstract\"", title, para)),
+            ("[abstract#i.r]\n--\nx\n--\n", quoted(" id=\"i\" class=\"quoteblock abstract r\"", "", para)),
+            ("[abstract]\nx\n", quoted(" class=\"quoteblock abstract\"", "", "x")),
+            ("--\nx\n--\n", open(" class=\"openblock\"", "", para)),
+            ("[open]\nx\n", open(" class=\"openblock\"", "", "x")),
+            (".T\n[open#i.r]\nx\n", open(" id=\"i\" class=\"openblock r\"", title, "x")),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(convert(source, true)?, expected, "{source}");
+        }
+        Ok(())
+    }
+
     fn convert(content: &str, embedded: bool) -> Result<String, Box<dyn StdError>> {
         let parsed = parse(content, &ParserOptions::default())?;
         let doc = parsed.document();
