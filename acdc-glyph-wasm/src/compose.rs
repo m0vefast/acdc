@@ -64,7 +64,7 @@ pub struct Composed {
     pub header: Option<String>,
     /// The units that are items of one list, which the page draws as one list.
     pub lists: Vec<std::ops::Range<usize>>,
-    /// The units asciidoctor wraps in `#preamble`; `None` when it draws none.
+    /// The units asciidoctor wraps in `#preamble`, from the first it draws; `None` when it draws none.
     pub preamble: Option<std::ops::Range<usize>>,
     pub warnings: Vec<WarningJson>,
     /// What a whole parse answers beside its tree (`document_fields`).
@@ -528,10 +528,10 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let preamble = {
         let blocks: Vec<_> = parsed.document().blocks().collect();
         let first_section = blocks.iter().position(|block| matches!(block.kind(), acdc_parser::ast::BlockKind::Section(_)));
-        let drawn = |block: &acdc_parser::ast::BlockRef<'_>| !matches!(block.kind(), acdc_parser::ast::BlockKind::Comment(_) | acdc_parser::ast::BlockKind::DocumentAttribute(_));
         match first_section {
-            Some(index) if parsed.document().header().is_some() && blocks[..index].iter().any(drawn) => {
-                Some(0..seen.iter().position(|unit| unit.heading).ok_or("a section the units hold no heading of")?)
+            // Each block before the first drawn one is a unit of its own: lists alone make more.
+            Some(index) if parsed.document().header().is_some() && let Some(first) = blocks[..index].iter().position(|block| block.is_drawn()) => {
+                Some(first..seen.iter().position(|unit| unit.heading).ok_or("a section the units hold no heading of")?)
             }
             _ => None,
         }
@@ -3111,10 +3111,15 @@ mod tests {
     /// attribute entry.
     #[test]
     fn the_preamble_is_the_units_before_the_first_section() -> TestResult {
-        let cases: [(&str, Option<std::ops::Range<usize>>); 7] = [
+        let cases: [(&str, Option<std::ops::Range<usize>>); 11] = [
             ("= T\n\nIntro.\n\n== S\n\nBody.\n", Some(0..1)),
             ("= T\n\nOne.\n\n* a\n* b\n\n== S\n\nBody.\n", Some(0..3)),
-            ("= T\n\n// c\n\nIntro.\n\n== S\n", Some(0..2)),
+            // It starts at what is drawn first: a comment or an attribute entry above draws nothing.
+            ("= T\n\n// c\n\nIntro.\n\n== S\n", Some(1..2)),
+            ("= T\n\n////\nc\n////\n\nIntro.\n\n== S\n", Some(1..2)),
+            ("= T\n\n:a: b\n\nIntro.\n\n== S\n", Some(1..2)),
+            ("= T\n\n// c\n\n:a: b\n\n////\nd\n////\n\nIntro.\n\n// e\n\nMore.\n\n== S\n", Some(3..6)),
+            ("= T\n:toc: macro\n\n// c\n\ntoc::[]\n\nIntro.\n\n== S\n", Some(1..3)),
             ("Intro.\n\n== S\n\nBody.\n", None),
             ("= T\n\nIntro.\n\nMore.\n", None),
             ("= T\n\n// only a comment\n\n== S\n\nBody.\n", None),

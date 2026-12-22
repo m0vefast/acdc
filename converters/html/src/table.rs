@@ -143,12 +143,7 @@ fn render_cell_blocks<'a, W: Write>(
     // paragraph boundaries even when the variant omits table paragraph classes.
     let has_multiple_blocks = cell
         .blocks()
-        .filter(|block| {
-            !matches!(
-                block.kind(),
-                BlockKind::Comment(_) | BlockKind::DocumentAttribute(_)
-            )
-        })
+        .filter(|block| block.is_drawn())
         .take(2)
         .count()
         == 2;

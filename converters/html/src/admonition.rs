@@ -3,7 +3,7 @@ use std::io::Write;
 use acdc_converters_core::TraversalContext;
 use acdc_parser::{
     AdmonitionVariant,
-    ast::{AdmonitionRef, AttributeValueRef, BlockKind},
+    ast::{AdmonitionRef, AttributeValueRef},
 };
 
 use crate::{Error, HtmlVariant, HtmlVisitor, build_class, write_element_id};
@@ -153,38 +153,23 @@ fn render_admonition_body<'a, W: Write>(
     admon: AdmonitionRef<'a>,
     semantic: bool,
 ) -> Result<(), Error> {
-    let mut blocks = admon.blocks().peekable();
-    let Some(first) = blocks.next() else {
-        return Ok(());
-    };
-    if let BlockKind::Paragraph(paragraph) = first.kind()
-        && blocks.peek().is_none()
-    {
+    // A paragraph that is the admonition (`NOTE: text`): its text, with no block around it.
+    if let (Some(paragraph), Some(first)) = (admon.simple_paragraph(), admon.blocks().next()) {
         let markers = visitor.glyph_markers;
         if markers {
             crate::glyph_markers::open_block(visitor.writer_mut(), "Paragraph", Some(&first.kind()), first.location())?;
         }
-        if admon.simple_paragraph().is_some() && !semantic {
-            visitor.visit_content(traversal, paragraph.content())?;
-            writeln!(visitor.writer_mut())?;
-        } else {
-            if !semantic {
-                writeln!(visitor.writer_mut(), "<div class=\"paragraph\">")?;
-            }
+        if semantic {
             write!(visitor.writer_mut(), "<p>")?;
-            visitor.visit_content(traversal, paragraph.content())?;
-            writeln!(visitor.writer_mut(), "</p>")?;
-            if !semantic {
-                writeln!(visitor.writer_mut(), "</div>")?;
-            }
         }
+        visitor.visit_content(traversal, paragraph.content())?;
+        writeln!(visitor.writer_mut(), "{}", if semantic { "</p>" } else { "" })?;
         if markers {
             crate::glyph_markers::close_block(visitor.writer_mut())?;
         }
-        Ok(())
-    } else {
-        traversal.visit_blocks(visitor, std::iter::once(first).chain(blocks))
+        return Ok(());
     }
+    traversal.visit_blocks(visitor, admon.blocks())
 }
 
 impl<'a, W: Write> HtmlVisitor<'a, '_, W> {

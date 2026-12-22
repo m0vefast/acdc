@@ -367,7 +367,8 @@ mod tests {
                 ),
                 (
                     r#"[#quoted.role]"`*nested*`" and [#single]'`_text_`'."#,
-                    "“nested” and ‘text’.",
+                    // asciidoctor turns the quote into `&#8216;` first; `_` after a `;` opens nothing.
+                    if mode == acdc_parser::CompatibilityMode::Asciidoctor { "“nested” and ‘_text_’." } else { "“nested” and ‘text’." },
                 ),
                 (
                     "[subs=none]\n\"`literal`\" and '`literal`'.",

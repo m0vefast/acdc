@@ -1856,6 +1856,37 @@ This is a paragraph.
     // Content Security Policy (:csp:) tests
     // ─────────────────────────────────────────────────────────────────────────
 
+    /// What draws nothing makes no preamble: a comment, in either form, or an attribute entry.
+    #[test]
+    fn a_preamble_needs_a_block_that_is_drawn() -> Result<(), Box<dyn StdError>> {
+        for (above, drawn) in [("// c", false), ("////\nc\n////", false), (":a: b", false), ("// c\n\n////\nc\n////\n\n:a: b", false), ("x", true), ("////\nc\n////\n\nx", true)] {
+            let html = convert(&format!("= T\n\n{above}\n\n== S\n\ny\n"), false)?;
+            assert_eq!(html.contains("<div id=\"preamble\">"), drawn, "{above:?}\n{html}");
+        }
+        Ok(())
+    }
+
+    /// asciidoctor's admonition holds its blocks as they stand anywhere: a delimited one's only
+    /// paragraph keeps its title, its id, its roles and its style (2.0.26, each row).
+    #[test]
+    fn an_admonition_draws_its_only_paragraph_as_the_page_does() -> Result<(), Box<dyn StdError>> {
+        let styles = ["", "quote", "sidebar", "verse", "listing", "literal", "abstract", "example", "open"];
+        for style in styles {
+            for (name, before) in [("bare", String::new()), ("titled", ".T\n".to_string())] {
+                for attributes in ["", "#i", ".lead", "#i.lead.b", "%hardbreaks"] {
+                    let line = if style.is_empty() && attributes.is_empty() { String::new() } else { format!("[{style}{attributes}]\n") };
+                    let block = format!("{before}{line}x\ny\n");
+                    let own = convert(&block, true)?;
+                    let html = convert(&format!("[NOTE]\n====\n{block}====\n"), true)?;
+                    assert!(html.contains(&format!("<td class=\"content\">\n{own}</td>")), "{name} [{style}{attributes}]\nalone:\n{own}\nin the note:\n{html}");
+                }
+            }
+        }
+        // A paragraph that is the admonition holds its text bare.
+        assert!(convert("NOTE: x\n", true)?.contains("<td class=\"content\">\nx\n</td>"));
+        Ok(())
+    }
+
     #[test]
     fn an_open_block_is_drawn_as_asciidoctor_draws_its_style() -> Result<(), Box<dyn StdError>> {
         let quoted = |attrs: &str, title: &str, body: &str| {

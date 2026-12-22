@@ -35,12 +35,7 @@ pub trait DocumentVisitor<'doc>: BlockVisitor<'doc> {
                 .position(|block| matches!(block.kind(), BlockKind::Section(_)));
             let emit_preamble = document.header().is_some()
                 && first_section.is_some_and(|index| {
-                    document.blocks().take(index).any(|block| {
-                        !matches!(
-                            block.kind(),
-                            BlockKind::Comment(_) | BlockKind::DocumentAttribute(_)
-                        )
-                    })
+                    document.blocks().take(index).any(|block| block.is_drawn())
                 });
             if emit_preamble {
                 self.visit_preamble_start(context, document)?;

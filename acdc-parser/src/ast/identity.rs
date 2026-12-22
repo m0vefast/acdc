@@ -8,6 +8,16 @@ use super::{
 };
 
 impl<'doc> BlockRef<'doc> {
+    /// Whether a page draws anything for the block: not for a comment, in either form, nor for an
+    /// attribute entry.
+    #[must_use]
+    pub fn is_drawn(self) -> bool {
+        !matches!(
+            self.kind(),
+            BlockKind::Comment(_) | BlockKind::DelimitedComment(_) | BlockKind::DocumentAttribute(_)
+        )
+    }
+
     /// The retained title, including a present empty title. Owners without titles
     /// return `None`; captions and inline tooltips are separate.
     #[must_use]
