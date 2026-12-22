@@ -113,7 +113,7 @@
 
 #text("Unfinished passthrough: pass:m[")#text("link:https://example.org")#text("[Label\\] after.")
 
-#text("Escaped passthrough: ")#text("pass:m[link:https://example.org[Label\\]]")#text(".")
+#text("Escaped passthrough: pass:m[")#link("https://example.org")[#text("Label")#text("]")]#text(".")
 
 #text("Macros disabled inside: ")#text("link:https://example.org[Label")#text("]")#text(".")
 

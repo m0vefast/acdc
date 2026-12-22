@@ -1633,26 +1633,11 @@
             {
               "name": "text",
               "type": "string",
-              "value": "S24 ",
+              "value": "S24 pass:[before ",
               "location": [
                 {
                   "line": 66,
                   "col": 1
-                },
-                {
-                  "line": 66,
-                  "col": 4
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "pass:[before ",
-              "location": [
-                {
-                  "line": 66,
-                  "col": 5
                 },
                 {
                   "line": 66,
@@ -1681,26 +1666,11 @@
             {
               "name": "text",
               "type": "string",
-              "value": " after]",
+              "value": " after].",
               "location": [
                 {
                   "line": 66,
                   "col": 27
-                },
-                {
-                  "line": 66,
-                  "col": 33
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": ".",
-              "location": [
-                {
-                  "line": 66,
-                  "col": 34
                 },
                 {
                   "line": 66,
@@ -1727,26 +1697,11 @@
             {
               "name": "text",
               "type": "string",
-              "value": "S25 ",
+              "value": "S25 pass:[before '",
               "location": [
                 {
                   "line": 68,
                   "col": 1
-                },
-                {
-                  "line": 68,
-                  "col": 4
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": "pass:[before '",
-              "location": [
-                {
-                  "line": 68,
-                  "col": 5
                 },
                 {
                   "line": 68,
@@ -1775,26 +1730,11 @@
             {
               "name": "text",
               "type": "string",
-              "value": "' after]",
+              "value": "' after].",
               "location": [
                 {
                   "line": 68,
                   "col": 28
-                },
-                {
-                  "line": 68,
-                  "col": 35
-                }
-              ]
-            },
-            {
-              "name": "text",
-              "type": "string",
-              "value": ".",
-              "location": [
-                {
-                  "line": 68,
-                  "col": 36
                 },
                 {
                   "line": 68,

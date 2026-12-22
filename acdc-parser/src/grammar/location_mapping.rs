@@ -248,7 +248,7 @@ const PLACEHOLDER_MARKER: &str = "���";
 fn contains_passthrough_placeholders(content: &str, processed: &ProcessedContent<'_>) -> bool {
     !processed.passthroughs.is_empty()
         && content.contains(PLACEHOLDER_MARKER)
-        && processed.passthroughs.iter().enumerate().any(|(index, _)| {
+        && processed.numbered_passthroughs().any(|(index, _)| {
             let placeholder = format!("���{index}���");
             content.contains(&placeholder)
         })
@@ -442,7 +442,7 @@ fn restore_reference_label_passthroughs<'a>(
     processed: &ProcessedContent<'a>,
 ) -> &'a str {
     let mut restored = None;
-    for (index, passthrough) in processed.passthroughs.iter().enumerate() {
+    for (index, passthrough) in processed.numbered_passthroughs() {
         let placeholder = format!("���{index}���");
         let current = restored.as_deref().unwrap_or(label);
         if !current.contains(&placeholder) {

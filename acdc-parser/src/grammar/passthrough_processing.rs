@@ -72,7 +72,7 @@ pub(super) fn process_attribute_placeholder<'a>(
     end: usize,
     state: &ParserState<'a>,
 ) -> Vec<InlineNode<'a>> {
-    let Some(mut pass) = state.attribute_passthroughs.get(index).cloned() else {
+    let Some(mut pass) = state.attribute_passthrough(index).cloned() else {
         return Vec::new();
     };
     pass.location = state.create_location(start, end);
@@ -1674,7 +1674,7 @@ pub(super) fn process_passthrough_placeholders<'a>(
     let mut remaining = content;
 
     // Process each passthrough placeholder in order
-    for (index, passthrough) in processed.passthroughs.iter().enumerate() {
+    for (index, passthrough) in processed.numbered_passthroughs() {
         let placeholder = format!("���{index}���");
 
         if let Some(placeholder_pos) = remaining.find(&placeholder) {
@@ -1761,7 +1761,7 @@ pub(super) fn replace_passthrough_placeholders(
     let mut result: String = content.into();
 
     // Replace each passthrough placeholder with its content
-    for (index, passthrough) in processed.passthroughs.iter().enumerate() {
+    for (index, passthrough) in processed.numbered_passthroughs() {
         let placeholder = format!("���{index}���");
         if let Some(text) = &passthrough.text {
             result = result.replace(&placeholder, text);

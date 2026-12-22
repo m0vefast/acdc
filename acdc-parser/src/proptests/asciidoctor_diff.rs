@@ -1744,6 +1744,108 @@ fn asciidoctor_diff_passthrough_references() {
     differ_named_table("passthrough reference", &table);
 }
 
+/// What a code span can hold beside a passthrough: Asciidoctor takes passthroughs out of the
+/// whole text before it reads any quote (substitutors.rb `extract_passthroughs`), so one can
+/// hold a backtick, or reach from one span into the next.
+const CODE_CONTENTS: &[&str] = &[
+    "a", "+", "++", "+++", "+a+", "++a++", "+++a+++", "a+", "+a", "<n>+", "+<n>", "+`+", "++`++", "+++`+++",
+    "pass:[]", "+pass:[]+", "+pass:c[]+", "pass:[`]", "pass:[+a+]", "pass:[`+a+`]", "`",
+];
+
+/// The places a code span stands in (`@` is its content).
+const CODE_PLACES: &[(&str, &str)] = &[
+    ("constrained", "x `@` y"),
+    ("in parentheses", "x (`@`) y"),
+    ("unconstrained", "x ``@`` y"),
+    ("double curved quotes", "x \"`@`\" y"),
+    ("single curved quotes", "x '`@`' y"),
+    ("code in double curved quotes", "x \"``@``\" y"),
+    ("code in single curved quotes", "x '``@``' y"),
+    ("in bold", "x *`@`* y"),
+    ("bold, no code", "x *@* y"),
+    ("escaped", "x `\\@` y"),
+    ("escaped in bold, no code", "x *\\@* y"),
+    ("beside a reference", "x `{nbsp} @ {nbsp}` y"),
+    ("beside a bold", "x `*b* @` y"),
+];
+
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_passthrough_in_code() {
+    let alone = CODE_PLACES
+        .iter()
+        .flat_map(|(place, shape)| CODE_CONTENTS.iter().map(move |c| (format!("{c} {place}"), format!("{}\n", shape.replace('@', c)))));
+    let pairs = CODE_CONTENTS
+        .iter()
+        .flat_map(|a| CODE_CONTENTS.iter().map(move |b| (format!("{a} then {b}"), format!("x `{a}` or `{b}` y\n"))));
+    let cases: Vec<(String, String)> = alone.chain(pairs).collect();
+    let known = |source: &str| {
+        source.contains("`````").then_some(
+            "an unconstrained quote holding its own marker (`*****` too): found 2026-12-22, not decided",
+        )
+    };
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), known(s))).collect();
+    differ_named_table("passthrough in code", &table);
+}
+
+/// Every quote first and last in a curved quote. The curved quote is read before all of them but
+/// strong, and leaves an entity, whose `;` no constrained quote follows.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_quote_at_curved_edge() {
+    const QUOTES: &[&str] = &["*", "`", "_", "#", "**", "``", "__", "##", "^", "~"];
+    const CONTENTS: &[(&str, &str)] = &[("alone", "@"), ("first", "@ b"), ("last", "b @"), ("in strong", "*@*"), ("with a role", "[.r]@")];
+    const PLACES: &[(&str, &str)] = &[
+        ("double", "x \"`@`\" y"),
+        ("single", "x '`@`' y"),
+        ("double in strong", "x *\"`@`\"* y"),
+        ("double in emphasis", "x _\"`@`\"_ y"),
+    ];
+    let mut cases = Vec::new();
+    for quote in QUOTES {
+        for (content, inner) in CONTENTS {
+            for (place, outer) in PLACES {
+                let quoted = inner.replace('@', &format!("{quote}a{quote}"));
+                cases.push((format!("{quote} {content}, {place}"), format!("{}\n", outer.replace('@', &quoted))));
+            }
+        }
+    }
+    // Found 2026-12-22 with this table, each another cause than the edge itself, not decided.
+    let known = |name: &str| {
+        if name.contains(" in ") && (name.ends_with("in emphasis") || name.contains("in strong")) {
+            Some("a curved quote beside a quote's delimiter, or a quote directly in its own kind")
+        } else if name.contains("with a role") {
+            Some("a role before a quote that cannot open there is text")
+        } else {
+            None
+        }
+    };
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), known(n))).collect();
+    differ_named_table("quote at a curved edge", &table);
+}
+
+/// A reference in a URL, before its text: Asciidoctor's target is any run without a blank or a
+/// bracket (rx.rb `InlineLinkRx`), a reference that names nothing included.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_reference_in_url() {
+    const TARGETS: &[&str] = &["{m}", "a{m}/b.css", "v{m}.x/a", "{m}/{m}", "{p}/a", "a/{p}/{m}", "a{b", "a}b", "a|b", "a^b", "é", "中文", "中文/a", "a}", "a|"];
+    const PLACES: &[(&str, &str)] = &[
+        ("URL macro", "x https://a.b/@[t] y"),
+        ("URL macro without text", "x https://a.b/@[] y"),
+        ("link macro", "x link:https://a.b/@[t] y"),
+        ("bare URL", "x https://a.b/@ y"),
+        ("bare URL in parentheses", "x (https://a.b/@) y"),
+        ("URL in angle brackets", "x <https://a.b/@> y"),
+    ];
+    let cases: Vec<(String, String)> = PLACES
+        .iter()
+        .flat_map(|(place, shape)| TARGETS.iter().map(move |t| (format!("{t} in {place}"), format!(":p: v\n\n{}\n", shape.replace('@', t)))))
+        .collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    differ_named_table("reference in a URL", &table);
+}
+
 /// Each reference acdc substituted is drawn as nodes standing on its whole span: a node meeting
 /// the span holds it whole or is it exactly. Returns the references checked and the breaks found.
 fn references_drawn_whole(cases: &[(&str, &str, Option<&str>)]) -> (usize, Vec<String>) {

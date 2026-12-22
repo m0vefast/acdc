@@ -1521,7 +1521,7 @@
         {
           "name": "text",
           "type": "string",
-          "value": "Escaped passthrough: ",
+          "value": "Escaped passthrough: pass:m[",
           "location": [
             {
               "line": 41,
@@ -1529,18 +1529,57 @@
             },
             {
               "line": 41,
-              "col": 21
+              "col": 29
             }
           ]
         },
         {
-          "name": "text",
-          "type": "string",
-          "value": "pass:m[link:https://example.org[Label\\]]",
+          "name": "ref",
+          "type": "inline",
+          "variant": "link",
+          "target": {
+            "type": "url",
+            "value": "https://example.org"
+          },
+          "inlines": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "Label",
+              "location": [
+                {
+                  "line": 41,
+                  "col": 55
+                },
+                {
+                  "line": 41,
+                  "col": 59
+                }
+              ]
+            },
+            {
+              "name": "raw",
+              "type": "string",
+              "value": "]",
+              "substitutions": [
+                "special_chars"
+              ],
+              "location": [
+                {
+                  "line": 41,
+                  "col": 60
+                },
+                {
+                  "line": 41,
+                  "col": 61
+                }
+              ]
+            }
+          ],
           "location": [
             {
               "line": 41,
-              "col": 22
+              "col": 30
             },
             {
               "line": 41,

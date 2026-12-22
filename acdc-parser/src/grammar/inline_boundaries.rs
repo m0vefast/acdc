@@ -51,8 +51,19 @@ impl super::ParserState<'_> {
     /// A constrained quote's opening at `pos`, judged where quotes run. In Asciidoctor mode,
     /// special characters replaced before quotes leave `<` `>` `&` as entities ending in `;`,
     /// which no constrained quote follows (asciidoctor `QuoteSubs`, `(^|[^\p{Word};:}])`).
+    ///
+    /// A curved quote is an entity too once it is read, before every quote but strong
+    /// (asciidoctor.rb `QUOTE_SUBS`).
     pub(super) fn quote_opening(&self, pos: usize, marker: u8) -> bool {
-        let escaped = self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
+        let asciidoctor = self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor;
+        if asciidoctor
+            && pos == 0
+            && marker != b'*'
+            && matches!(self.outer_constrained_delimiter, Some(b'"' | b'\''))
+        {
+            return false;
+        }
+        let escaped = asciidoctor
             && self
                 .inline_ctx
                 .substitutions

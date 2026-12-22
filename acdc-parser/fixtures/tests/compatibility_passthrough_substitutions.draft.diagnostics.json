@@ -1,4 +1,40 @@
 {
-  "recovery": null,
-  "warnings": []
+  "recovery": {
+    "location": {
+      "absolute_end": 819,
+      "absolute_start": 804,
+      "file": "compatibility_passthrough_substitutions.adoc",
+      "location": [
+        {
+          "col": 13,
+          "line": 30
+        },
+        {
+          "col": 28,
+          "line": 30
+        }
+      ]
+    },
+    "message": "inline passthrough escaping after formatting or macros requires backend markup; value retained literally"
+  },
+  "warnings": [
+    {
+      "location": {
+        "absolute_end": 819,
+        "absolute_start": 804,
+        "file": "compatibility_passthrough_substitutions.adoc",
+        "location": [
+          {
+            "col": 13,
+            "line": 30
+          },
+          {
+            "col": 28,
+            "line": 30
+          }
+        ]
+      },
+      "message": "inline passthrough escaping after formatting or macros requires backend markup; value retained literally"
+    }
+  ]
 }

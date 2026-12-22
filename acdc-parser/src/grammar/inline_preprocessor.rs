@@ -60,6 +60,10 @@ pub(crate) struct InlinePreprocessorParserState<'a> {
     /// Whether macro substitutions are enabled for this block.
     /// When `false`, `pass:[]` macros are not extracted by the preprocessor.
     macros_enabled: bool,
+    /// Whether the text's passthroughs were already taken out (`ParserState::next_passthrough`).
+    passthroughs_taken: bool,
+    /// The placeholder number of the first passthrough this state takes.
+    pub(super) first_passthrough: usize,
     /// Whether attribute substitutions are enabled in the current context.
     /// When `false`, `{attribute}` references are not expanded by the preprocessor.
     pub(crate) attributes_enabled: Cell<bool>,
@@ -111,12 +115,42 @@ impl<'a> InlinePreprocessorParserState<'a> {
             substring_start_offset: Cell::new(start.unwrap_or(0)),
             warnings: RefCell::default(),
             macros_enabled,
+            passthroughs_taken: false,
+            first_passthrough: 0,
             attributes_enabled: Cell::new(attributes_enabled),
             defer_monospace: true,
             attribute_value_ranges: Vec::new(),
             counters,
             fault: Cell::new(None),
         }
+    }
+
+    /// Read text whose passthroughs were already taken out: `next` is the number its next
+    /// placeholder takes.
+    pub(super) fn after_passthroughs(&mut self, next: usize) {
+        self.passthroughs_taken = true;
+        self.first_passthrough = next;
+        self.pass_found_count.set(next);
+    }
+
+    fn takes_passthroughs(&self) -> bool {
+        self.macros_enabled && !self.passthroughs_taken
+    }
+
+    /// A code span read later, once quotes are: its passthroughs are taken out now, with those
+    /// of the text around it, and its references stay as written.
+    fn preprocess_deferred_code(
+        &self,
+        code: &'a str,
+        document_attributes: &DocumentAttributes<'a>,
+    ) -> Result<String, &'static str> {
+        self.take_deferred_counters(code, document_attributes);
+        let end = self.get_offset() + code.len();
+        let saved_attributes = self.attributes_enabled.replace(false);
+        let result = inline_preprocessing::deferred_code(code, document_attributes, self);
+        self.attributes_enabled.set(saved_attributes);
+        self.current_offset.set(end);
+        result.map_err(|_| "could not take the passthroughs of a code span")
     }
 
     /// Create a new state with all substitutions enabled (macros + attributes).
@@ -207,6 +241,8 @@ impl<'a> InlinePreprocessorParserState<'a> {
             substring_start_offset: Cell::new(start),
             warnings: RefCell::default(),
             macros_enabled: self.macros_enabled,
+            passthroughs_taken: self.passthroughs_taken,
+            first_passthrough: 0,
             attributes_enabled: Cell::new(self.attributes_enabled.get()),
             defer_monospace: false,
             attribute_value_ranges: self.attribute_value_ranges.clone(),
@@ -359,8 +395,33 @@ impl<'a> InlinePreprocessorParserState<'a> {
         let expanded = if extract_single_passthroughs {
             self.extract_single_passthroughs(source, source_start, document_attributes)
         } else {
+            // The passthroughs a `+…+` holds were taken out before its escape is read.
+            let held = constrained_passthrough_end(source, 0, true)
+                .map(|(_, held)| held)
+                .unwrap_or_default();
             let mut output = String::with_capacity(source.len());
-            self.append_unprotected_text(&mut output, source, source_start, document_attributes);
+            let mut part_start = 0;
+            for range in held {
+                self.append_unprotected_text(
+                    &mut output,
+                    &source[part_start..range.start],
+                    source_start + part_start,
+                    document_attributes,
+                );
+                output.push_str(&self.take_held_passthrough(
+                    &source[range.clone()],
+                    source_start + range.start,
+                    document_attributes,
+                ));
+                part_start = range.end;
+            }
+            self.append_unprotected_text(
+                &mut output,
+                &source[part_start..],
+                source_start + part_start,
+                document_attributes,
+            );
+            self.current_offset.set(escape_start);
             output
         };
 
@@ -372,6 +433,73 @@ impl<'a> InlinePreprocessorParserState<'a> {
         );
         self.advance_by(source.len() + 1);
         expanded
+    }
+
+    /// Take out the `+…+` that is `source`, at `start`. The passthroughs it holds keep their
+    /// own substitutions, so its text is taken in the parts around them.
+    fn take_single_passthrough(
+        &self,
+        source: &'a str,
+        start: usize,
+        held: &[Range<usize>],
+        document_attributes: &DocumentAttributes<'a>,
+    ) -> String {
+        let mut output = String::new();
+        let mut part_start = 0;
+        for range in held {
+            output.push_str(&self.take_single_part(source, start, part_start..range.start));
+            output.push_str(&self.take_held_passthrough(
+                &source[range.clone()],
+                start + range.start,
+                document_attributes,
+            ));
+            part_start = range.end;
+        }
+        output.push_str(&self.take_single_part(source, start, part_start..source.len()));
+        output
+    }
+
+    /// Take out the passthrough that is `source`, at `start`, held by a `+…+`.
+    fn take_held_passthrough(
+        &self,
+        source: &'a str,
+        start: usize,
+        document_attributes: &DocumentAttributes<'a>,
+    ) -> String {
+        self.current_offset.set(start);
+        inline_preprocessing::whole_passthrough(source, document_attributes, self).unwrap_or_else(
+            |_| {
+                self.fault
+                    .set(Some("could not take a passthrough inside another"));
+                String::new()
+            },
+        )
+    }
+
+    /// One part of a `+…+`; the first and the last hold its pluses.
+    fn take_single_part(&self, source: &'a str, start: usize, part: Range<usize>) -> String {
+        if part.is_empty() {
+            return String::new();
+        }
+        let text = &source[part.start.max(1)..part.end.min(source.len() - 1)];
+        let location = self.location_from_offsets(start + part.start, start + part.end);
+        let number = self.pass_found_count.get();
+        let placeholder = format!("���{number}���");
+        self.source_map.borrow_mut().add_replacement(
+            location.absolute_start,
+            location.absolute_end,
+            placeholder.len(),
+            ProcessedKind::Passthrough,
+        );
+        self.passthroughs.borrow_mut().push(Passthrough {
+            attribute_fragments: Box::default(),
+            text: Some(text),
+            substitutions: vec![Substitution::SpecialChars],
+            location,
+            kind: PassthroughKind::Single,
+        });
+        self.pass_found_count.set(number + 1);
+        placeholder
     }
 
     fn extract_single_passthroughs(
@@ -398,7 +526,7 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 continue;
             }
 
-            let Some(end) = constrained_passthrough_end(source, start) else {
+            let Some((end, held)) = constrained_passthrough_end(source, start, false) else {
                 search_from = start + 1;
                 continue;
             };
@@ -410,27 +538,16 @@ impl<'a> InlinePreprocessorParserState<'a> {
                 document_attributes,
             );
 
-            let content = &source[start + 1..end];
-            let location = self.location_from_offsets(source_start + start, source_start + end + 1);
-            self.passthroughs.borrow_mut().push(Passthrough {
-                attribute_fragments: Box::default(),
-                text: Some(content),
-                substitutions: vec![Substitution::SpecialChars],
-                location: location.clone(),
-                kind: PassthroughKind::Single,
-            });
-            let placeholder = format!(
-                "\u{FFFD}\u{FFFD}\u{FFFD}{}\u{FFFD}\u{FFFD}\u{FFFD}",
-                self.pass_found_count.get()
-            );
-            self.source_map.borrow_mut().add_replacement(
-                location.absolute_start,
-                location.absolute_end,
-                placeholder.len(),
-                ProcessedKind::Passthrough,
-            );
-            self.pass_found_count.set(self.pass_found_count.get() + 1);
-            output.push_str(&placeholder);
+            let held: Vec<_> = held
+                .into_iter()
+                .map(|range| range.start - start..range.end - start)
+                .collect();
+            output.push_str(&self.take_single_passthrough(
+                &source[start..=end],
+                source_start + start,
+                &held,
+                document_attributes,
+            ));
 
             copied_until = end + 1;
             search_from = copied_until;
@@ -629,8 +746,17 @@ impl<'a> InlinePreprocessorParserState<'a> {
 pub(crate) struct ProcessedContent<'a> {
     pub(crate) text: Cow<'a, str>,
     pub(crate) passthroughs: Vec<Passthrough<'a>>,
+    /// The placeholder number of the first of `passthroughs`.
+    pub(super) first_passthrough: usize,
     pub(super) source_map: SourceMap,
     pub(super) attribute_substitutions: crate::model::substitution::SubstitutionPlan,
+}
+
+impl<'a> ProcessedContent<'a> {
+    /// Each passthrough with the number its placeholder in `text` carries.
+    pub(super) fn numbered_passthroughs(&self) -> impl Iterator<Item = (usize, &Passthrough<'a>)> {
+        (self.first_passthrough..).zip(&self.passthroughs)
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -52,7 +52,9 @@ Unescaped inner closing bracket: link:https://example.org[Label].
 .sp
 Unfinished passthrough: pass:m[link:https://example.org[Label\e] after.
 .sp
-Escaped passthrough: pass:m[link:https://example.org[Label\e]]\&.
+Escaped passthrough: pass:m[\c
+.URL "https://example.org" "Label]" "\fR\c"
+\&.
 .sp
 Macros disabled inside: link:https://example.org[Label]\&.
 .sp

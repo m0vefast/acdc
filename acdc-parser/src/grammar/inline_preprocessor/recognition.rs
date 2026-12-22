@@ -1,4 +1,6 @@
-//! Find the boundaries of single-plus passthroughs.
+//! Find the boundaries of inline passthroughs.
+
+use std::ops::Range;
 
 use regex_syntax::is_word_character;
 
@@ -8,25 +10,84 @@ pub(super) fn constrained_passthrough_start(previous: Option<char>) -> bool {
     })
 }
 
-pub(super) fn constrained_passthrough_end(source: &str, start: usize) -> Option<usize> {
+/// Where the `+++…+++`, `++…++` or `pass:…[…]` that starts at `start` ends (rx.rb
+/// `InlinePassMacroRx`). An escaped closing bracket belongs to a macro's content.
+pub(super) fn macro_passthrough_end(source: &str, start: usize) -> Option<usize> {
+    let rest = &source[start..];
+    if let Some(list) = rest.strip_prefix("pass:") {
+        let named = list
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b','))
+            .count();
+        let names = &list[..named];
+        if !names.is_empty() && names.split(',').any(str::is_empty) {
+            return None;
+        }
+        let content = list[named..].strip_prefix('[')?;
+        let mut escaped = false;
+        let close = content.bytes().position(|byte| {
+            let closes = byte == b']' && !escaped;
+            escaped = byte == b'\\';
+            closes
+        })?;
+        return Some(start + "pass:[]".len() + named + close);
+    }
+    if let Some(length) = rest
+        .strip_prefix("+++")
+        .and_then(|content| content.find("+++"))
+        && length > 0
+    {
+        return Some(start + length + 6);
+    }
+    rest.strip_prefix("++")?
+        .find("++")
+        .map(|length| start + length + 4)
+}
+
+/// The closing plus of the `+…+` opening at `start`, and the passthroughs it holds: those are
+/// taken out first, so none of their characters closes it (substitutors.rb
+/// `extract_passthroughs`). `holds` is false in the text of an escaped passthrough, which holds none.
+pub(super) fn constrained_passthrough_end(
+    source: &str,
+    start: usize,
+    holds: bool,
+) -> Option<(usize, Vec<Range<usize>>)> {
     let content_start = start + 1;
-    let first = source[content_start..].chars().next()?;
     // These content edges exclude ASCII whitespace, including VT/FF, but accept NBSP.
-    if matches!(first, ' ' | '\t'..='\r') {
+    let blank = |character: char| matches!(character, ' ' | '\t'..='\r');
+    if blank(source[content_start..].chars().next()?) {
         return None;
     }
 
-    for (relative_end, character) in source[content_start..].char_indices() {
-        if character != '+' || relative_end == 0 {
-            continue;
+    let mut held = Vec::new();
+    let mut position = content_start;
+    // An escaped passthrough is text, its own pluses included.
+    let mut escaped_until = content_start;
+    while let Some(character) = source[position..].chars().next() {
+        let macro_end = (holds
+            && position >= escaped_until && matches!(character, '+' | 'p'))
+            .then(|| macro_passthrough_end(source, position))
+            .flatten();
+        if let Some(end) = macro_end {
+            if source[..position].ends_with('\\') {
+                escaped_until = end;
+            } else {
+                held.push(position..end);
+                position = end;
+                continue;
+            }
         }
-        let end = content_start + relative_end;
-        let last = source[content_start..end].chars().next_back()?;
-        let next = source[end + 1..].chars().next();
-        if !matches!(last, ' ' | '\t'..='\r') && next.is_none_or(|value| !is_word_character(value))
+        if character == '+'
+            && position > content_start
+            && !source[..position].ends_with(blank)
+            && source[position + 1..].chars().next().is_none_or(|next| {
+                !is_word_character(next)
+                    || (holds && macro_passthrough_end(source, position + 1).is_some())
+            })
         {
-            return Some(end);
+            return Some((position, held));
         }
+        position += character.len_utf8();
     }
     None
 }

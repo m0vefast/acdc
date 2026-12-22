@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     InlinePreprocessorParserState, ProcessedContent, ProcessedKind, code_delimiter_width,
-    recognition::{constrained_passthrough_end, constrained_passthrough_start},
+    recognition::{constrained_passthrough_end, constrained_passthrough_start, macro_passthrough_end},
 };
 
 peg::parser! {
@@ -32,6 +32,7 @@ peg::parser! {
                 Ok(ProcessedContent {
                     text: Cow::Owned(content),
                     passthroughs: take(&mut *state.passthroughs.borrow_mut()),
+                    first_passthrough: state.first_passthrough,
                     source_map,
                     attribute_substitutions: crate::model::substitution::SubstitutionPlan::default(),
                 })
@@ -53,6 +54,15 @@ peg::parser! {
                 }
                 output
             }
+
+        // A code span with only its passthroughs taken out.
+        pub(in crate::grammar::inline_preprocessor) rule deferred_code() -> String
+            = parts:(
+                source:$(kbd_macro_pattern()) { state.advance(source); Cow::Borrowed(source) }
+                / text:escaped_passthrough() { Cow::Owned(text) }
+                / text:passthrough() { Cow::Owned(text) }
+                / source:$([_]) { state.advance(source); Cow::Borrowed(source) }
+            )* { parts.concat() }
 
         // Attribute references and their escapes are formula text in this context.
         rule stem_text() -> &'input str
@@ -104,9 +114,7 @@ peg::parser! {
             = text:$monospace_pattern() {?
                 tracing::debug!(input_len = text.len(), "monospace matched");
                 if state.defer_monospace {
-                    state.take_deferred_counters(text, document_attributes);
-                    state.advance(text);
-                    return Ok(text.into());
+                    return state.preprocess_deferred_code(text, document_attributes);
                 }
 
                 let width = code_delimiter_width(text);
@@ -229,12 +237,11 @@ peg::parser! {
         // lookahead may hide references from the enclosing attribute stage.
         rule check_macros() = {? state.macros_enabled.then_some(()).ok_or("macros disabled") }
 
+        rule check_passthroughs() = {? state.takes_passthroughs().then_some(()).ok_or("no passthroughs to take") }
+
         rule escaped_passthrough() -> String
-            = &"\\" check_macros() expanded:("\\" source:$(pass_macro_pattern()) {
-                let start = state.get_offset();
-                let expanded = state.extract_single_passthroughs(source, start + 1, document_attributes);
-                state.current_offset.set(start + source.len() + 1);
-                format!("\\{expanded}")
+            = &"\\" check_passthroughs() expanded:("\\" source:$(pass_macro_pattern()) {
+                state.expand_escaped_passthrough(source, document_attributes, true)
             }
             / "\\" source:$("+++" (!"+++" [_])+ "+++") {
                 state.expand_escaped_passthrough(source, document_attributes, true)
@@ -247,31 +254,21 @@ peg::parser! {
             }) { expanded }
 
         rule passthrough() -> String = quiet!{
-            &['+' | 'p'] &("+" / "pass:") check_macros() text:(triple_plus_passthrough() / double_plus_passthrough() / single_plus_passthrough() / pass_macro()) { text }
+            &['+' | 'p'] &("+" / "pass:") check_passthroughs() text:(triple_plus_passthrough() / double_plus_passthrough() / single_plus_passthrough() / pass_macro()) { text }
         } / expected!("passthrough parser failed")
 
         rule single_plus_passthrough() -> String
-        = start:position() source:single_plus_pattern(false)
+        = source:single_plus_pattern(false)
         {
-            let content = &source[1..source.len() - 1];
-            let location = state.calculate_location(start, content, 2);
-            state.passthroughs.borrow_mut().push(Passthrough {
-                attribute_fragments: Box::default(),
-                text: Some(content),
-                substitutions: vec![Substitution::SpecialChars],
-                location: location.clone(),
-                kind: PassthroughKind::Single,
-            });
-            let new_content = format!("\u{FFFD}\u{FFFD}\u{FFFD}{}\u{FFFD}\u{FFFD}\u{FFFD}", state.pass_found_count.get());
-            state.source_map.borrow_mut().add_replacement(
-                location.absolute_start,
-                location.absolute_end,
-                new_content.len(),
-                ProcessedKind::Passthrough,
-            );
-            state.pass_found_count.set(state.pass_found_count.get() + 1);
-            new_content
+            let start = state.get_offset();
+            let held = constrained_passthrough_end(source, 0, true).map(|(_, held)| held).unwrap_or_default();
+            let taken = state.take_single_passthrough(source, start, &held, document_attributes);
+            state.current_offset.set(start + source.len());
+            taken
         }
+
+        /// One passthrough that is the whole input.
+        pub(in crate::grammar::inline_preprocessor) rule whole_passthrough() -> String = passthrough()
 
         // `++` around nothing passes nothing through (asciidoctor: `x++++y` is `xy`).
         rule double_plus_passthrough() -> String
@@ -327,7 +324,10 @@ peg::parser! {
         // An escaped closing bracket belongs to the content, even after another
         // backslash. Share this boundary with extraction and its lookaheads.
         rule pass_macro_pattern()
-            = "pass:" (substitution_value() ** ",") "[" ("\\]" / [^']'])* "]"
+            = &"pass:" #{|input, position| match macro_passthrough_end(input, position) {
+                Some(end) => peg::RuleResult::Matched(end, ()),
+                None => peg::RuleResult::Failed,
+            }}
 
         rule substitution_value() -> &'input str
             = $(['a'..='z' | 'A'..='Z' | '0'..='9' | '_']+)
@@ -386,15 +386,18 @@ peg::parser! {
 
         rule monospace_pattern()
             = &"`" (({? (!state.defer_monospace).then_some(()).ok_or("attributes precede quotes") })
-              ("``" (!"``" [_])+ "``" / "`" [^('`' | ' ' | '\t' | '\n')] [^'`']* "`")
+              ("``" (!"``" code_text())+ "``" / "`" !['`' | ' ' | '\t' | '\n'] code_text() (!"`" code_text())* "`")
             / (start:position!()
               {? (!state.input.borrow()[..start].trim_end_matches('`').ends_with('\\'))
                   .then_some(()).ok_or("escaped code delimiter") })
-              ("``" (!"``" [_])+ "``"
+              ("``" (!"``" code_text())+ "``"
               / (start:position!() {? check_constrained_opening_boundary(start, state.input.borrow().as_bytes(), None, b'`')
                   .then_some(()).ok_or("code opening boundary") })
-                "`" ![' ' | '\t'..='\r'] [_]
-                (!monospace_close() [_])* monospace_close()))
+                "`" ![' ' | '\t'..='\r'] code_text()
+                (!monospace_close() code_text())* monospace_close()))
+
+        // A passthrough is taken out before quotes are read, so no backtick in it closes a span.
+        rule code_text() = escaped_passthrough_pattern() / passthrough_pattern(false) / [_]
 
         // Skip invalid closing candidates so passthroughs stay inside the code
         // scope selected by the inline parser. Lookahead uses this same rule.
@@ -420,17 +423,18 @@ peg::parser! {
             {
                 return peg::RuleResult::Failed;
             }
-            match constrained_passthrough_end(input, position) {
-                Some(end) => peg::RuleResult::Matched(end + 1, &input[position..=end]),
+            match constrained_passthrough_end(input, position, true) {
+                Some((end, _)) => peg::RuleResult::Matched(end + 1, &input[position..=end]),
                 None => peg::RuleResult::Failed,
             }
         }} { source }
 
-        rule passthrough_pattern(escaped: bool) = &['+' | 'p'] &("+" / "pass:") check_macros() (
-        "+++" (!("+++") [_])+ "+++" /
-        "++" (!("++") [_])* "++" /
-        single_plus_pattern(escaped) /
-        pass_macro_pattern())
+        rule passthrough_pattern(escaped: bool) = &['+' | 'p'] &("+" / "pass:") check_passthroughs() (
+            #{|input, position| match macro_passthrough_end(input, position) {
+                Some(end) => peg::RuleResult::Matched(end, ()),
+                None => peg::RuleResult::Failed,
+            }}
+            / single_plus_pattern(escaped) {})
 
         rule escaped_passthrough_pattern() = "\\" passthrough_pattern(true)
 

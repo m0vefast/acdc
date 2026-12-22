@@ -110,7 +110,7 @@ fn plain_placeholder_end(state: &ParserState<'_>, start: usize) -> Option<usize>
         .get(..digits)?
         .parse::<usize>()
         .ok()
-        .and_then(|index| state.attribute_passthroughs.get(index))
+        .and_then(|index| state.attribute_passthrough(index))
         && !pass.attribute_fragments.is_empty()
     {
         return None;

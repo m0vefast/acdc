@@ -86,7 +86,7 @@ peg::parser! {
         = {? (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor && !state.attribute_passthroughs.is_empty()).then_some(()).ok_or("literal passthrough prefix") }
         rule attributed_passthrough_index(start: usize) -> usize
         = check_passthrough_attributes() "\u{FFFD}\u{FFFD}\u{FFFD}" index:$(['0'..='9']+) "\u{FFFD}\u{FFFD}\u{FFFD}"
-          {? index.parse::<usize>().ok().filter(|index| state.attribute_passthroughs.get(*index).is_some_and(|pass| matches!(pass.kind, PassthroughKind::Single | PassthroughKind::Double | PassthroughKind::Triple) && (pass.kind != PassthroughKind::Single || check_constrained_opening_boundary(start, state.input.as_bytes(), state.outer_constrained_delimiter, b'+')))).ok_or("plus passthrough") }
+          {? index.parse::<usize>().ok().filter(|index| state.attribute_passthrough(*index).is_some_and(|pass| matches!(pass.kind, PassthroughKind::Single | PassthroughKind::Double | PassthroughKind::Triple) && (pass.kind != PassthroughKind::Single || check_constrained_opening_boundary(start, state.input.as_bytes(), state.outer_constrained_delimiter, b'+')))).ok_or("plus passthrough") }
 
         rule check_passthrough_prefix(start: usize)
         = {? (start == 0 || state.input.as_bytes().get(start - 1) != Some(&b'\\')).then_some(()).ok_or("escaped passthrough prefix") }
@@ -104,7 +104,7 @@ peg::parser! {
 
         rule attributed_passthrough() -> InlineNode<'input>
         = check_macros() check_passthrough_attributes() start:position!() attrs:inline_attributes() check_passthrough_prefix(start) index:attributed_passthrough_index(start) {?
-            let pass = state.attribute_passthroughs.get(index).ok_or("plus passthrough")?;
+            let pass = state.attribute_passthrough(index).ok_or("plus passthrough")?;
             Ok(InlineNode::RawText(Raw {
                 metadata: Some(Box::new(crate::InlineMetadata { roles: if attrs.0.is_empty() { crate::TokenAssignment::default() } else { attrs.0.into() }, id: attrs.1 })),
                 content: pass.text.unwrap_or_default(),
@@ -119,7 +119,7 @@ peg::parser! {
         rule profiled_attribute_match() -> usize
         = "���" index:$(digits()) "���" {?
             index.parse::<usize>().ok().filter(|index| {
-                state.attribute_passthroughs.get(*index).is_some_and(|pass| !pass.attribute_fragments.is_empty())
+                state.attribute_passthrough(*index).is_some_and(|pass| !pass.attribute_fragments.is_empty())
             }).ok_or("not a profiled attribute")
         }
 
@@ -728,7 +728,9 @@ peg::parser! {
         // not activate a wrapper that remains inside the stored attribute value.
         rule check_pass_token()
         = start:position!() {?
-            if let Some((names, _)) = state.input[start..].strip_prefix("pass:").and_then(|tail| tail.split_once('['))
+            if state.next_passthrough.is_some() {
+                Err("passthroughs were already taken out")
+            } else if let Some((names, _)) = state.input[start..].strip_prefix("pass:").and_then(|tail| tail.split_once('['))
                 && (start..start + 6 + names.len()).any(|pos| byte_came_from_attribute(state, pos))
             {
                 Err("passthrough introduced by attribute")
@@ -2234,10 +2236,13 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found curved quotation text inline");
-            let (content, _) = process_inlines_or_err!(
+            let saved_delimiter = state.outer_constrained_delimiter.replace(b'"');
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process curved quotation text content"
-            )?;
+            );
+            state.outer_constrained_delimiter = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::DoubleQuotedSpan(DoubleQuotedSpan {
                 content,
                 role,
@@ -2271,10 +2276,13 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found curved apostrophe text inline");
-            let (content, _) = process_inlines_or_err!(
+            let saved_delimiter = state.outer_constrained_delimiter.replace(b'\'');
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process curved apostrophe text content"
-            )?;
+            );
+            state.outer_constrained_delimiter = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::SingleQuotedSpan(SingleQuotedSpan {
                 content,
                 role,
@@ -2679,7 +2687,14 @@ peg::parser! {
             Ok(Cow::Owned(restore_url_path(processed)))
         }
 
-        rule url_path_char() = passthrough_placeholder() / ['A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '.' | '_' | '~' | ':' | '/' | '?' | '#' | '@' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | '%' | '\\' ]
+        rule url_path_char() = url_char() / ['.' | ':' | '?' | '!' | '\'' | '"' | '(' | ')' | '*' | ',' | ';']
+
+        /// Asciidoctor's target is any run without a blank or a bracket (rx.rb `InlineLinkRx`:
+        /// `[^\s\[\]]+`), a reference that names nothing included. The marks a caller judges
+        /// itself are left out, as is a quote read before macros.
+        rule url_char() = passthrough_placeholder()
+            / !(superscript_text_match()) [^' ' | '\t'..='\r' | '[' | ']' | '<' | '>' | '`' | '\u{FFFD}'
+                | '.' | ':' | '?' | '!' | '\'' | '"' | '(' | ')' | '*' | ',' | ';'] {}
         rule internal_url_path_spaces() = [' ']+ &url_path_char()
 
         /// URL for bare autolinks — avoids capturing trailing sentence punctuation
@@ -2729,13 +2744,11 @@ peg::parser! {
 
         /// URL chars that are safe to end a bare URL — won't be confused with sentence punctuation.
         /// Excludes `(` and `)` which are handled separately via `bare_url_paren_group`.
-        rule bare_url_safe_char() = passthrough_placeholder() / ['A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '~'
-            | '/' | '#' | '@' | '$' | '&'
-            | '+' | '=' | '%' | '\\']
+        rule bare_url_safe_char() = url_char()
 
         /// URL chars that are valid mid-URL but should not end a bare URL.
         /// Excludes `)` which is only consumed via balanced `bare_url_paren_group`.
-        rule bare_url_trailing_char() = ['.' | ',' | ';' | '!' | '?' | ':' | '\'' | '*']
+        rule bare_url_trailing_char() = ['.' | ',' | ';' | '!' | '?' | ':' | '\'' | '"' | '*']
 
         /// Any valid URL path char (for lookahead in trailing char rule).
         /// Includes `(` because it can start a paren group.

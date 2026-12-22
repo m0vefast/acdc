@@ -308,6 +308,7 @@ fn preprocess_inline_content<'a>(
             ProcessedContent {
                 text: Cow::Borrowed(content),
                 passthroughs: Vec::new(),
+                first_passthrough: state.next_passthrough.unwrap_or_default(),
                 source_map: SourceMap::default(),
                 attribute_substitutions: crate::model::substitution::SubstitutionPlan::default(),
             },
@@ -325,6 +326,9 @@ fn preprocess_inline_content<'a>(
     );
     inline_state.defer_monospace = !substitutions.enabled(&Substitution::Attributes)
         || substitutions.precedes(&Substitution::Quotes, &Substitution::Attributes);
+    if let Some(next) = state.next_passthrough {
+        inline_state.after_passthroughs(next);
+    }
     inline_state.set_initial_position(&location, content_start + offset);
     inline_state
         .attribute_value_ranges
@@ -616,12 +620,16 @@ fn parse_inline_syntax<'a>(
         // Link-label delimiters supply the boundaries, not the outer formatting mark.
         inline_peg_state.outer_constrained_delimiter = None;
     }
+    inline_peg_state.next_passthrough =
+        Some(processed.first_passthrough + processed.passthroughs.len());
     if !processed.passthroughs.is_empty() {
+        inline_peg_state.first_attribute_passthrough = processed.first_passthrough;
         if text.contains("[[") || text.contains("anchor:") {
             inline_peg_state.reference_text_context =
                 Some(Rc::new(super::reference_text::ReferenceTextContext {
                     input: state.input,
                     passthroughs: processed.passthroughs.clone().into(),
+                    first_passthrough: processed.first_passthrough,
                 }));
         }
         inline_peg_state.attribute_passthroughs = if processed

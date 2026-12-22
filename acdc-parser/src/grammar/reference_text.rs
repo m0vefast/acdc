@@ -18,6 +18,8 @@ use crate::{
 pub(super) struct ReferenceTextContext<'a> {
     pub(super) input: &'a str,
     pub(super) passthroughs: Rc<[crate::Passthrough<'a>]>,
+    /// The placeholder number of the first of `passthroughs`.
+    pub(super) first_passthrough: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -288,7 +290,7 @@ fn restore_passthroughs<'a>(
         return value;
     };
     let mut replacements = Vec::new();
-    for (index, passthrough) in context.passthroughs.iter().enumerate() {
+    for (index, passthrough) in (context.first_passthrough..).zip(context.passthroughs.iter()) {
         let placeholder = format!("���{index}���");
         let replacement = if passthrough.kind == crate::PassthroughKind::AttributeRef {
             passthrough.text.unwrap_or_default()

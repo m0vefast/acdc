@@ -225,6 +225,12 @@ pub(crate) struct ParserState<'a> {
     /// Profiled attribute placeholders available to this inline grammar. Consume
     /// them in source order so their notes precede later literal references.
     pub(super) attribute_passthroughs: Rc<[Passthrough<'a>]>,
+    /// The placeholder number of the first of `attribute_passthroughs`.
+    pub(super) first_attribute_passthrough: usize,
+    /// Set once the passthroughs of this text were taken out: Asciidoctor takes them once, from
+    /// the whole text, before any substitution (substitutors.rb `extract_passthroughs`). Holds
+    /// the number the next placeholder takes, so one text holds no number twice.
+    pub(super) next_passthrough: Option<usize>,
     // Resolved references cannot contribute syntax to a later stage.
     pub(super) resolved_reference_ranges: Vec<Range<usize>>,
     /// Source spans of the inline passthroughs extracted before substitution.
@@ -1124,6 +1130,8 @@ impl<'a> ParserState<'a> {
             warnings_start: 0,
             quotes_only: false,
             attribute_passthroughs: Rc::default(),
+            first_attribute_passthrough: 0,
+            next_passthrough: None,
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
             outer_constrained_delimiter: None,
@@ -1192,6 +1200,8 @@ impl<'a> ParserState<'a> {
             warnings_start: 0,
             quotes_only: true,
             attribute_passthroughs: Rc::default(),
+            first_attribute_passthrough: 0,
+            next_passthrough: None,
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
             outer_constrained_delimiter: None,
@@ -1265,6 +1275,8 @@ impl<'a> ParserState<'a> {
             warnings_start: parent.warnings.borrow().len(),
             quotes_only: parent.quotes_only,
             attribute_passthroughs: Rc::clone(&parent.attribute_passthroughs),
+            first_attribute_passthrough: parent.first_attribute_passthrough,
+            next_passthrough: parent.next_passthrough,
             resolved_reference_ranges: (input.as_ptr() as usize)
                 .checked_sub(parent.input.as_ptr() as usize)
                 .filter(|start| {
@@ -1499,6 +1511,12 @@ impl<'a> ParserState<'a> {
         let location = |span: &Range<usize>| self.create_location(span.start, crate::grammar::utf8_utils::safe_decrement_offset(self.input, span.end));
         let counted = spans.iter().filter(|span| taken.contains(&span.start)).map(location).collect();
         Ok((spans.iter().map(location).collect(), counted))
+    }
+
+    /// The attribute passthrough whose placeholder carries `number`.
+    pub(super) fn attribute_passthrough(&self, number: usize) -> Option<&Passthrough<'a>> {
+        self.attribute_passthroughs
+            .get(number.checked_sub(self.first_attribute_passthrough)?)
     }
 
     pub(super) fn counter_source(&self) -> CounterSource {
