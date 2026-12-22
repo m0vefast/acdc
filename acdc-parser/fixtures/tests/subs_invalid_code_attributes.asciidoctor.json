@@ -815,7 +815,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "B10 ",
+              "value": "B10 \\",
               "location": [
                 {
                   "line": 34,
@@ -823,7 +823,7 @@
                 },
                 {
                   "line": 34,
-                  "col": 4
+                  "col": 5
                 }
               ]
             },
@@ -834,7 +834,7 @@
               "location": [
                 {
                   "line": 34,
-                  "col": 5
+                  "col": 6
                 },
                 {
                   "line": 34,

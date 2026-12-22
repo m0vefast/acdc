@@ -2867,7 +2867,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "R35 \\",
+              "value": "R35 ",
               "location": [
                 {
                   "line": 84,
@@ -2875,7 +2875,7 @@
                 },
                 {
                   "line": 84,
-                  "col": 5
+                  "col": 4
                 }
               ]
             },
@@ -2883,17 +2883,17 @@
               "name": "span",
               "type": "inline",
               "variant": "strong",
-              "form": "unconstrained",
+              "form": "constrained",
               "role": "café",
               "inlines": [
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "End",
+                  "value": "*End",
                   "location": [
                     {
                       "line": 84,
-                      "col": 14
+                      "col": 13
                     },
                     {
                       "line": 84,
@@ -2909,18 +2909,18 @@
                 },
                 {
                   "line": 84,
-                  "col": 18
+                  "col": 17
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": ".",
+              "value": "*.",
               "location": [
                 {
                   "line": 84,
-                  "col": 19
+                  "col": 18
                 },
                 {
                   "line": 84,

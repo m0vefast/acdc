@@ -6,7 +6,7 @@ use crate::{
     grammar::{
         ParserState,
         attributes::AttributeQuote,
-        brackets::{Nesting, escaped_bracket_end, outer_rank, unescaped_bracket_end},
+        brackets::{EscapedQuote, Nesting, escaped_bracket_end, escaped_quote, outer_rank, unescaped_bracket_end},
         helpers::{
             BlockParsingMetadata, PositionWithOffset, is_valid_bibliography_id, restore_url_path,
         },
@@ -254,6 +254,7 @@ peg::parser! {
         rule quotes_non_plain_text() -> InlineNode<'input>
         = check_quotes() inline:(
             escaped_super_sub:escaped_superscript_subscript() { escaped_super_sub }
+            / escaped_quote()
             / escaped_syntax:escaped_syntax() { escaped_syntax }
             / bold_text_unconstrained:bold_text_unconstrained() { bold_text_unconstrained }
             / bold_text_constrained:bold_text_constrained() { bold_text_constrained }
@@ -323,6 +324,7 @@ peg::parser! {
             / &['\\'] bracket:index_label_bracket() { bracket }
             / &['\\'] bracket:escaped_label_character() { bracket }
             / &['\\'] passthrough:escaped_passthrough_attributes() { passthrough }
+            / &['\\'] quote:escaped_quote() { quote }
             / &['\\'] escaped_syntax:escaped_syntax() { escaped_syntax }
             // Index terms: concealed (triple parens) must come before flow (double parens)
             / &['('] check_index_terms() index_term:index_term_concealed() { index_term }
@@ -450,6 +452,33 @@ peg::parser! {
         rule check_bracket_label()
         = {? state.inline_ctx.rules.contains(InlineRules::BRACKET_LABEL).then_some(()).ok_or("bracket-delimited label") }
 
+        /// A backslash before a quote in Asciidoctor mode, dropped with the first quote it stands before.
+        rule escaped_quote() -> InlineNode<'input>
+        = asciidoctor_mode() check_catalog_escape() check_quotes() node:(
+            from:escaped_quote_text() {
+                InlineNode::PlainText(Plain {
+                    content: &state.input[from..span_end],
+                    location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
+                    escaped: false,
+                })
+            }
+            / escaped_quote_constrained() "\\" node:(
+                bold_text_constrained() / italic_text_constrained() / monospace_text_constrained() / highlight_text_constrained()
+            ) { node }
+        ) { node }
+
+        rule escaped_quote_text() -> usize
+        = #{|input, start| match escaped_quote(input, start, |marker| state.quote_opening(start + state.inline_ctx.offset, marker)) {
+            Some(EscapedQuote::Text(from, to)) => peg::RuleResult::Matched(to, from),
+            _ => peg::RuleResult::Failed,
+        }}
+
+        rule escaped_quote_constrained()
+        = #{|input, start| match escaped_quote(input, start, |marker| state.quote_opening(start + state.inline_ctx.offset, marker)) {
+            Some(EscapedQuote::Constrained) => peg::RuleResult::Matched(start, ()),
+            _ => peg::RuleResult::Failed,
+        }}
+
         /// Remove the escape before recognized inline syntax, keeping its text literal.
         rule escaped_syntax() -> InlineNode<'input>
         = check_catalog_escape() escapes:$("\\"+) check_macros() content:$(url_macro_match(true) / check_autolinks() bare_url(true)) {
@@ -502,7 +531,7 @@ peg::parser! {
 
         /// Non-macro patterns that can be escaped with a backslash.
         rule escapable_pattern() -> &'input str
-        = check_quotes() content:(
+        = !asciidoctor_mode() check_quotes() content:(
         // Formatting escapes belong to quote substitution. Code and labels
         // with quotes disabled must retain the complete authored text.
         // Attribute escapes are consumed by the attribute stage, not formatting.
@@ -534,7 +563,8 @@ peg::parser! {
         rule escaped_syntax_match() -> ()
         = check_catalog_escape() (
             "\\"+ check_macros() (url_macro_match(true) / check_autolinks() bare_url(true))
-            / "\\" (escapable_macro_pattern() / "\\"? escapable_pattern_match())
+            / "\\" (escapable_macro_pattern() / !asciidoctor_mode() "\\"? escapable_pattern_match())
+            / asciidoctor_mode() check_quotes() (escaped_quote_text() {} / escaped_quote_constrained())
         )
 
         /// Match escapable patterns without consuming
@@ -1727,21 +1757,36 @@ peg::parser! {
 
         rule constrained_formatting_content(marker: char)
         = empty_quote_content() &constrained_formatting_close(marker)
+        / escaped_double_content(marker)
         / start:position!() constrained_formatting_edge(start) (unconstrained_quote(marker) / formatting_link_match() / [_])
           (constrained_formatting_text(marker) / unconstrained_quote(marker) / formatting_link_match() / !constrained_formatting_close(marker) [_])*
+
+        /// What an escaped double mark leaves: no later double mark pairs with its close.
+        rule escaped_double_content(marker: char)
+        = asciidoctor_mode() #{|input, start| {
+            let mark = start - 1;
+            let head = &input[..mark];
+            let escaped = input[start..].starts_with(marker) && (head.ends_with('\\') || state.escape_spent(input, mark))
+                || head.strip_suffix(marker).is_some_and(|head| head.ends_with('\\'));
+            let not_after = if marker == '`' { "\"'`" } else { "" };
+            match escaped.then(|| constrained_quote_close(input, start, marker.encode_utf8(&mut [0; 4]), not_after)).flatten() {
+                Some(end) => peg::RuleResult::Matched(end, ()),
+                None => peg::RuleResult::Failed,
+            }
+        }}
 
         /// A complete double-marked quote, read before the constrained one around it.
         rule unconstrained_quote(marker: char)
         = #{|input, start| {
             let mark = match marker { '*' => "**", '_' => "__", '`' => "``", _ => "##" };
-            let end = (input[start..].starts_with(mark) && !input[..start].ends_with('\\'))
+            let end = (input[start..].starts_with(mark) && !input[..start].ends_with('\\') && !state.escape_spent(input, start))
                 .then(|| unconstrained_quote_close(input, start + 2, mark, true, true))
                 .flatten();
             match end { Some(end) => peg::RuleResult::Matched(end + 2, ()), None => peg::RuleResult::Failed }
         }}
 
         rule unconstrained_content(mark: &'static str)
-        = #{|input, start| match unconstrained_quote_close(input, start, mark, state.outer_quote.is_some_and(|outer| outer.constrained && mark.as_bytes()[0] == outer.marker), state.quote_closing(state.input.len(), mark.as_bytes()[0])) {
+        = #{|input, start| match (!state.escape_spent(input, start - mark.len())).then(|| unconstrained_quote_close(input, start, mark, state.outer_quote.is_some_and(|outer| outer.constrained && mark.as_bytes()[0] == outer.marker), state.quote_closing(state.input.len(), mark.as_bytes()[0]))).flatten() {
             Some(end) => peg::RuleResult::Matched(end, ()),
             None => peg::RuleResult::Failed,
         }}

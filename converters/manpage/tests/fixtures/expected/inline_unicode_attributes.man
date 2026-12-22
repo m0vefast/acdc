@@ -99,7 +99,7 @@ R33 \fBEnd\fR\&.
 .sp
 R34 \fBEnd\fR\&.
 .sp
-R35 \e\fBEnd\fR\&.
+R35 \fB*End\fR*.
 .sp
 R36 \fBBefore \fIInside\fB After\fR\&.
 .sp

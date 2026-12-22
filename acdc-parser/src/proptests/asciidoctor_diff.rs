@@ -1804,7 +1804,7 @@ fn quote_oracle_gap(src: &str) -> Option<&'static str> {
     let strong_around = src.contains("*\"`") && src.contains("`\"*") && src.matches('*').count() > 2;
     let strong_in_emphasis = src.contains("_\"`*_");
     if strong_around {
-        return Some("UNDECIDED: a strong closes inside the curved quote it holds; the curved marks are shown as typed");
+        return Some("user 2026-12-22, recorded not fixed: a strong closes inside the curved quote it holds; the curved marks are shown as typed");
     }
     (strong_in_emphasis || src.contains("##[.r]#a###")).then_some("asciidoctor's own tags cross")
 }
@@ -1867,6 +1867,44 @@ fn asciidoctor_diff_quote_at_curved_edge() {
     }
     let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), quote_oracle_gap(s))).collect();
     differ_named_table("quote at a curved edge", &table);
+}
+
+/// A backslash before every quote. Asciidoctor drops it with the first quote it stands before: the
+/// constrained quote of that kind still reads the double marks left, and a role left is text.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_escaped_quote() {
+    const QUOTES: &[(&str, &str)] = &[
+        ("*", "*"), ("**", "**"), ("\"`", "`\""), ("'`", "`'"), ("`", "`"), ("``", "``"),
+        ("_", "_"), ("__", "__"), ("#", "#"), ("##", "##"), ("^", "^"), ("~", "~"),
+    ];
+    const PLACES: &[(&str, &str)] = &[
+        ("after a space", "x @ y"),
+        ("at the start", "@ y"),
+        ("after a word", "x@ y"),
+        ("in parentheses", "(@)"),
+        ("before the same quote", "x @ and $ y"),
+        ("before a double strong", "x@ y **c** z"),
+        ("before a strong", "x @ y *c* z"),
+        ("in strong", "x *b @ c* y"),
+        ("in emphasis", "x _b @ c_ y"),
+    ];
+    let mut cases = Vec::new();
+    for (open, close) in QUOTES {
+        for backslashes in ["\\", "\\\\"] {
+            for role in ["", "[.r]"] {
+                for content in ["a", "a-b", "a\\"] {
+                    for (place, shape) in PLACES {
+                        let quote = format!("{role}{open}{content}{close}");
+                        let src = shape.replace('@', &format!("{backslashes}{quote}")).replace('$', &quote);
+                        cases.push((format!("{backslashes}{quote} {place}"), format!("{src}\n")));
+                    }
+                }
+            }
+        }
+    }
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), (s.starts_with("x *b") && s.contains("**a")).then_some("NOT YET APPROVED: an escaped double strong in a strong, which closes inside it"))).collect();
+    differ_named_table("escaped quote", &table);
 }
 
 /// A reference in a URL, before its text: Asciidoctor's target is any run without a blank or a

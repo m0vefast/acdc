@@ -1337,7 +1337,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         for prefix in ["", "First paragraph.\n\n"] {
             for character in ["a", "é", "😀"] {
-                let source = format!("{prefix}+0+\t \\##b##{character}");
+                let source = format!("{prefix}+0+\t \\\\##b##{character}");
                 let parsed = parse(&source, &Options::default())?;
                 let Some(Block::Paragraph(paragraph)) = parsed.document_storage().blocks.last()
                 else {
@@ -1352,7 +1352,7 @@ mod tests {
                 assert_eq!(location.absolute_end, location.absolute_start);
                 assert_eq!(source.get(location.absolute_start..), Some(character));
                 assert_eq!(location.start.line, if prefix.is_empty() { 1 } else { 3 });
-                assert_eq!(location.start.column, 12);
+                assert_eq!(location.start.column, 13);
                 assert_eq!(location.end, location.start);
             }
         }

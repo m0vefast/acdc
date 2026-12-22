@@ -49,7 +49,7 @@ B08 ` café`.
 .sp
 B09 `café`.
 .sp
-B10 `café`.
+B10 \e`café`.
 .sp
 B11 `café`".
 .sp

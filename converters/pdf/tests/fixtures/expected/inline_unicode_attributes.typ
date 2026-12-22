@@ -153,7 +153,7 @@
 
 #text("R34 ")#strong[#text("End")]#text(".")
 
-#text("R35 \\")#strong[#text("End")]#text(".")
+#text("R35 ")#strong[#text("*End")]#text("*.")
 
 #text("R36 ")#strong[#text("Before ")#emph[#text("Inside")]#text(" After")]#text(".")
 

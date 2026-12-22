@@ -18,7 +18,7 @@ B06 :`café`; ;`café`; }`café`.
 B07 `café `.
 B08 ` café`.
 B09 `café`.
-B10 `café`.
+B10 \`café`.
 B11 `café`".
 B12 [38;5;14m"café"[39m.
 B13 A``B | A` `B | A`{unknown}`B.

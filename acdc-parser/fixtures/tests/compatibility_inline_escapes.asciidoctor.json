@@ -175,28 +175,46 @@
       "type": "block",
       "inlines": [
         {
-          "name": "text",
-          "type": "string",
-          "value": "**Bold**",
+          "name": "span",
+          "type": "inline",
+          "variant": "strong",
+          "form": "constrained",
+          "inlines": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "*Bold",
+              "location": [
+                {
+                  "line": 6,
+                  "col": 3
+                },
+                {
+                  "line": 6,
+                  "col": 7
+                }
+              ]
+            }
+          ],
           "location": [
             {
               "line": 6,
-              "col": 1
+              "col": 2
             },
             {
               "line": 6,
-              "col": 9
+              "col": 8
             }
           ]
         },
         {
           "name": "text",
           "type": "string",
-          "value": " and ",
+          "value": "* and ",
           "location": [
             {
               "line": 6,
-              "col": 10
+              "col": 9
             },
             {
               "line": 6,
@@ -205,13 +223,31 @@
           ]
         },
         {
-          "name": "text",
-          "type": "string",
-          "value": "__Italic__",
+          "name": "span",
+          "type": "inline",
+          "variant": "emphasis",
+          "form": "constrained",
+          "inlines": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "_Italic_",
+              "location": [
+                {
+                  "line": 6,
+                  "col": 17
+                },
+                {
+                  "line": 6,
+                  "col": 24
+                }
+              ]
+            }
+          ],
           "location": [
             {
               "line": 6,
-              "col": 15
+              "col": 16
             },
             {
               "line": 6,
@@ -235,13 +271,31 @@
           ]
         },
         {
-          "name": "text",
-          "type": "string",
-          "value": "``Mono``",
+          "name": "span",
+          "type": "inline",
+          "variant": "code",
+          "form": "constrained",
+          "inlines": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "`Mono`",
+              "location": [
+                {
+                  "line": 6,
+                  "col": 33
+                },
+                {
+                  "line": 6,
+                  "col": 38
+                }
+              ]
+            }
+          ],
           "location": [
             {
               "line": 6,
-              "col": 31
+              "col": 32
             },
             {
               "line": 6,
@@ -265,28 +319,46 @@
           ]
         },
         {
-          "name": "text",
-          "type": "string",
-          "value": "##Mark##",
+          "name": "span",
+          "type": "inline",
+          "variant": "mark",
+          "form": "constrained",
+          "inlines": [
+            {
+              "name": "text",
+              "type": "string",
+              "value": "#Mark",
+              "location": [
+                {
+                  "line": 6,
+                  "col": 47
+                },
+                {
+                  "line": 6,
+                  "col": 51
+                }
+              ]
+            }
+          ],
           "location": [
             {
               "line": 6,
-              "col": 45
+              "col": 46
             },
             {
               "line": 6,
-              "col": 53
+              "col": 52
             }
           ]
         },
         {
           "name": "text",
           "type": "string",
-          "value": ".",
+          "value": "#.",
           "location": [
             {
               "line": 6,
-              "col": 54
+              "col": 53
             },
             {
               "line": 6,

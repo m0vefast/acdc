@@ -139,7 +139,7 @@ fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, readi
         let shorthand = anchor_shorthand_end(input, index)
             .filter(|_| reading.keeps_anchor(past_later))
             .or_else(|| xref_shorthand_end(input, index).filter(|_| reading.keeps(XREF_RANK, past_later)));
-        let shorthand = shorthand.or_else(|| quotes.then(|| quoted_text_end(input, index)).flatten());
+        let shorthand = shorthand.or_else(|| quotes.then(|| quoted_text(input, index, false)).flatten().map(|quote| quote.end));
         if let Some(after) = shorthand.filter(|_| syntax(index)) {
             past_later |= reading.later(XREF_RANK) && xref_shorthand_end(input, index).is_some();
             index = after;
@@ -169,38 +169,65 @@ fn bracket_end(input: &str, start: usize, syntax: &impl Fn(usize) -> bool, readi
     None
 }
 
-/// Past the closing mark of complete quoted text that starts at `at`, its attribute list
-/// included (Asciidoctor 2.0.26 `QUOTE_SUBS`, in its order).
-fn quoted_text_end(input: &str, at: usize) -> Option<usize> {
+/// A complete quote in a text.
+pub(super) struct QuotedText {
+    /// Where its opening mark is, past its attribute list.
+    pub(super) mark_at: usize,
+    pub(super) mark: &'static str,
+    pub(super) end: usize,
+}
+
+/// The complete quoted text that starts at `at`, its attribute list included (Asciidoctor 2.0.26
+/// `QUOTE_SUBS`, in its order). `escaped`: the backslash before it is the escape in question.
+pub(super) fn quoted_text(input: &str, at: usize, escaped: bool) -> Option<QuotedText> {
     if !input.is_char_boundary(at) {
         return None;
     }
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let before = input[..at].chars().next_back();
-    let after = match input.get(at..)?.strip_prefix('[') {
+    let mark_at = match input.get(at..)?.strip_prefix('[') {
         // (?:\[([^\]]+)\])?
         Some(rest) => at + 1 + rest.find(']').filter(|&close| close > 0)? + 1,
         None => at,
     };
-    let rest = &input[after..];
+    let rest = &input[mark_at..];
+    let found = |mark: &'static str, end: usize| QuotedText { mark_at, mark, end };
+    let opens = |mark: &str| rest.starts_with(mark) && (escaped || (before != Some('\\') && !role_escaped(input, mark_at)));
     // \\?…XX(CC_ALL+?)XX: an escaped one is text.
-    let unconstrained = |mark: &str| {
-        rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
-        super::inline_boundaries::unconstrained_quote_close(input, after + mark.len(), mark, false, true)
-            .map(|end| end + mark.len())
+    let unconstrained = |mark: &'static str| {
+        opens(mark).then_some(())?;
+        super::inline_boundaries::unconstrained_quote_close(input, mark_at + mark.len(), mark, escaped, true)
+            .map(|end| found(mark, end + mark.len()))
     };
     // (^|[^\w;:}…])…X(\S|\S.*?\S)X(?!\w…)
-    let constrained = |open: &str, close: &str, not_before: &str, not_after: &str| {
+    let constrained = |mark: &'static str, close: &str, not_before: &str, not_after: &str| {
         let opens = before.is_none_or(|c| !(word(c) || not_before.contains(c)));
-        rest.strip_prefix(open).filter(|_| opens)?;
-        super::inline_boundaries::constrained_quote_close(input, after + open.len(), close, not_after)
-            .map(|end| end + close.len())
+        rest.strip_prefix(mark)
+            .filter(|body| opens && !body.starts_with(char::is_whitespace))?;
+        // The double marks of a kind are read first: a complete pair is no close.
+        let content = mark_at + mark.len();
+        let double = close.repeat(2);
+        let mut from = content;
+        loop {
+            let at = from + input[from..].find(close)?;
+            let pair = (close.len() == 1 && input[at..].starts_with(&double) && !input[..at].ends_with('\\'))
+                .then(|| super::inline_boundaries::unconstrained_quote_close(input, at + 2, &double, true, true))
+                .flatten();
+            if let Some(end) = pair {
+                from = end + 2;
+            } else if at > content && super::inline_boundaries::closes_at(&input[content..], at - content, close, not_after) {
+                return Some(found(mark, at + close.len()));
+            } else {
+                from = at + 1;
+            }
+        }
     };
     // \\?…X(\S+?)X
-    let tight = |mark: char| {
-        let body = rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
+    let tight = |mark: &'static str| {
+        opens(mark).then_some(())?;
+        let body = &rest[1..];
         let end = body.find(mark).filter(|&end| end > 0)?;
-        (!body[..end].contains(char::is_whitespace)).then_some(after + 1 + end + 1)
+        (!body[..end].contains(char::is_whitespace)).then(|| found(mark, mark_at + 1 + end + 1))
     };
     unconstrained("**")
         .or_else(|| constrained("*", "*", ";:}", ""))
@@ -212,8 +239,53 @@ fn quoted_text_end(input: &str, at: usize) -> Option<usize> {
         .or_else(|| constrained("_", "_", ";:}", ""))
         .or_else(|| unconstrained("##"))
         .or_else(|| constrained("#", "#", "&;:}", ""))
-        .or_else(|| tight('^'))
-        .or_else(|| tight('~'))
+        .or_else(|| tight("^"))
+        .or_else(|| tight("~"))
+}
+
+/// Whether an attribute list that a backslash escapes ends at `mark_at`: that escape has had the
+/// unconstrained quote there.
+pub(super) fn role_escaped(input: &str, mark_at: usize) -> bool {
+    input[..mark_at]
+        .strip_suffix(']')
+        .and_then(|head| head.rfind(['[', ']']).map(|open| (head, open)))
+        .is_some_and(|(head, open)| head[open..].starts_with('[') && head[..open].ends_with('\\'))
+}
+
+/// What a backslash at `at` leaves of the quote after it (asciidoctor `convert_quoted_text`).
+pub(super) enum EscapedQuote {
+    /// The characters from here to there are text.
+    Text(usize, usize),
+    /// The unconstrained quote was escaped, and its kind's constrained one reads what is left.
+    Constrained,
+}
+
+pub(super) fn escaped_quote(input: &str, at: usize, opens: impl Fn(u8) -> bool) -> Option<EscapedQuote> {
+    let rest = input.get(at..)?;
+    let double = rest.starts_with("\\\\");
+    let start = at + if double { 2 } else { 1 };
+    if !rest.starts_with('\\') {
+        return None;
+    }
+    let Some(quote) = quoted_text(input, start, true) else {
+        // asciidoctor.rb `REPLACEMENTS`: \\?`'
+        return (!double && rest[1..].starts_with("`'")).then_some(EscapedQuote::Text(start, start + 2));
+    };
+    let unconstrained = matches!(quote.mark, "**" | "``" | "__" | "##");
+    // The second backslash is the constrained quote's.
+    if double && !unconstrained {
+        return None;
+    }
+    let role = quote.mark_at > start;
+    let marker = quote.mark.as_bytes()[0];
+    Some(match quote.mark {
+        "^" | "~" => EscapedQuote::Text(start, quote.end),
+        _ if unconstrained && !double && opens(marker) => EscapedQuote::Constrained,
+        _ if role => EscapedQuote::Text(start, quote.mark_at),
+        // `x\**a**`: the second mark opens a constrained quote after the first.
+        _ if !unconstrained || (!double && matches!(marker, b'*' | b'#')) => EscapedQuote::Text(start, start + 1),
+        _ => EscapedQuote::Text(start, quote.end),
+    })
 }
 
 const ANCHOR_RANK: u8 = 8;

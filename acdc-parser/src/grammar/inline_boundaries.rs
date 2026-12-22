@@ -98,6 +98,12 @@ impl super::ParserState<'_> {
             })
     }
 
+    /// Whether an escaped attribute list before `mark_at` has had the unconstrained quote there.
+    pub(super) fn escape_spent(&self, input: &str, mark_at: usize) -> bool {
+        self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
+            && super::brackets::role_escaped(input, mark_at)
+    }
+
     /// What the content of an unconstrained or curved quote meets at its edges.
     pub(super) fn inside_quote(&self, marker: u8) -> Option<OuterQuote> {
         if self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor {
@@ -131,7 +137,7 @@ pub(super) fn constrained_quote_close(input: &str, start: usize, close: &str, no
         .map(|offset| start + offset)
 }
 
-fn closes_at(content: &str, offset: usize, close: &str, not_after: &str) -> bool {
+pub(super) fn closes_at(content: &str, offset: usize, close: &str, not_after: &str) -> bool {
     !content[..offset].ends_with(char::is_whitespace)
         && !content[offset + close.len()..]
             .starts_with(|next: char| next.is_alphanumeric() || next == '_' || not_after.contains(next))
