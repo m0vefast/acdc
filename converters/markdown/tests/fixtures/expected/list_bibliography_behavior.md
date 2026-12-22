@@ -41,9 +41,9 @@ Ordered unnumbered two
 3. Default one
 
 <!-- Warning: reversed ordered lists not natively supported in Markdown, numbering in ascending order -->
-5. Five
-6. Four
-7. Three
+5) Five
+6) Four
+7) Three
 
 <a id="_bibliography"></a>
 ## Bibliography

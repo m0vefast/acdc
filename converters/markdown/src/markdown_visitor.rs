@@ -181,12 +181,23 @@ fn escape_unescaped_table_pipes(text: &str) -> String {
     output
 }
 
-fn flatten_table_cell(text: &str) -> String {
-    text.lines()
-        .map(str::trim)
-        .map(escape_unescaped_table_pipes)
-        .collect::<Vec<_>>()
-        .join("<br>")
+/// A cell as one line. A line end of running text is a space; one that ends a
+/// paragraph or is a line break stays one, as does every one that `keeps_lines`.
+fn flatten_table_cell(text: &str, keeps_lines: bool) -> String {
+    let mut output = String::new();
+    let mut above: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(above) = above {
+            let breaks = keeps_lines
+                || line.trim().is_empty()
+                || above.trim().is_empty()
+                || above.ends_with("  ");
+            output.push_str(if breaks { "<br>" } else { " " });
+        }
+        output.push_str(&escape_unescaped_table_pipes(line.trim()));
+        above = Some(line);
+    }
+    output
 }
 
 fn attribute_content<'doc>(
@@ -346,8 +357,8 @@ impl<W> LineWriter<W> {
         self.line
             .split(u8::is_ascii_whitespace)
             .all(|word| match word {
-                [] | b">" | b"-" => true,
-                [number @ .., b'.'] => number.iter().all(u8::is_ascii_digit),
+                [] | b">" | b"-" | b"*" => true,
+                [number @ .., b'.' | b')'] => number.iter().all(u8::is_ascii_digit),
                 [b'[', b'^', .., b']', b':'] => true,
                 _ => false,
             })
@@ -415,6 +426,8 @@ pub(crate) struct MarkdownVisitor<'a, 'd, W: Write> {
     pub(crate) heading_level: usize,
     /// The columns the current list item's blocks are indented by.
     list_indent: usize,
+    /// Whether the next list takes Markdown's other marker (`*`, `1)`).
+    second_marker: bool,
     emitted_anchors: HashSet<String>,
     in_link_text: bool,
     collect_index_terms: bool,
@@ -440,6 +453,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             diagnostics,
             heading_level: 0,
             list_indent: 0,
+            second_marker: false,
             emitted_anchors: HashSet::new(),
             in_link_text: false,
             collect_index_terms: true,
@@ -1449,6 +1463,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         blocks: impl Iterator<Item = BlockRef<'a>>,
         mut has_output: bool,
     ) -> Result<bool, Error> {
+        let mut marked = None;
         for block in blocks {
             if matches!(block.kind(), BlockKind::DocumentAttribute(_)) {
                 traversal.visit_block(self, block)?;
@@ -1460,6 +1475,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             if has_output {
                 writeln!(self.writer)?;
             }
+            marked = self.mark_apart(marked, block);
             traversal.visit_block(self, block)?;
             has_output = true;
         }
@@ -2113,9 +2129,10 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
     ) -> Result<(), Error> {
         self.write_metadata_anchor(list.primary_anchor())?;
         self.write_block_title(traversal, list.title(), list.attributes(), None)?;
+        let bullet = self.bullet();
         for item in list.items() {
             self.write_list_indent()?;
-            write!(self.writer, "- **({})** ", item.callout().number())?;
+            write!(self.writer, "{bullet} **({})** ", item.callout().number())?;
             self.write_content(traversal, item.principal())?;
             writeln!(self.writer)?;
 
@@ -2138,9 +2155,10 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             "description lists",
             "using regular list",
         )?;
+        let bullet = self.bullet();
         for item in list.items() {
             self.write_list_indent()?;
-            write!(self.writer, "- **")?;
+            write!(self.writer, "{bullet} **")?;
             for (index, term) in item.terms().enumerate() {
                 if index > 0 {
                     write!(self.writer, ", ")?;
@@ -2833,6 +2851,10 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         Ok(())
     }
 
+    fn bullet(&mut self) -> &'static str {
+        if take(&mut self.second_marker) { "*" } else { "-" }
+    }
+
     /// The columns an item's blocks are indented by: past its marker, or
     /// Markdown reads them as blocks after the list.
     fn item_indent(&self, marker: &str) -> usize {
@@ -2847,13 +2869,15 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         start: usize,
         markerless: bool,
     ) -> Result<(), Error> {
+        let second = take(&mut self.second_marker);
         for (index, item) in items.enumerate() {
             self.write_list_indent()?;
             let number = start.saturating_add(index);
-            let item_marker = if marker.ends_with('.') {
-                format!("{number}.")
-            } else {
-                marker.to_owned()
+            let item_marker = match (marker.ends_with('.'), second) {
+                (true, false) => format!("{number}."),
+                (true, true) => format!("{number})"),
+                (false, false) => marker.to_owned(),
+                (false, true) => "*".to_owned(),
             };
 
             let is_task = item.checked().is_some();
@@ -2947,6 +2971,19 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         }
     }
 
+    /// Choose the marker of a list written as `block` so it stays apart from
+    /// the list right above it: Markdown joins two lists with one marker.
+    /// Takes and returns whether the list above is numbered, and its marker.
+    fn mark_apart(
+        &mut self,
+        above: Option<(bool, bool)>,
+        block: BlockRef<'_>,
+    ) -> Option<(bool, bool)> {
+        let numbered = matches!(block.kind(), BlockKind::OrderedList(_));
+        self.second_marker = above == Some((numbered, false));
+        Self::is_marker_list(block).then_some((numbered, self.second_marker))
+    }
+
     /// Whether `block` joins the text above it without an empty line: a
     /// numbered list does unless it starts at 1.
     fn joins_text_above(block: BlockRef<'_>) -> bool {
@@ -2972,16 +3009,21 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         let result = (|| {
             let mut pending = Vec::new();
             let mut wrote_blocks = false;
+            let mut marked = None;
             for block in blocks {
                 if !Self::is_marker_list(block) {
                     pending.push(block);
                     continue;
                 }
                 wrote_blocks |= self.write_indented_blocks(traversal, pending.drain(..))?;
+                if wrote_blocks {
+                    marked = None;
+                }
                 if wrote_blocks || Self::joins_text_above(block) {
                     writeln!(self.writer)?;
                     wrote_blocks = false;
                 }
+                marked = self.mark_apart(marked, block);
                 traversal.visit_block(self, block)?;
             }
             self.write_indented_blocks(traversal, pending.into_iter())?;
@@ -3226,6 +3268,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         style: Option<ColumnStyle>,
     ) -> Result<(), Error> {
         let scoped = style == Some(ColumnStyle::AsciiDoc);
+        let keeps_lines = scoped || style == Some(ColumnStyle::Literal);
         let (_, rendered) = self.render_to_string(|visitor| {
             if scoped {
                 traversal.with_table_cell(cell, |traversal| {
@@ -3235,7 +3278,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                 visitor.visit_separated_blocks(traversal, cell.blocks(), false)
             }
         })?;
-        let content = flatten_table_cell(&rendered);
+        let content = flatten_table_cell(&rendered, keeps_lines);
         match style {
             Some(ColumnStyle::Strong | ColumnStyle::Header) => {
                 write!(self.writer, "<strong>{content}</strong>")?;

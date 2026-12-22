@@ -15,7 +15,7 @@
   Root two description.
 
 <!-- Warning: description lists not natively supported in Markdown, using regular list -->
-- **Named ordered**
+* **Named ordered**
   Named style is effective.
 
 1. <em>Answered question?</em>

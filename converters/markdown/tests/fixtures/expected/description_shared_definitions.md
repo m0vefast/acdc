@@ -37,7 +37,7 @@ Shared term groups.
   Shared ordered body.
 
 <!-- Warning: description lists not natively supported in Markdown, using regular list -->
-- **Unordered one, Unordered two**
+* **Unordered one, Unordered two**
   Shared unordered body.
 
 See [First](#first-term) and [Second](#second-term).

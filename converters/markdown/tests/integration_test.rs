@@ -984,6 +984,58 @@ fn quoted_lines_break_where_the_source_breaks_them() -> Result<(), Error> {
     Ok(())
 }
 
+/// Lists one after another are as many lists in Markdown.
+#[test]
+fn lists_side_by_side_stay_apart() -> Result<(), Error> {
+    let apart = "\n\n//-\n\n";
+    let cases: &[(Vec<&str>, &[&str])] = &[
+        (vec!["* a\n* b", "* c"], &["None", "None"]),
+        (vec![". a", "[start=4]\n. b\n. c"], &["Some(1)", "Some(4)"]),
+        (vec!["* a", "* b", "* c"], &["None", "None", "None"]),
+        (vec!["* a", ". b", "* c"], &["None", "Some(1)", "None"]),
+        (vec!["* 1. a", "* {empty}- b"], &["None", "None"]),
+    ];
+    for (lists, starts) in cases {
+        for (before, after) in [("", ""), ("______\n", "\n______"), ("* lead\n+\n--\n", "\n--")] {
+            let (output, _) = convert_str(&format!("{before}{}{after}\n", lists.join(apart)))?;
+            let mut depth = 0_usize;
+            let mut found = Vec::new();
+            for entry in outline(&output, MarkdownVariant::GitHubFlavored) {
+                let start = entry
+                    .strip_prefix("Start(List(")
+                    .and_then(|start| start.strip_suffix("))"));
+                if let Some(start) = start {
+                    if depth == usize::from(before.starts_with('*')) {
+                        found.push(start.to_owned());
+                    }
+                    depth += 1;
+                } else if entry.starts_with("End(List(") {
+                    depth -= 1;
+                }
+            }
+            assert_eq!(found, *starts, "{output}");
+        }
+    }
+    Ok(())
+}
+
+/// A cell's text runs on over the source's lines; its paragraphs and line breaks stay.
+#[test]
+fn a_cells_line_ends_are_spaces() -> Result<(), Error> {
+    for (cell, shown) in [
+        ("one\ntwo", "one two"),
+        ("one +\ntwo", "one<br>two"),
+        ("one\n\ntwo\nthree", "one<br><br>two three"),
+    ] {
+        for style in ["", "s", "e", "m"] {
+            let input = format!("[%header,cols=\"1{style},1\"]\n|===\n|a |b\n\n|{cell}\n|x\n|===\n");
+            let (output, _) = convert_str(&input)?;
+            assert!(output.contains(shown), "{style} {cell:?}: {output}");
+        }
+    }
+    Ok(())
+}
+
 /// Text that looks like Markdown syntax is still that text, wherever a line of it starts.
 #[test]
 fn literal_text_is_never_markdown_syntax() -> Result<(), Error> {
