@@ -1903,8 +1903,36 @@ fn asciidoctor_diff_escaped_quote() {
             }
         }
     }
-    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), (s.starts_with("x *b") && s.contains("**a")).then_some("NOT YET APPROVED: an escaped double strong in a strong, which closes inside it"))).collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), (s.starts_with("x *b") && s.contains("**a")).then_some("approved by the user 2026-12-22: an escaped double strong in a strong, which closes inside it"))).collect();
     differ_named_table("escaped quote", &table);
+}
+
+/// A line comment against the text it follows is no text of it, whatever it says: a tag
+/// directive (`// tag::x[]`) left in the document's own source is a comment like any other.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_line_comments_against_text() {
+    let comments = [("plain", "// note"), ("tag", "// tag::x[]"), ("end", "// end::x[]"), ("url", "// see https://e.org"), ("bare", "//x")];
+    let holders = [
+        ("paragraph", "", ""),
+        ("list item", "* ", ""),
+        ("ordered item", ". ", ""),
+        ("description", "term:: ", ""),
+        ("admonition", "NOTE: ", ""),
+        ("lead", "[.lead]\n", ""),
+        ("in a block", "====\n", "\n===="),
+        ("in a cell", "|===\n|one\n\na|", "\n|==="),
+    ];
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for (holder, open, close) in holders {
+        for (kind, comment) in comments {
+            for (place, body) in [("last", format!("One.\n{comment}")), ("between", format!("One.\n{comment}\ntwo.")), ("twice", format!("One.\n{comment}\n// again\ntwo.\n{comment}"))] {
+                cases.push((format!("{kind} {place} in {holder}"), format!("{open}{body}{close}\n\nAfter.\n")));
+            }
+        }
+    }
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
+    differ_named_table("line comment", &table);
 }
 
 /// A reference in a URL, before its text: Asciidoctor's target is any run without a blank or a
