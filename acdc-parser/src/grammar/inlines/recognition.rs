@@ -173,7 +173,7 @@ pub(super) fn formatting_link_prefix(text: &str) -> bool {
 pub(super) fn formatting_text_end(input: &str, start: usize, marker: char) -> usize {
     let text = &input[start..];
     text.char_indices()
-        .find(|(offset, ch)| *ch == marker || formatting_link_prefix(&text[*offset..]))
+        .find(|(offset, ch)| *ch == marker || *ch == '\\' || formatting_link_prefix(&text[*offset..]))
         .map_or(input.len(), |(offset, _)| start + offset)
 }
 

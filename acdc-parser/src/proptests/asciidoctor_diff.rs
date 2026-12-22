@@ -1888,6 +1888,11 @@ fn asciidoctor_diff_escaped_quote() {
         ("before a strong", "x @ y *c* z"),
         ("in strong", "x *b @ c* y"),
         ("in emphasis", "x _b @ c_ y"),
+        ("in a highlight", "x #b @ c# y"),
+        ("in code", "x `b @ c` y"),
+        ("in strong, after a word", "x *b@ c* y"),
+        ("in a highlight, after a word", "x #b@ c# y"),
+        ("in strong in emphasis", "x _d *b @ c* e_ y"),
     ];
     let mut cases = Vec::new();
     for (open, close) in QUOTES {
@@ -1895,6 +1900,10 @@ fn asciidoctor_diff_escaped_quote() {
             for role in ["", "[.r]"] {
                 for content in ["a", "a-b", "a\\"] {
                     for (place, shape) in PLACES {
+                        // Asciidoctor's emphasis closes at a `_` inside the strong: its own tags cross.
+                        if *place == "in strong in emphasis" && open.starts_with('_') {
+                            continue;
+                        }
                         let quote = format!("{role}{open}{content}{close}");
                         let src = shape.replace('@', &format!("{backslashes}{quote}")).replace('$', &quote);
                         cases.push((format!("{backslashes}{quote} {place}"), format!("{src}\n")));
@@ -1903,8 +1912,28 @@ fn asciidoctor_diff_escaped_quote() {
             }
         }
     }
-    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), (s.starts_with("x *b") && s.contains("**a")).then_some("approved by the user 2026-12-22: an escaped double strong in a strong, which closes inside it"))).collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
     differ_named_table("escaped quote", &table);
+}
+
+/// A quote against the close of another: the character before it was read with that one.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_quote_after_quote() {
+    const FIRST: &[&str] = &["*", "_", "`", "#", "^", "~", "**", "__", "``", "##"];
+    const SECOND: &[&str] = &["*", "_", "`", "#", "^", "~"];
+    let mut cases = Vec::new();
+    for first in FIRST {
+        for second in SECOND {
+            for between in ["", "[.r]", " ", "-"] {
+                for after in [" d", "* d", "** d"] {
+                    cases.push(format!("x {first}a{first}{between}{second}b{second}{after}\n"));
+                }
+            }
+        }
+    }
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|s| (s.trim_end(), s.as_str(), None)).collect();
+    differ_named_table("quote after quote", &table);
 }
 
 /// A line comment against the text it follows is no text of it, whatever it says: a tag

@@ -238,6 +238,8 @@ pub(crate) struct ParserState<'a> {
     /// The quote whose content this state parses, which decides what a quote at
     /// the content's edges meets.
     pub(super) outer_quote: Option<super::inline_boundaries::OuterQuote>,
+    /// Where the last quote read ended, and when its kind is read.
+    pub(super) quote_end: Option<(usize, usize)>,
     /// Whether this state parses document content or a nested inline segment.
     pub(crate) scope: ParserScope,
     /// Context set before entering the PEG inline parser. These fields are
@@ -1133,6 +1135,7 @@ impl<'a> ParserState<'a> {
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
             outer_quote: None,
+            quote_end: None,
             scope: ParserScope::Document,
             inline_ctx: InlineContext {
                 substitutions,
@@ -1203,6 +1206,7 @@ impl<'a> ParserState<'a> {
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
             outer_quote: None,
+            quote_end: None,
             scope: ParserScope::Document,
             inline_ctx: InlineContext {
                 substitutions: SubstitutionPlan::only(&crate::Substitution::Quotes),
@@ -1294,6 +1298,7 @@ impl<'a> ParserState<'a> {
                 }),
             passthrough_spans: parent.passthrough_spans.clone(),
             outer_quote: parent.outer_quote,
+            quote_end: None,
             scope: ParserScope::Inline,
             inline_ctx,
             next_at_sign_cache: Cell::new(None),

@@ -6,6 +6,8 @@
 pub(super) struct OuterQuote {
     pub(super) marker: u8,
     pub(super) constrained: bool,
+    /// The backslash in the content whose escaped pair the quote closes in.
+    pub(super) cut: Option<usize>,
 }
 
 fn is_word_char(b: u8) -> bool {
@@ -68,6 +70,14 @@ impl super::ParserState<'_> {
         if asciidoctor && self.outer_quote.is_some_and(|outer| outer.constrained && outer.marker == marker) {
             return false;
         }
+        // The quote that ends here was read before: the next of its kind needs a character between,
+        // a later kind meets its tag.
+        if let Some((_, before)) = self.quote_end.filter(|&(end, _)| asciidoctor && end == pos) {
+            let own = 2 * quote_order(marker) + 1;
+            if before <= own {
+                return before < own;
+            }
+        }
         if let Some(OuterQuote { marker: outer, .. }) = self.outer_quote.filter(|_| asciidoctor && pos == 0) {
             // The outer quote is a tag by then, or a curved quote's entity, which ends in `;`.
             return if quote_order(outer) <= quote_order(marker) {
@@ -98,16 +108,38 @@ impl super::ParserState<'_> {
             })
     }
 
+    /// Notes where a quote ended and when its kind is read (`QUOTE_SUBS`: the double marks of a kind
+    /// before its single ones).
+    pub(super) fn note_quote_end(&mut self, node: &crate::InlineNode<'_>, end: usize) {
+        use crate::InlineNode;
+        let (marker, form) = match node {
+            InlineNode::BoldText(quote) => (b'*', &quote.form),
+            InlineNode::ItalicText(quote) => (b'_', &quote.form),
+            InlineNode::MonospaceText(quote) => (b'`', &quote.form),
+            InlineNode::HighlightText(quote) => (b'#', &quote.form),
+            _ => return,
+        };
+        self.quote_end = Some((end, 2 * quote_order(marker) + usize::from(*form == crate::FormattingForm::Constrained)));
+    }
+
     /// Whether an escaped attribute list before `mark_at` has had the unconstrained quote there.
     pub(super) fn escape_spent(&self, input: &str, mark_at: usize) -> bool {
         self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor
             && super::brackets::role_escaped(input, mark_at)
     }
 
+    /// Whether the constrained quote whose content starts at `start` opens with a mark an escaped
+    /// double quote left.
+    pub(super) fn opens_in_escaped_pair(&self, input: &str, start: usize, marker: char) -> bool {
+        let head = &input[..start - 1];
+        input[start..].starts_with(marker) && (head.ends_with('\\') || self.escape_spent(input, start - 1))
+            || head.strip_suffix(marker).is_some_and(|head| head.ends_with('\\'))
+    }
+
     /// What the content of an unconstrained or curved quote meets at its edges.
     pub(super) fn inside_quote(&self, marker: u8) -> Option<OuterQuote> {
         if self.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor {
-            Some(OuterQuote { marker, constrained: false })
+            Some(OuterQuote { marker, constrained: false, cut: None })
         } else {
             self.outer_quote
         }

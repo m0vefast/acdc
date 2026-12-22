@@ -210,6 +210,14 @@ pub(super) fn quoted_text(input: &str, at: usize, escaped: bool) -> Option<Quote
         let mut from = content;
         loop {
             let at = from + input[from..].find(close)?;
+            if let Some(slash) = (close.len() == 1).then(|| input[from..at].find('\\')).flatten() {
+                match escaped_pair(input, from + slash, close) {
+                    Some(EscapedPair::Closes(at)) => return Some(found(mark, at + 1)),
+                    Some(EscapedPair::Past(end)) => from = end,
+                    None => from += slash + 1,
+                }
+                continue;
+            }
             let pair = (close.len() == 1 && input[at..].starts_with(&double) && !input[..at].ends_with('\\'))
                 .then(|| super::inline_boundaries::unconstrained_quote_close(input, at + 2, &double, true, true))
                 .flatten();
@@ -241,6 +249,45 @@ pub(super) fn quoted_text(input: &str, at: usize, escaped: bool) -> Option<Quote
         .or_else(|| constrained("#", "#", "&;:}", ""))
         .or_else(|| tight("^"))
         .or_else(|| tight("~"))
+}
+
+/// What a double quote a backslash escapes does to the constrained quote of its kind around it, read
+/// next, over the text without that backslash.
+pub(super) enum EscapedPair {
+    /// The constrained quote closes there, inside the pair.
+    Closes(usize),
+    /// It goes on after the pair.
+    Past(usize),
+}
+
+pub(super) fn escaped_pair(input: &str, slash: usize, mark: &str) -> Option<EscapedPair> {
+    let rest = input.get(slash..)?.strip_prefix('\\')?;
+    let role = match rest.strip_prefix('[') {
+        Some(list) => list.find(']').filter(|&close| close > 0)? + 2,
+        None => 0,
+    };
+    let double = mark.repeat(2);
+    rest[role..].strip_prefix(&*double)?;
+    let open = slash + 1 + role;
+    let end = super::inline_boundaries::unconstrained_quote_close(input, open + 2, &double, true, true)? + 2;
+    let blank = role == 0 && (input[..slash].ends_with(char::is_whitespace) || input[..slash].ends_with(mark));
+    let not_after = if mark == "`" { "\"'`" } else { "" };
+    Some(
+        input[open..end]
+            .match_indices(mark)
+            .map(|(offset, _)| open + offset)
+            .find(|&at| !(at == open && blank) && super::inline_boundaries::closes_at(input, at, mark, not_after))
+            .map_or(EscapedPair::Past(end), EscapedPair::Closes),
+    )
+}
+
+/// Where in the content from `start` stands the backslash of the escaped pair the constrained quote
+/// closes in at `close`.
+pub(super) fn cut_escape(input: &str, start: usize, close: usize, mark: &str) -> Option<usize> {
+    input[start..close]
+        .match_indices('\\')
+        .map(|(offset, _)| offset)
+        .find(|offset| matches!(escaped_pair(input, start + offset, mark), Some(EscapedPair::Closes(at)) if at == close))
 }
 
 /// Whether an attribute list that a backslash escapes ends at `mark_at`: that escape has had the

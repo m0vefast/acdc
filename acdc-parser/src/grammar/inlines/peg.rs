@@ -6,7 +6,7 @@ use crate::{
     grammar::{
         ParserState,
         attributes::AttributeQuote,
-        brackets::{EscapedQuote, Nesting, escaped_bracket_end, escaped_quote, outer_rank, unescaped_bracket_end},
+        brackets::{EscapedPair, EscapedQuote, Nesting, cut_escape, escaped_pair, escaped_bracket_end, escaped_quote, outer_rank, unescaped_bracket_end},
         helpers::{
             BlockParsingMetadata, PositionWithOffset, is_valid_bibliography_id, restore_url_path,
         },
@@ -269,7 +269,8 @@ peg::parser! {
             / curved_quotation_text:curved_quotation_text() { curved_quotation_text }
             / curved_apostrophe_text:curved_apostrophe_text() { curved_apostrophe_text }
             / standalone_curved_apostrophe:standalone_curved_apostrophe() { standalone_curved_apostrophe }
-        ) {
+        ) end:position!() {
+            state.note_quote_end(&inline, end);
             inline
         }
 
@@ -369,7 +370,8 @@ peg::parser! {
             / &['[' | '"'] check_quotes() curved_quotation_text:curved_quotation_text() { curved_quotation_text }
             / &['[' | '\''] check_quotes() curved_apostrophe_text:curved_apostrophe_text() { curved_apostrophe_text }
             / &['`'] check_quotes() standalone_curved_apostrophe:standalone_curved_apostrophe() { standalone_curved_apostrophe }
-            ) {
+            ) end:position!() {
+                state.note_quote_end(&inline, end);
                 inline
             }
 
@@ -468,9 +470,23 @@ peg::parser! {
         ) { node }
 
         rule escaped_quote_text() -> usize
-        = #{|input, start| match escaped_quote(input, start, |marker| state.quote_opening(start + state.inline_ctx.offset, marker)) {
+        = cut_escape_text()
+        / #{|input, start| match escaped_quote(input, start, |marker| state.quote_opening(start + state.inline_ctx.offset, marker)) {
             Some(EscapedQuote::Text(from, to)) => peg::RuleResult::Matched(to, from),
             _ => peg::RuleResult::Failed,
+        }}
+
+        /// The backslash of an escaped pair the quote around this content closes in: dropped, and the
+        /// role or the marks left of the pair are text.
+        rule cut_escape_text() -> usize
+        = #{|input, start| match state.outer_quote.filter(|outer| outer.cut == Some(start) && input[start..].starts_with('\\')) {
+            Some(outer) => {
+                let left = &input[start + 1..];
+                let role = if left.starts_with('[') { left.find(']').map_or(0, |close| close + 1) } else { 0 };
+                let marks = left[role..].bytes().take(2).take_while(|&byte| byte == outer.marker).count();
+                peg::RuleResult::Matched(start + 1 + role + marks, start + 1)
+            }
+            None => peg::RuleResult::Failed,
         }}
 
         rule escaped_quote_constrained()
@@ -1704,7 +1720,8 @@ peg::parser! {
         /// character. A repeated backtick stays inside its delimiter run. Consuming
         /// the boundary supports both `&` and `!` lookaheads.
         rule constrained_boundary_follow(marker: char)
-        = (position:position!() {? (marker == '`' && code_followed_by_attribute(state, position))
+        = ({? (marker == '#').then_some(()).ok_or("a highlight, read after emphasis") }) asciidoctor_mode() &['_'] (italic_text_unconstrained_match() / italic_text_constrained_match())
+        / (position:position!() {? (marker == '`' && code_followed_by_attribute(state, position))
             .then_some(()).ok_or("code followed by an original attribute reference") }) ([_] / ![_])
         / !['a'..='z' | 'A'..='Z' | '0'..='9' | '_'] c:['\0'..='\x7f'] {?
             if c == marker && c == '`' { Err("same formatting marker") } else { Ok(()) }
@@ -1758,16 +1775,28 @@ peg::parser! {
         rule constrained_formatting_content(marker: char)
         = empty_quote_content() &constrained_formatting_close(marker)
         / escaped_double_content(marker)
-        / start:position!() constrained_formatting_edge(start) (unconstrained_quote(marker) / formatting_link_match() / [_])
-          (constrained_formatting_text(marker) / unconstrained_quote(marker) / formatting_link_match() / !constrained_formatting_close(marker) [_])*
+        / closed_in_escaped_pair(marker)
+        / start:position!() constrained_formatting_edge(start) (past_escaped_pair(marker) / unconstrained_quote(marker) / formatting_link_match() / [_])
+          (constrained_formatting_text(marker) / past_escaped_pair(marker) / unconstrained_quote(marker) / formatting_link_match()
+            / !(constrained_formatting_close(marker) / closed_in_escaped_pair(marker)) [_])*
+          closed_in_escaped_pair(marker)?
+
+        rule closed_in_escaped_pair(marker: char)
+        = &['\\'] asciidoctor_mode() #{|input, start| match escaped_pair(input, start, marker.encode_utf8(&mut [0; 4])) {
+            Some(EscapedPair::Closes(at)) => peg::RuleResult::Matched(at, ()),
+            _ => peg::RuleResult::Failed,
+        }}
+
+        rule past_escaped_pair(marker: char)
+        = &['\\'] asciidoctor_mode() #{|input, start| match escaped_pair(input, start, marker.encode_utf8(&mut [0; 4])) {
+            Some(EscapedPair::Past(end)) => peg::RuleResult::Matched(end, ()),
+            _ => peg::RuleResult::Failed,
+        }}
 
         /// What an escaped double mark leaves: no later double mark pairs with its close.
         rule escaped_double_content(marker: char)
         = asciidoctor_mode() #{|input, start| {
-            let mark = start - 1;
-            let head = &input[..mark];
-            let escaped = input[start..].starts_with(marker) && (head.ends_with('\\') || state.escape_spent(input, mark))
-                || head.strip_suffix(marker).is_some_and(|head| head.ends_with('\\'));
+            let escaped = state.opens_in_escaped_pair(input, start, marker);
             let not_after = if marker == '`' { "\"'`" } else { "" };
             match escaped.then(|| constrained_quote_close(input, start, marker.encode_utf8(&mut [0; 4]), not_after)).flatten() {
                 Some(end) => peg::RuleResult::Matched(end, ()),
@@ -1837,7 +1866,10 @@ peg::parser! {
                 position: content_start.position,
             };
             let saved_delimiter = state.outer_quote;
-            state.outer_quote = Some(OuterQuote { marker: b'*', constrained: true });
+            let cut = (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor)
+                .then(|| (!state.opens_in_escaped_pair(state.input, start + 1, '*')).then(|| cut_escape(state.input, start + 1, close, "*"))?)
+                .flatten();
+            state.outer_quote = Some(OuterQuote { marker: b'*', constrained: true, cut });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained bold text content"
@@ -1910,7 +1942,10 @@ peg::parser! {
                 position: content_start.position,
             };
             let saved_delimiter = state.outer_quote;
-            state.outer_quote = Some(OuterQuote { marker: b'_', constrained: true });
+            let cut = (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor)
+                .then(|| (!state.opens_in_escaped_pair(state.input, start + 1, '_')).then(|| cut_escape(state.input, start + 1, close, "_"))?)
+                .flatten();
+            state.outer_quote = Some(OuterQuote { marker: b'_', constrained: true, cut });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained italic text content"
@@ -2069,7 +2104,10 @@ peg::parser! {
                 position: content_start.position,
             };
             let saved_delimiter = state.outer_quote;
-            state.outer_quote = Some(OuterQuote { marker: b'`', constrained: true });
+            let cut = (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor)
+                .then(|| (!state.opens_in_escaped_pair(state.input, start + 1, '`')).then(|| cut_escape(state.input, start + 1, close, "`"))?)
+                .flatten();
+            state.outer_quote = Some(OuterQuote { marker: b'`', constrained: true, cut });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained monospace text content"
@@ -2183,7 +2221,10 @@ peg::parser! {
                 position: content_start.position,
             };
             let saved_delimiter = state.outer_quote;
-            state.outer_quote = Some(OuterQuote { marker: b'#', constrained: true });
+            let cut = (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor)
+                .then(|| (!state.opens_in_escaped_pair(state.input, start + 1, '#')).then(|| cut_escape(state.input, start + 1, close, "#"))?)
+                .flatten();
+            state.outer_quote = Some(OuterQuote { marker: b'#', constrained: true, cut });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained highlight text content"
