@@ -14,9 +14,9 @@ E02 indexterm:\[Hidden \\\\\] term\]
 
 E03 ((Short \\\] term))
 
-E04 https://example.org\[URL \\\] text\]
+E04 https\://example.org\[URL \\\] text\]
 
-E05 mailto:user@example.org\[Mail \\\] text\]
+E05 mailto:user\@example.org\[Mail \\\] text\]
 
 E06 xref:target\[Cross \\\] text\]
 

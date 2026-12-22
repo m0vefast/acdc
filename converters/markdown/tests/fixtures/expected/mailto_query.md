@@ -53,4 +53,4 @@ Email links.
 
 [Plain text](mailto:plain@example.org?subject=%2ABold%2A%20%3Ctag%3E%20%28C%29&body=a%20-%3E%20b)
 
-mailto:literal@example.org\[Literal,Subject,Body\]
+mailto:literal\@example.org\[Literal,Subject,Body\]

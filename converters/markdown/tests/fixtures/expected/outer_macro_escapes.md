@@ -31,11 +31,11 @@ E08 \\anchor:unused\[Incomplete
 
 E09 \\[One](https://example.org) and \\\\[Two](https://example.org) and \\\\\\[Three](https://example.org).
 
-E10 https://example.org\[One\] and \\\\https://example.org\[Two\] and \\\\\\https://example.org\[Three\].
+E10 https\://example.org\[One\] and \\\\https\://example.org\[Two\] and \\\\\\https\://example.org\[Three\].
 
-E11 [Label](https://example.org) and link:manual.html\[File\] and link:mailto:user@example.org\[Mail\].
+E11 [Label](https://example.org) and link:manual.html\[File\] and link:mailto:user\@example.org\[Mail\].
 
-E12 mailto:user@example.org\[One\] and \\mailto:user@example.org\[Two\].
+E12 mailto:user\@example.org\[One\] and \\mailto:user\@example.org\[Two\].
 
 E13 \<\<target\>\> and \\\<\<target\>\> and ((Visible)) and \\((Visible)).
 

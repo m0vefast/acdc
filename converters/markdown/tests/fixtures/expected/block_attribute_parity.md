@@ -13,10 +13,10 @@
 > — A \] B, <cite>Notes</cite>
 
 > Unquoted comma.
-> — https://example.com\[Someone, <cite>Part 1\]</cite>
+> — https\://example.com\[Someone, <cite>Part 1\]</cite>
 
 > Quoted comma.
-> — https://example.com\[Someone, Part 1\], <cite>Final</cite>
+> — https\://example.com\[Someone, Part 1\], <cite>Final</cite>
 
 > Quote-delimited slot.
 > — Quoted author, <cite>Adjacent citation</cite>
@@ -79,7 +79,7 @@
 > — A’B, <cite>Notes</cite>
 
 > Unquoted macros.
-> — https://example.com\[Literal Author\], <cite>https://example.org\[Literal Work\]</cite>
+> — https\://example.com\[Literal Author\], <cite>https\://example.org\[Literal Work\]</cite>
 
 > Single-quoted macros.
 > — [Linked Author](https://example.com), <cite>[Linked Work](https://example.org)</cite>

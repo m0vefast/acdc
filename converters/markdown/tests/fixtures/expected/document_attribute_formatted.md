@@ -21,7 +21,7 @@ Macros: [Site](https://example.org) / <a id="_indexterm_0"></a>Term / [^n] / [^n
 
 Empty: ** / <strong></strong>. Escaped: **{name}**.
 
-Order: pass:q,c\[\*Escaped\*\] / pass:m,c\[https://example.org\[Escaped site\]\]. Partial: prefix pass:q\[\*Literal\*\].
+Order: pass:q,c\[\*Escaped\*\] / pass:m,c\[https\://example.org\[Escaped site\]\]. Partial: prefix pass:q\[\*Literal\*\].
 
 |  |  |
 | :--- | :--- |

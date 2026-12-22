@@ -17,8 +17,7 @@ use acdc_converters_core::{
     list::OrderedListNumbering,
     media::{resolve_target, with_time_range_from_attributes},
     section::{
-        appendix_number_prefix, book_chapter_signifier,
-        part_number_prefix, section_number_prefix,
+        appendix_number_prefix, book_chapter_signifier, part_number_prefix, section_number_prefix,
     },
     substitutions::{Replacements, TextBoundaries, apply_passthrough_replacements_iter},
     table::{CellKind, GridRow, column_count, grid_rows, has_spans},
@@ -58,6 +57,13 @@ struct TocRenderPosition {
     base_index: usize,
     parts_at_current_level: bool,
     indent: usize,
+}
+
+/// Whether the source's line ends are line breaks: a verse's are, a quote's are not.
+#[derive(Clone, Copy)]
+enum QuotedLines {
+    Kept,
+    Joined,
 }
 
 #[derive(Clone, Copy)]
@@ -306,16 +312,109 @@ fn strip_callout_guard<'a>(text: &'a str, language_prefix: Option<&str>) -> Cow<
     Cow::Borrowed(text)
 }
 
+/// The least columns a list item's blocks are indented by.
+const LIST_INDENT: usize = 4;
+
+/// Keeps the line written so far: what Markdown reads as syntax depends on
+/// whether a text starts a line.
+struct LineWriter<W> {
+    inner: W,
+    line: Vec<u8>,
+}
+
+impl<W: Write> Write for LineWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        for byte in bytes.iter().take(written) {
+            if *byte == b'\n' {
+                self.line.clear();
+            } else {
+                self.line.push(*byte);
+            }
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W> LineWriter<W> {
+    /// Whether the line holds no text yet, only the markers of its containers.
+    fn at_block_start(&self) -> bool {
+        self.line
+            .split(u8::is_ascii_whitespace)
+            .all(|word| match word {
+                [] | b">" | b"-" => true,
+                [number @ .., b'.'] => number.iter().all(u8::is_ascii_digit),
+                [b'[', b'^', .., b']', b':'] => true,
+                _ => false,
+            })
+    }
+}
+
+/// `line`, which starts a Markdown line, with a marker it starts with escaped.
+fn escape_block_start(line: &str) -> Cow<'_, str> {
+    let text = line.trim_start();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+    let only = |ch| !text.is_empty() && text.trim_end().trim_matches(ch).is_empty();
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let hashes = text.bytes().take_while(|byte| *byte == b'#').count();
+    let marker = if (1..=9).contains(&digits)
+        && text
+            .get(digits..)
+            .and_then(|rest| rest.strip_prefix(['.', ')']))
+            .is_some_and(ends)
+    {
+        digits
+    } else if text.strip_prefix(['-', '+']).is_some_and(ends)
+        || ((1..=6).contains(&hashes) && text.get(hashes..).is_some_and(ends))
+        || only('-')
+        || only('=')
+    {
+        0
+    } else {
+        return Cow::Borrowed(line);
+    };
+    let (before, after) = line.split_at(line.len() - text.len() + marker);
+    Cow::Owned(format!("{before}\\{after}"))
+}
+
+/// Escape what GitHub links on its own in a text that is no link.
+fn escape_addresses(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for (index, ch) in text.char_indices() {
+        let before = result.chars().next_back();
+        let after = text.get(index + ch.len_utf8()..).unwrap_or_default();
+        let word_after = after.starts_with(char::is_alphanumeric);
+        let links = match ch {
+            ':' => after.starts_with("//") && before.is_some_and(char::is_alphanumeric),
+            '@' => {
+                word_after && before.is_some_and(|ch| ch.is_alphanumeric() || "._+-".contains(ch))
+            }
+            '.' => word_after && result.to_ascii_lowercase().ends_with("www"),
+            _ => false,
+        };
+        if links {
+            result.push('\\');
+        }
+        result.push(ch);
+    }
+    result
+}
+
 /// Markdown visitor that generates Markdown output from `AsciiDoc` AST.
 pub(crate) struct MarkdownVisitor<'a, 'd, W: Write> {
-    writer: W,
+    writer: LineWriter<W>,
     pub(crate) converter: &'d Converter<'a>,
 
     /// Per-conversion diagnostics handle.
     pub(crate) diagnostics: Diagnostics<'d>,
     /// Current heading level (for nested sections).
     pub(crate) heading_level: usize,
-    list_depth: usize,
+    /// The columns the current list item's blocks are indented by.
+    list_indent: usize,
     emitted_anchors: HashSet<String>,
     in_link_text: bool,
     collect_index_terms: bool,
@@ -332,12 +431,15 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         diagnostics: Diagnostics<'d>,
     ) -> Self {
         Self {
-            writer,
+            writer: LineWriter {
+                inner: writer,
+                line: Vec::new(),
+            },
             converter,
 
             diagnostics,
             heading_level: 0,
-            list_depth: 0,
+            list_indent: 0,
             emitted_anchors: HashSet::new(),
             in_link_text: false,
             collect_index_terms: true,
@@ -364,7 +466,8 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
                     .and_then(|value| value.text());
                 part_number_prefix(number, signifier)
             } else {
-                let signifier = (section.effective_level() == 1 && section.kind() == SectionKind::Normal)
+                let signifier = (section.effective_level() == 1
+                    && section.kind() == SectionKind::Normal)
                     .then(|| book_chapter_signifier(traversal, None))
                     .flatten();
                 section_number_prefix(number, signifier)
@@ -505,75 +608,26 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         &mut self,
         traversal: &mut TraversalContext<'a>,
         content: ContentRef<'_>,
+        lines: QuotedLines,
     ) -> Result<(), Error> {
-        write!(self.writer, "> ")?;
-        for node in content.inlines() {
-            match node.kind() {
-                InlineKind::Plain(text) => {
-                    self.write_blockquote_text(text.text(), true)?;
-                }
-                InlineKind::Raw(text) => {
-                    self.write_blockquote_text(
-                        &Self::passthrough_content(text.text(), || text.substitutions()),
-                        false,
-                    )?;
-                }
-                InlineKind::Verbatim(text) => {
-                    self.write_blockquote_text(text.text(), false)?;
-                }
-                InlineKind::LineBreak(_) => self.write_blockquote_break()?,
-                InlineKind::Bold(_)
-                | InlineKind::Italic(_)
-                | InlineKind::Monospace(_)
-                | InlineKind::Highlight(_)
-                | InlineKind::Subscript(_)
-                | InlineKind::Superscript(_)
-                | InlineKind::DoubleQuotedSpan(_)
-                | InlineKind::SingleQuotedSpan(_)
-                | InlineKind::StandaloneCurvedApostrophe(_)
-                | InlineKind::CharacterReference(_)
-                | InlineKind::Symbol(_)
-                | InlineKind::Anchor(_)
-                | InlineKind::Footnote(_)
-                | InlineKind::Icon(_)
-                | InlineKind::Image(_)
-                | InlineKind::KeyboardShortcut(_)
-                | InlineKind::Button(_)
-                | InlineKind::MenuPath(_)
-                | InlineKind::UrlMacro(_)
-                | InlineKind::Link(_)
-                | InlineKind::Mailto(_)
-                | InlineKind::Autolink(_)
-                | InlineKind::CrossReference(_)
-                | InlineKind::Passthrough(_)
-                | InlineKind::Stem(_)
-                | InlineKind::IndexTerm(_)
-                | InlineKind::Callout(_)
-                | _ => self.write_inline(traversal, node)?,
-            }
+        let (_, mut text) =
+            self.render_to_string(|visitor| visitor.write_content(traversal, content))?;
+        if matches!(lines, QuotedLines::Kept) {
+            // A line break of the text is already written as two spaces.
+            text = text.replace("  \n", "\n").replace('\n', "\\\n");
         }
-        writeln!(self.writer)?;
-        Ok(())
+        self.write_quoted(&text)
     }
 
-    fn write_blockquote_text(&mut self, text: &str, escape: bool) -> Result<(), Error> {
-        let mut lines = text.split('\n').peekable();
-        while let Some(line) = lines.next() {
-            if escape {
-                write!(self.writer, "{}", Self::escape_markdown(line))?;
-            } else {
-                write!(self.writer, "{line}")?;
-            }
-            if lines.peek().is_some() {
-                self.write_blockquote_break()?;
-            }
+    /// Write `text` with every line inside the quote.
+    fn write_quoted(&mut self, text: &str) -> Result<(), Error> {
+        for line in text.trim_end_matches('\n').split('\n') {
+            writeln!(
+                self.writer,
+                "{}",
+                if line.is_empty() { ">" } else { "> " }.to_owned() + line
+            )?;
         }
-        Ok(())
-    }
-
-    fn write_blockquote_break(&mut self) -> Result<(), Error> {
-        writeln!(self.writer, "\\")?;
-        write!(self.writer, "> ")?;
         Ok(())
     }
 
@@ -747,11 +801,27 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
     }
 
     fn write_escaped_text(&mut self, text: &str) -> Result<(), Error> {
-        write!(
-            self.writer,
-            "{}",
-            Self::escape_markdown(&text.replace('&', "&amp;"))
-        )?;
+        self.write_literal(&Self::escape_markdown(&text.replace('&', "&amp;")))
+    }
+
+    /// Write text whose characters are already escaped, keeping its lines and
+    /// addresses from being read as blocks and links.
+    fn write_literal(&mut self, text: &str) -> Result<(), Error> {
+        for (index, line) in text.split('\n').enumerate() {
+            if index > 0 {
+                writeln!(self.writer)?;
+            }
+            let line = if self.writer.at_block_start() {
+                escape_block_start(line)
+            } else {
+                Cow::Borrowed(line)
+            };
+            if self.in_link_text {
+                write!(self.writer, "{line}")?;
+            } else {
+                write!(self.writer, "{}", escape_addresses(&line))?;
+            }
+        }
         Ok(())
     }
 
@@ -800,11 +870,12 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         text: &str,
         substitutions: impl Fn() -> I,
     ) -> Result<(), Error> {
-        write!(
-            self.writer,
-            "{}",
-            Self::passthrough_content(text, substitutions)
-        )?;
+        let literal = substitutions().any(|sub| sub == Substitution::SpecialChars);
+        let content = Self::passthrough_content(text, substitutions);
+        if literal {
+            return self.write_literal(&content);
+        }
+        write!(self.writer, "{content}")?;
         Ok(())
     }
 
@@ -887,7 +958,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             let mut visitor =
                 MarkdownVisitor::new(&mut buffer, self.converter, self.diagnostics.reborrow());
             visitor.heading_level = self.heading_level;
-            visitor.list_depth = self.list_depth;
+            visitor.list_indent = self.list_indent;
             visitor.collect_index_terms = self.collect_index_terms;
             visitor
                 .current_section_title
@@ -1188,9 +1259,9 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         }
 
         let first_real_part = if position.parts_at_current_level {
-            entries
-                .iter()
-                .position(|entry| entry.effective_level() == 0 && entry.kind() == SectionKind::Normal)
+            entries.iter().position(|entry| {
+                entry.effective_level() == 0 && entry.kind() == SectionKind::Normal
+            })
         } else {
             None
         };
@@ -1400,21 +1471,10 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         traversal: &mut TraversalContext<'a>,
         blocks: impl Iterator<Item = BlockRef<'a>>,
     ) -> Result<(), Error> {
-        let mut has_output = false;
-        for block in blocks {
-            if matches!(block.kind(), BlockKind::DocumentAttribute(_)) {
-                traversal.visit_block(self, block)?;
-                continue;
-            }
-            if !self.block_has_output(block) {
-                continue;
-            }
-            if has_output {
-                writeln!(self.writer, ">")?;
-            }
-            write!(self.writer, "> ")?;
-            traversal.visit_block(self, block)?;
-            has_output = true;
+        let (has_output, text) = self
+            .render_to_string(|visitor| visitor.visit_separated_blocks(traversal, blocks, false))?;
+        if has_output {
+            self.write_quoted(&text)?;
         }
         Ok(())
     }
@@ -1622,14 +1682,21 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             CaptionKind::for_style(paragraph.style()),
         )?;
         match paragraph.style() {
-            Some("quote" | "verse") => {
-                self.write_blockquote_inlines(traversal, paragraph.content())?;
+            Some(style @ ("quote" | "verse")) => {
+                let lines = if style == "verse" {
+                    QuotedLines::Kept
+                } else {
+                    QuotedLines::Joined
+                };
+                self.write_blockquote_inlines(traversal, paragraph.content(), lines)?;
                 self.write_attribution(traversal, paragraph.attributes(), "> ")?;
             }
-            Some("abstract") => self.write_blockquote_inlines(traversal, paragraph.content())?,
+            Some("abstract") => {
+                self.write_blockquote_inlines(traversal, paragraph.content(), QuotedLines::Joined)?;
+            }
             Some("sidebar") => {
                 self.write_warning("sidebar-blocks", "sidebar blocks", "using blockquote")?;
-                self.write_blockquote_inlines(traversal, paragraph.content())?;
+                self.write_blockquote_inlines(traversal, paragraph.content(), QuotedLines::Joined)?;
             }
             Some("literal" | "listing" | "source") => {
                 self.write_fenced_code_block(
@@ -1644,7 +1711,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                     "example paragraphs",
                     "using blockquote",
                 )?;
-                self.write_blockquote_inlines(traversal, paragraph.content())?;
+                self.write_blockquote_inlines(traversal, paragraph.content(), QuotedLines::Joined)?;
             }
             _ => {
                 self.write_content(traversal, paragraph.content())?;
@@ -1785,6 +1852,15 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             }
             BlockKind::Quote(node) => {
                 self.visit_blockquote_blocks(traversal, node.blocks())?;
+                // An attribution right under a list or a table joins it.
+                let last = node.blocks().filter(|b| self.block_has_output(*b)).last();
+                if last.is_some_and(|block| !matches!(block.kind(), BlockKind::Paragraph(_)))
+                    && ["attribution", "citetitle"]
+                        .iter()
+                        .any(|name| attribute_content(node.attributes(), name).is_some())
+                {
+                    writeln!(self.writer, ">")?;
+                }
                 self.write_attribution(traversal, node.attributes(), "> ")?;
             }
             BlockKind::Example(node) => {
@@ -1814,7 +1890,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             BlockKind::Passthrough(node) => self.write_raw_block_content(node.content())?,
             BlockKind::Table(node) => self.visit_table_inner(traversal, node, node.attributes())?,
             BlockKind::Verse(node) => {
-                self.write_blockquote_inlines(traversal, node.content())?;
+                self.write_blockquote_inlines(traversal, node.content(), QuotedLines::Kept)?;
                 self.write_attribution(traversal, node.attributes(), "> ")?;
             }
             BlockKind::Stem(node) => {
@@ -1885,19 +1961,13 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             writeln!(self.writer, "> **{label}**")?;
         }
 
-        let mut has_body = false;
-        for block in admonition.blocks() {
-            if !self.block_has_output(block) {
-                continue;
-            }
-            if has_body {
-                writeln!(self.writer, ">")?;
-            }
-            write!(self.writer, "> ")?;
-            traversal.visit_block(self, block)?;
-            has_body = true;
+        let mut shown = admonition
+            .blocks()
+            .filter(|block| self.block_has_output(*block));
+        if shown.next().is_some_and(Self::joins_text_above) {
+            writeln!(self.writer, ">")?;
         }
-        Ok(())
+        self.visit_blockquote_blocks(traversal, admonition.blocks())
     }
 
     fn visit_discrete_header(
@@ -2049,7 +2119,8 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             self.write_content(traversal, item.principal())?;
             writeln!(self.writer)?;
 
-            self.visit_attached_blocks(traversal, item.blocks(), self.list_depth + 1)?;
+            let indent = self.item_indent("-");
+            self.visit_attached_blocks(traversal, item.blocks(), indent)?;
         }
         Ok(())
     }
@@ -2091,7 +2162,8 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                 writeln!(self.writer)?;
             }
             if let Some(definition) = item.definition() {
-                self.visit_attached_blocks(traversal, definition.blocks(), self.list_depth + 1)?;
+                let indent = self.item_indent("-");
+                self.visit_attached_blocks(traversal, definition.blocks(), indent)?;
             }
         }
         Ok(())
@@ -2140,9 +2212,10 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         let item_count = list.items().count();
         let start = list_start(list.attributes());
         for (index, item) in list.items().enumerate() {
-            let number = start.saturating_add(index);
+            let marker = format!("{}.", start.saturating_add(index));
+            let indent = self.item_indent(&marker);
             self.write_list_indent()?;
-            write!(self.writer, "{number}. <em>")?;
+            write!(self.writer, "{marker} <em>")?;
             for (index, term) in item.terms().enumerate() {
                 if index > 0 {
                     write!(self.writer, ", ")?;
@@ -2159,13 +2232,12 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                 .and_then(DescriptionListDefinitionRef::principal)
             {
                 writeln!(self.writer)?;
-                self.write_list_indent()?;
-                write!(self.writer, "    ")?;
+                write!(self.writer, "{:indent$}", "")?;
                 self.write_content(traversal, principal)?;
                 writeln!(self.writer)?;
             }
             if let Some(definition) = item.definition() {
-                self.visit_attached_blocks(traversal, definition.blocks(), self.list_depth + 1)?;
+                self.visit_attached_blocks(traversal, definition.blocks(), indent)?;
             }
             if index + 1 < item_count {
                 writeln!(self.writer)?;
@@ -2757,10 +2829,14 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
     }
 
     fn write_list_indent(&mut self) -> Result<(), Error> {
-        for _ in 0..self.list_depth {
-            write!(self.writer, "    ")?;
-        }
+        write!(self.writer, "{:1$}", "", self.list_indent)?;
         Ok(())
+    }
+
+    /// The columns an item's blocks are indented by: past its marker, or
+    /// Markdown reads them as blocks after the list.
+    fn item_indent(&self, marker: &str) -> usize {
+        self.list_indent + (marker.len() + 1).max(LIST_INDENT)
     }
 
     fn visit_list_items(
@@ -2782,6 +2858,24 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
 
             let is_task = item.checked().is_some();
             let is_checked = matches!(item.checked(), Some(ListItemCheckedStatus::Checked));
+            let indent = self.item_indent(&item_marker);
+            let (_, principal) = self
+                .render_to_string(|visitor| visitor.write_content(traversal, item.principal()))?;
+
+            // A block can't follow an item with no text after an empty line:
+            // it starts on the marker's own line.
+            if !markerless && !is_task && principal.trim().is_empty() {
+                let (_, text) = self.render_to_string(|visitor| {
+                    visitor.visit_separated_blocks(traversal, item.blocks(), false)
+                })?;
+                let mut lines = text.lines();
+                if let Some(first) = lines.next() {
+                    let width = indent - self.list_indent;
+                    writeln!(self.writer, "{item_marker:<width$}{first}")?;
+                    self.write_indented_lines(lines, indent)?;
+                    continue;
+                }
+            }
 
             if !markerless {
                 write!(self.writer, "{item_marker} ")?;
@@ -2796,7 +2890,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                 write!(self.writer, "\\[{checkbox}\\] ")?;
             }
 
-            self.write_content(traversal, item.principal())?;
+            write!(self.writer, "{principal}")?;
             if markerless {
                 writeln!(self.writer, "  ")?;
             } else {
@@ -2806,7 +2900,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             if markerless {
                 self.visit_blocks_between_lines(traversal, item.blocks())?;
             } else {
-                self.visit_attached_blocks(traversal, item.blocks(), self.list_depth + 1)?;
+                self.visit_attached_blocks(traversal, item.blocks(), indent)?;
             }
         }
         Ok(())
@@ -2853,7 +2947,17 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         }
     }
 
-    /// Write a list item's attached blocks at list `depth`. Lists with
+    /// Whether `block` joins the text above it without an empty line: a
+    /// numbered list does unless it starts at 1.
+    fn joins_text_above(block: BlockRef<'_>) -> bool {
+        if let BlockKind::OrderedList(list) = block.kind() {
+            list_start(list.attributes()) != 1
+        } else {
+            false
+        }
+    }
+
+    /// Write a list item's attached blocks `indent` columns in. Lists with
     /// markers are written as they are. Other blocks follow an empty line and
     /// are indented on every line, so Markdown keeps multi-line blocks such as
     /// fenced code inside the item and doesn't join a paragraph to the item
@@ -2862,9 +2966,9 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         &mut self,
         traversal: &mut TraversalContext<'a>,
         blocks: impl Iterator<Item = BlockRef<'a>>,
-        depth: usize,
+        indent: usize,
     ) -> Result<(), Error> {
-        let parent_depth = replace(&mut self.list_depth, depth);
+        let parent_indent = replace(&mut self.list_indent, indent);
         let result = (|| {
             let mut pending = Vec::new();
             let mut wrote_blocks = false;
@@ -2874,9 +2978,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
                     continue;
                 }
                 wrote_blocks |= self.write_indented_blocks(traversal, pending.drain(..))?;
-                // A list after a paragraph needs an empty line, or a
-                // numbered list that doesn't start at 1 joins the paragraph.
-                if wrote_blocks {
+                if wrote_blocks || Self::joins_text_above(block) {
                     writeln!(self.writer)?;
                     wrote_blocks = false;
                 }
@@ -2885,7 +2987,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             self.write_indented_blocks(traversal, pending.into_iter())?;
             Ok(())
         })();
-        self.list_depth = parent_depth;
+        self.list_indent = parent_indent;
         result
     }
 
@@ -2907,15 +3009,23 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             return Ok(false);
         }
         writeln!(self.writer)?;
-        let indent = self.list_depth * 4;
-        for line in text.lines() {
+        self.write_indented_lines(text.lines(), self.list_indent)?;
+        Ok(true)
+    }
+
+    fn write_indented_lines<'t>(
+        &mut self,
+        lines: impl Iterator<Item = &'t str>,
+        indent: usize,
+    ) -> Result<(), Error> {
+        for line in lines {
             if line.is_empty() {
                 writeln!(self.writer)?;
             } else {
                 writeln!(self.writer, "{:indent$}{line}", "")?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn visit_table_inner(
@@ -3154,7 +3264,7 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         let mut result = String::with_capacity(text.len());
         for ch in text.chars() {
             match ch {
-                '\\' | '`' | '*' | '_' | '[' | ']' | '|' | '<' | '>' => {
+                '\\' | '`' | '*' | '_' | '[' | ']' | '|' | '<' | '>' | '~' => {
                     result.push('\\');
                     result.push(ch);
                 }

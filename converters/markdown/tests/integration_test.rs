@@ -773,6 +773,300 @@ fn ordered_list_with_non_numeric_style_warns_and_renders_numerically() -> Result
     Ok(())
 }
 
+/// The blocks and text a Markdown reader finds, one entry each. Whether a list
+/// is loose is not a difference, so a paragraph is only the end of a text.
+fn outline(markdown: &str, variant: MarkdownVariant) -> Vec<String> {
+    fn end_text(text: &mut String, out: &mut Vec<String>) {
+        if !text.is_empty() {
+            out.push(format!("text {:?}", std::mem::take(text)));
+        }
+    }
+    let (mut out, mut text) = (Vec::new(), String::new());
+    for event in parse_markdown(markdown, variant) {
+        match event {
+            Event::Text(content) => text.push_str(&content),
+            Event::Code(content) => text.push_str(&format!("`{content}`")),
+            Event::SoftBreak => text.push('\n'),
+            Event::HardBreak => text.push_str("<br>"),
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {
+                end_text(&mut text, &mut out);
+            }
+            other => {
+                end_text(&mut text, &mut out);
+                out.push(format!("{other:?}"));
+            }
+        }
+    }
+    end_text(&mut text, &mut out);
+    out
+}
+
+/// A child block reads the same inside a container as on its own.
+#[test]
+fn every_child_block_stays_in_its_container() -> Result<(), Error> {
+    // Name, source around the child, and what a reader finds around it.
+    const CONTAINERS: &[(&str, &str, &str, &[&str])] = &[
+        ("quote", "______\n", "\n______", &[QUOTE]),
+        ("note", "[NOTE]\n======\n", "\n======", &[NOTE]),
+        (
+            "quote in quote",
+            "_______\n______\n",
+            "\n______\n_______",
+            &[QUOTE, QUOTE],
+        ),
+        (
+            "quote in item",
+            "* lead\n+\n______\n",
+            "\n______",
+            &[LIST, "Item", LEAD, QUOTE],
+        ),
+        (
+            "note in item",
+            "* lead\n+\n[NOTE]\n======\n",
+            "\n======",
+            &[LIST, "Item", LEAD, NOTE],
+        ),
+        ("item", "* lead\n+\n--\n", "\n--", &[LIST, "Item", LEAD]),
+        (
+            "ordered item",
+            ". lead\n+\n--\n",
+            "\n--",
+            &[ORDERED, "Item", LEAD],
+        ),
+        (
+            "item 100",
+            "[start=100]\n. lead\n+\n--\n",
+            "\n--",
+            &["List(Some(100))", "Item", LEAD],
+        ),
+        (
+            "item with no text",
+            "* {empty}\n+\n--\n",
+            "\n--",
+            &[LIST, "Item"],
+        ),
+        (
+            "ordered item with no text",
+            ". {empty}\n+\n--\n",
+            "\n--",
+            &[ORDERED, "Item"],
+        ),
+        (
+            "item with no text in a quote",
+            "______\n* {empty}\n+\n--\n",
+            "\n--\n______",
+            &[QUOTE, LIST, "Item"],
+        ),
+    ];
+    const QUOTE: &str = "BlockQuote(None)";
+    const NOTE: &str = "BlockQuote(Some(Note))";
+    const LIST: &str = "List(None)";
+    const ORDERED: &str = "List(Some(1))";
+    const LEAD: &str = "text \"lead\"";
+    const CHILDREN: &[(&str, &str)] = &[
+        ("one paragraph", "one"),
+        ("two paragraphs", "one\n\ntwo"),
+        ("paragraph of two lines", "one\ntwo"),
+        ("list", "* one\n* two"),
+        ("ordered list", ". one\n. two"),
+        ("ordered list from 4", "[start=4]\n. one\n. two"),
+        ("nested list", "* one\n** two\n* three"),
+        (
+            "ordered list from 4 in a list",
+            "* one\n[start=4]\n.. two\n* three",
+        ),
+        ("list after a paragraph", "one\n\n* two\n* three"),
+        ("paragraph after a list", "* one\n* two\n\n//-\n\nthree"),
+        ("code", "----\none\n\n  two\nthree\n----"),
+        ("code after a paragraph", "zero\n\n----\none\n\n  two\n----"),
+        (
+            "table",
+            "[%header,cols=2*]\n|===\n|a |b\n\n|c |d\n|e |f\n|===",
+        ),
+        ("quote", "____\none\n\ntwo\n____"),
+        ("quoted paragraph", "[quote]\none\ntwo"),
+        ("note", "[NOTE]\n====\none\n\ntwo\n===="),
+        ("rule between paragraphs", "one\n\n'''\n\ntwo"),
+    ];
+    let mut wrong = Vec::new();
+    for variant in [MarkdownVariant::GitHubFlavored, MarkdownVariant::CommonMark] {
+        for (container, open, close, around) in CONTAINERS {
+            // CommonMark has no alerts; its label is another test's subject.
+            if variant == MarkdownVariant::CommonMark && around.contains(&NOTE) {
+                continue;
+            }
+            for (child, source) in CHILDREN {
+                // Nor tables: both are written as a comment and a label.
+                if variant == MarkdownVariant::CommonMark && ["table", "note"].contains(child) {
+                    continue;
+                }
+                let mut expected: Vec<String> = Vec::new();
+                for name in *around {
+                    expected.push(if name.starts_with("text") {
+                        (*name).to_owned()
+                    } else {
+                        format!("Start({name})")
+                    });
+                }
+                expected.extend(outline(
+                    &convert_str_with_variant(source, variant)?.0,
+                    variant,
+                ));
+                for name in around.iter().rev().filter(|name| !name.starts_with("text")) {
+                    expected.push(match *name {
+                        LIST => "End(List(false))".to_owned(),
+                        name if name.starts_with("List(Some") => "End(List(true))".to_owned(),
+                        name => format!("End({name})"),
+                    });
+                }
+                let input = format!("{open}{source}{close}\n");
+                let (output, _) = convert_str_with_variant(&input, variant)?;
+                if outline(&output, variant) != expected {
+                    wrong.push(format!("{variant}: {child} in {container}:\n{output}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// What AsciiDoc shows inside a quote, where a line of it breaks included.
+#[test]
+fn quoted_lines_break_where_the_source_breaks_them() -> Result<(), Error> {
+    const QUOTE: [&str; 2] = ["Start(BlockQuote(None))", "End(BlockQuote(None))"];
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "[quote]\none\n*two*",
+            &[
+                "text \"one\\n\"",
+                "Start(Strong)",
+                "text \"two\"",
+                "End(Strong)",
+            ],
+        ),
+        ("[quote]\none +\ntwo", &["text \"one<br>two\""]),
+        ("____\none\ntwo\n____", &["text \"one\\ntwo\""]),
+        ("[verse]\none\ntwo", &["text \"one<br>two\""]),
+        (
+            "[verse]\n____\none\ntwo +\nthree\n____",
+            &["text \"one<br>two<br>three\""],
+        ),
+        (
+            "[quote,Someone]\n____\n* one\n* two\n____",
+            &[
+                "Start(List(None))",
+                "Start(Item)",
+                "text \"one\"",
+                "End(Item)",
+                "Start(Item)",
+                "text \"two\"",
+                "End(Item)",
+                "End(List(false))",
+                "text \"— Someone\"",
+            ],
+        ),
+    ];
+    for (source, inside) in cases {
+        let (output, _) = convert_str(&format!("{source}\n"))?;
+        let expected = [&QUOTE[..1], inside, &QUOTE[1..]].concat();
+        assert_eq!(
+            outline(&output, MarkdownVariant::GitHubFlavored),
+            expected,
+            "{source}\n{output}"
+        );
+    }
+    Ok(())
+}
+
+/// Text that looks like Markdown syntax is still that text, wherever a line of it starts.
+#[test]
+fn literal_text_is_never_markdown_syntax() -> Result<(), Error> {
+    const TEXTS: &[&str] = &[
+        "1. x",
+        "1) x",
+        "12. x",
+        "- x",
+        "+ x",
+        "# x",
+        "###### x",
+        "---",
+        "- - -",
+        "===",
+        "~~~",
+        "~~x~~",
+        "a ~~x~~ b",
+        "> x",
+        "``` x",
+        "[^1]",
+        "![x](y)",
+        "&copy; x",
+        "1.",
+        "a - b",
+        "3.14 x",
+    ];
+    const ADDRESSES: &[&str] = &[
+        "https://example.org",
+        "http://example.org/a",
+        "a@example.org",
+    ];
+    const PLACES: &[(&str, &str, &str)] = &[
+        ("paragraph", "{empty}", ""),
+        ("second line", "first\n{empty}", ""),
+        ("item", "* {empty}", ""),
+        ("ordered item", ". {empty}", ""),
+        ("quote", "____\n{empty}", "\n____"),
+        ("quoted paragraph", "[quote]\n{empty}", ""),
+        ("quoted second line", "[quote]\nfirst\n{empty}", ""),
+        ("note", "NOTE: {empty}", ""),
+    ];
+    let mut wrong = Vec::new();
+    for (place, before, after) in PLACES {
+        let plain = outline(
+            &convert_str(&format!("{before}MARK{after}\n"))?.0,
+            MarkdownVariant::GitHubFlavored,
+        );
+        for text in TEXTS {
+            let quoted = format!("{text:?}");
+            let expected: Vec<String> = plain
+                .iter()
+                .map(|entry| entry.replace("MARK", quoted.trim_matches('"')))
+                .collect();
+            // Some of the texts are AsciiDoc syntax, and `]` ends a pass:c[].
+            let written = [
+                (!text.contains(['~', '`', '&']) && !text.contains("##"))
+                    .then(|| (*text).to_owned()),
+                (!text.contains(']')).then(|| format!("pass:c[{text}]")),
+            ];
+            for source in written.into_iter().flatten() {
+                let (output, _) = convert_str(&format!("{before}{source}{after}\n"))?;
+                if outline(&output, MarkdownVariant::GitHubFlavored) != expected {
+                    wrong.push(format!("{source} in {place}:\n{output}"));
+                }
+            }
+        }
+        for address in ADDRESSES {
+            // This reader links no bare address; GitHub and Glyph do.
+            let (output, _) = convert_str(&format!("{before}pass:c[{address}]{after}\n"))?;
+            if output.contains(address) {
+                wrong.push(format!("{address} in {place} is a link:\n{output}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// Count, while reading `markdown` as `CommonMark`: lists, list items, and the
 /// paragraphs and code blocks that sit inside a list item.
 fn list_item_contents(markdown: &str) -> (usize, usize, usize, usize) {

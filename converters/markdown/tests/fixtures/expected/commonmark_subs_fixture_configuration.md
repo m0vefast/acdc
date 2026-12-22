@@ -6,7 +6,7 @@ Ordinary: Early / **Bold** / \*Literal\*.
 Code: Early / Bold / *Literal*.
 ```
 
-Literal: \*bold\* / {name} / https://example.org\[Site\].
+Literal: \*bold\* / {name} / https\://example.org\[Site\].
 
 Escaped: \\\[subs="none"\] stays text.
 

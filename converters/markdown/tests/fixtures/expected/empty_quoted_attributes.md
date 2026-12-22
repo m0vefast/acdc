@@ -44,7 +44,7 @@ Q16 Before <strong></strong> and <em></em> after.
 
 Q17 Before **text** and **text** after.
 
-Q18 Before \*\*, \_\_, ##, ^^ and ~~ after.
+Q18 Before \*\*, \_\_, ##, ^^ and \~\~ after.
 
 Q19 Before \*\* and **{missing}** after.
 
