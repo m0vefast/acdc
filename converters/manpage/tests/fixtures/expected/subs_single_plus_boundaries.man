@@ -80,9 +80,9 @@ S22 +before +{word} after++.
 .sp
 S23 ++before +{word} after+++.
 .sp
-S24 pass:[before {word} after]\&.
+S24 pass:[before {word} after].
 .sp
-S25 pass:[before \(aq{word}\(aq after]\&.
+S25 pass:[before \(aq{word}\(aq after].
 .sp
 S26 \(aq+café+\(aq and +café+.
 .sp

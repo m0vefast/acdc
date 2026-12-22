@@ -386,11 +386,11 @@ peg::parser! {
 
         rule monospace_pattern()
             = &"`" (({? (!state.defer_monospace).then_some(()).ok_or("attributes precede quotes") })
-              ("``" (!"``" code_text())+ "``" / "`" !['`' | ' ' | '\t' | '\n'] code_text() (!"`" code_text())* "`")
+              ("``" code_text() (!"``" code_text())* "``" / "`" !['`' | ' ' | '\t' | '\n'] code_text() (!"`" code_text())* "`")
             / (start:position!()
               {? (!state.input.borrow()[..start].trim_end_matches('`').ends_with('\\'))
                   .then_some(()).ok_or("escaped code delimiter") })
-              ("``" (!"``" code_text())+ "``"
+              ("``" code_text() (!"``" code_text())* "``"
               / (start:position!() {? check_constrained_opening_boundary(start, state.input.borrow().as_bytes(), None, b'`')
                   .then_some(()).ok_or("code opening boundary") })
                 "`" ![' ' | '\t'..='\r'] code_text()

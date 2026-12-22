@@ -60,7 +60,7 @@ Q24 Before **<em></em>** after.
 
 Q25 Before <strong></strong> and **text** after.
 
-Q26 Before **\*\*** after.
+Q26 Before **\***\* after.
 
 Q27 See [Empty target](#empty-id).
 

@@ -135,7 +135,7 @@
 
 #text("Q25 Before ")#strong[]#text(" and ")#strong[#text("text")]#text(" after.")
 
-#text("Q26 Before ")#strong[#text("**")]#text(" after.")
+#text("Q26 Before ")#strong[#text("*")]#text("* after.")
 
 #text("Q27 See ")#context link(query(<id-656d7074792d6964>).first().location())[#text("Empty target")]#text(".")
 

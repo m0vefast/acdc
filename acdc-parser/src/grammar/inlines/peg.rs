@@ -10,7 +10,7 @@ use crate::{
         helpers::{
             BlockParsingMetadata, PositionWithOffset, is_valid_bibliography_id, restore_url_path,
         },
-        inline_boundaries::{check_constrained_closing_at_end, check_constrained_opening_boundary},
+        inline_boundaries::{OuterQuote, check_constrained_opening_boundary, constrained_quote_close, unconstrained_quote_close},
         inline_preprocessing,
         inline_preprocessor::InlinePreprocessorParserState,
         inline_processing::process_inlines,
@@ -86,7 +86,7 @@ peg::parser! {
         = {? (state.options.compatibility_mode == crate::CompatibilityMode::Asciidoctor && !state.attribute_passthroughs.is_empty()).then_some(()).ok_or("literal passthrough prefix") }
         rule attributed_passthrough_index(start: usize) -> usize
         = check_passthrough_attributes() "\u{FFFD}\u{FFFD}\u{FFFD}" index:$(['0'..='9']+) "\u{FFFD}\u{FFFD}\u{FFFD}"
-          {? index.parse::<usize>().ok().filter(|index| state.attribute_passthrough(*index).is_some_and(|pass| matches!(pass.kind, PassthroughKind::Single | PassthroughKind::Double | PassthroughKind::Triple) && (pass.kind != PassthroughKind::Single || check_constrained_opening_boundary(start, state.input.as_bytes(), state.outer_constrained_delimiter, b'+')))).ok_or("plus passthrough") }
+          {? index.parse::<usize>().ok().filter(|index| state.attribute_passthrough(*index).is_some_and(|pass| matches!(pass.kind, PassthroughKind::Single | PassthroughKind::Double | PassthroughKind::Triple) && (pass.kind != PassthroughKind::Single || check_constrained_opening_boundary(start, state.input.as_bytes(), state.outer_quote.map(|outer| outer.marker), b'+')))).ok_or("plus passthrough") }
 
         rule check_passthrough_prefix(start: usize)
         = {? (start == 0 || state.input.as_bytes().get(start - 1) != Some(&b'\\')).then_some(()).ok_or("escaped passthrough prefix") }
@@ -1630,7 +1630,7 @@ peg::parser! {
         = "xref:" xref_target() "[" cross_reference_macro_text() "]"
 
         rule bold_text_unconstrained() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "**" content_start:position!() content:$(empty_quote_content() &"**" / (!"**" [_])+) close:position!() "**" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "**" content_start:position!() content:$(empty_quote_content() &"**" / unconstrained_content("**")) close:position!() "**" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -1646,10 +1646,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found unconstrained bold text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'*');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process unconstrained bold text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::BoldText(Bold {
                 content,
                 role,
@@ -1663,17 +1667,17 @@ peg::parser! {
 
         /// Match unconstrained bold without consuming - for use in negative lookaheads.
         rule bold_text_unconstrained_match()
-        = inline_attributes()? open:position!() "**" (empty_quote_content() &"**" / (!"**" [_])+) close:position!() "**" check_quote_markers((open, 2), (close, 2))
+        = inline_attributes()? open:position!() "**" (empty_quote_content() &"**" / unconstrained_content("**")) close:position!() "**" check_quote_markers((open, 2), (close, 2))
 
         /// A different non-word character or end of input closes constrained formatting.
         /// Formatting marks are punctuation too; an underscore remains a word
-        /// character. A repeated marker stays inside its delimiter run. Consuming
+        /// character. A repeated backtick stays inside its delimiter run. Consuming
         /// the boundary supports both `&` and `!` lookaheads.
         rule constrained_boundary_follow(marker: char)
         = (position:position!() {? (marker == '`' && code_followed_by_attribute(state, position))
             .then_some(()).ok_or("code followed by an original attribute reference") }) ([_] / ![_])
         / !['a'..='z' | 'A'..='Z' | '0'..='9' | '_'] c:['\0'..='\x7f'] {?
-            if c == marker { Err("same formatting marker") } else { Ok(()) }
+            if c == marker && c == '`' { Err("same formatting marker") } else { Ok(()) }
         }
         / non_word_non_ascii_char()
         / ![_]
@@ -1723,8 +1727,24 @@ peg::parser! {
 
         rule constrained_formatting_content(marker: char)
         = empty_quote_content() &constrained_formatting_close(marker)
-        / start:position!() constrained_formatting_edge(start) (formatting_link_match() / [_])
-          (constrained_formatting_text(marker) / formatting_link_match() / !constrained_formatting_close(marker) [_])*
+        / start:position!() constrained_formatting_edge(start) (unconstrained_quote(marker) / formatting_link_match() / [_])
+          (constrained_formatting_text(marker) / unconstrained_quote(marker) / formatting_link_match() / !constrained_formatting_close(marker) [_])*
+
+        /// A complete double-marked quote, read before the constrained one around it.
+        rule unconstrained_quote(marker: char)
+        = #{|input, start| {
+            let mark = match marker { '*' => "**", '_' => "__", '`' => "``", _ => "##" };
+            let end = (input[start..].starts_with(mark) && !input[..start].ends_with('\\'))
+                .then(|| unconstrained_quote_close(input, start + 2, mark, true, true))
+                .flatten();
+            match end { Some(end) => peg::RuleResult::Matched(end + 2, ()), None => peg::RuleResult::Failed }
+        }}
+
+        rule unconstrained_content(mark: &'static str)
+        = #{|input, start| match unconstrained_quote_close(input, start, mark, state.outer_quote.is_some_and(|outer| outer.constrained && mark.as_bytes()[0] == outer.marker), state.quote_closing(state.input.len(), mark.as_bytes()[0])) {
+            Some(end) => peg::RuleResult::Matched(end, ()),
+            None => peg::RuleResult::Failed,
+        }}
 
         rule constrained_formatting_text(marker: char)
         = #{|input, start| {
@@ -1751,14 +1771,14 @@ peg::parser! {
             let id = attrs.and_then(|(_roles, id)| id);
 
             // Check if we're at start of input OR preceded by word boundary character
-            let absolute_pos = start + state.inline_ctx.offset;
+            let absolute_pos = attrs_start + state.inline_ctx.offset;
             if !state.quote_opening(absolute_pos, b'*') {
                 tracing::debug!(absolute_pos, "Invalid word boundary for constrained bold");
                 return Err("invalid word boundary for constrained bold");
             }
 
             // Check closing boundary: if at end of input, validate outer delimiter
-            if !check_constrained_closing_at_end(end, state.input.len(), state.outer_constrained_delimiter) {
+            if !state.quote_closing(end, b'*') {
                 return Err("invalid closing boundary for constrained bold");
             }
 
@@ -1771,13 +1791,13 @@ peg::parser! {
                 offset: content_start.offset + 1,
                 position: content_start.position,
             };
-            let saved_delimiter = state.outer_constrained_delimiter;
-            state.outer_constrained_delimiter = Some(b'*');
+            let saved_delimiter = state.outer_quote;
+            state.outer_quote = Some(OuterQuote { marker: b'*', constrained: true });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained bold text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
 
             Ok(InlineNode::BoldText(Bold {
@@ -1801,7 +1821,7 @@ peg::parser! {
         constrained_boundary_follow('*')
         {?
             let valid_opening = state.quote_opening(boundary_pos, b'*');
-            let valid_closing = check_constrained_closing_at_end(closing_pos, state.input.len(), state.outer_constrained_delimiter);
+            let valid_closing = state.quote_closing(closing_pos, b'*');
 
             if valid_opening && valid_closing { Ok(()) } else { Err("invalid word boundary") }
         }
@@ -1825,13 +1845,13 @@ peg::parser! {
             let id = attrs.and_then(|(_roles, id)| id);
 
             // Check if we're at start of input OR preceded by word boundary character
-            let absolute_pos = start + state.inline_ctx.offset;
+            let absolute_pos = attrs_start + state.inline_ctx.offset;
             if !state.quote_opening(absolute_pos, b'_') {
                 return Err("invalid word boundary for constrained italic");
             }
 
             // Check closing boundary: if at end of input, validate outer delimiter
-            if !check_constrained_closing_at_end(end, state.input.len(), state.outer_constrained_delimiter) {
+            if !state.quote_closing(end, b'_') {
                 return Err("invalid closing boundary for constrained italic");
             }
 
@@ -1844,13 +1864,13 @@ peg::parser! {
                 offset: content_start.offset + 1,
                 position: content_start.position,
             };
-            let saved_delimiter = state.outer_constrained_delimiter;
-            state.outer_constrained_delimiter = Some(b'_');
+            let saved_delimiter = state.outer_quote;
+            state.outer_quote = Some(OuterQuote { marker: b'_', constrained: true });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained italic text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
             Ok(InlineNode::ItalicText(Italic {
                 content,
@@ -1873,13 +1893,13 @@ peg::parser! {
         constrained_boundary_follow('_')
         {?
             let valid_opening = state.quote_opening(boundary_pos, b'_');
-            let valid_closing = check_constrained_closing_at_end(closing_pos, state.input.len(), state.outer_constrained_delimiter);
+            let valid_closing = state.quote_closing(closing_pos, b'_');
 
             if valid_opening && valid_closing { Ok(()) } else { Err("invalid word boundary") }
         }
 
         rule italic_text_unconstrained() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "__" content_start:position!() content:$(empty_quote_content() &"__" / (!"__" [_])+) close:position!() "__" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "__" content_start:position!() content:$(empty_quote_content() &"__" / unconstrained_content("__")) close:position!() "__" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -1895,10 +1915,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found unconstrained italic text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'_');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process unconstrained italic text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::ItalicText(Italic {
                 content,
                 role,
@@ -1912,10 +1936,10 @@ peg::parser! {
 
         /// Match unconstrained italic without consuming - for use in negative lookaheads.
         rule italic_text_unconstrained_match()
-        = inline_attributes()? open:position!() "__" (empty_quote_content() &"__" / (!"__" [_])+) close:position!() "__" check_quote_markers((open, 2), (close, 2))
+        = inline_attributes()? open:position!() "__" (empty_quote_content() &"__" / unconstrained_content("__")) close:position!() "__" check_quote_markers((open, 2), (close, 2))
 
         rule monospace_text_unconstrained() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "``" content_start:position!() content:$(empty_quote_content() &"``" / (!"``" [_])+) close:position!() "``" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "``" content_start:position!() content:$(empty_quote_content() &"``" / unconstrained_content("``")) close:position!() "``" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -1931,10 +1955,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found unconstrained monospace text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'`');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process unconstrained monospace text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::MonospaceText(Monospace {
                 content,
                 role,
@@ -1948,7 +1976,7 @@ peg::parser! {
 
         /// Match unconstrained monospace without consuming - for use in negative lookaheads.
         rule monospace_text_unconstrained_match()
-        = inline_attributes()? open:position!() "``" (empty_quote_content() &"``" / (!"``" [_])+) close:position!() "``" check_quote_markers((open, 2), (close, 2))
+        = inline_attributes()? open:position!() "``" (empty_quote_content() &"``" / unconstrained_content("``")) close:position!() "``" check_quote_markers((open, 2), (close, 2))
 
         // Reserve backticks beside quotes for curved quotation syntax.
         rule monospace_boundary_follow()
@@ -1976,13 +2004,13 @@ peg::parser! {
             let id = attrs.and_then(|(_roles, id)| id);
 
             // Check if we're at start of input OR preceded by word boundary character
-            let absolute_pos = start + state.inline_ctx.offset;
+            let absolute_pos = attrs_start + state.inline_ctx.offset;
             if !check_code_opening_boundary(state, absolute_pos) {
                 return Err("monospace must be at word boundary");
             }
 
             // Check closing boundary: if at end of input, validate outer delimiter
-            if !check_constrained_closing_at_end(end, state.input.len(), state.outer_constrained_delimiter) {
+            if !state.quote_closing(end, b'`') {
                 return Err("invalid closing boundary for constrained monospace");
             }
 
@@ -1995,13 +2023,13 @@ peg::parser! {
                 offset: content_start.offset + 1,
                 position: content_start.position,
             };
-            let saved_delimiter = state.outer_constrained_delimiter;
-            state.outer_constrained_delimiter = Some(b'`');
+            let saved_delimiter = state.outer_quote;
+            state.outer_quote = Some(OuterQuote { marker: b'`', constrained: true });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained monospace text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
             Ok(InlineNode::MonospaceText(Monospace {
                 content,
@@ -2024,13 +2052,13 @@ peg::parser! {
         monospace_boundary_follow()
         {?
             let valid_opening = check_code_opening_boundary(state, boundary_pos);
-            let valid_closing = check_constrained_closing_at_end(closing_pos, state.input.len(), state.outer_constrained_delimiter);
+            let valid_closing = state.quote_closing(closing_pos, b'`');
 
             if valid_opening && valid_closing { Ok(()) } else { Err("monospace must be at word boundary") }
         }
 
         rule highlight_text_unconstrained() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "##" content_start:position!() content:$(empty_quote_content() &"##" / (!"##" [_])+) close:position!() "##" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "##" content_start:position!() content:$(empty_quote_content() &"##" / unconstrained_content("##")) close:position!() "##" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2046,10 +2074,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found unconstrained highlight text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'#');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process unconstrained highlight text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::HighlightText(Highlight {
                 content,
                 role,
@@ -2063,7 +2095,7 @@ peg::parser! {
 
         /// Match unconstrained highlight without consuming - for use in negative lookaheads.
         rule highlight_text_unconstrained_match()
-        = inline_attributes()? open:position!() "##" (empty_quote_content() &"##" / (!"##" [_])+) close:position!() "##" check_quote_markers((open, 2), (close, 2))
+        = inline_attributes()? open:position!() "##" (empty_quote_content() &"##" / unconstrained_content("##")) close:position!() "##" check_quote_markers((open, 2), (close, 2))
 
         rule highlight_text_constrained() -> InlineNode<'input>
         = attrs_start:position!() attrs:inline_attributes()?
@@ -2085,14 +2117,14 @@ peg::parser! {
             let id = attrs.and_then(|(_roles, id)| id);
 
             // Check if we're at start of input OR preceded by word boundary character
-            let absolute_pos = start + state.inline_ctx.offset;
+            let absolute_pos = attrs_start + state.inline_ctx.offset;
             if !state.quote_opening(absolute_pos, b'#') {
                 tracing::debug!(absolute_pos, "Invalid word boundary for constrained highlight");
                 return Err("invalid word boundary for constrained highlight");
             }
 
             // Check closing boundary: if at end of input, validate outer delimiter
-            if !check_constrained_closing_at_end(end, state.input.len(), state.outer_constrained_delimiter) {
+            if !state.quote_closing(end, b'#') {
                 return Err("invalid closing boundary for constrained highlight");
             }
 
@@ -2105,13 +2137,13 @@ peg::parser! {
                 offset: content_start.offset + 1,
                 position: content_start.position,
             };
-            let saved_delimiter = state.outer_constrained_delimiter;
-            state.outer_constrained_delimiter = Some(b'#');
+            let saved_delimiter = state.outer_quote;
+            state.outer_quote = Some(OuterQuote { marker: b'#', constrained: true });
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, adjusted_content_start.offset, end - 1, state.inline_ctx.offset, content),
                 "could not process constrained highlight text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
             Ok(InlineNode::HighlightText(Highlight {
                 content,
@@ -2134,14 +2166,14 @@ peg::parser! {
         constrained_boundary_follow('#')
         {?
             let valid_opening = state.quote_opening(boundary_pos, b'#');
-            let valid_closing = check_constrained_closing_at_end(closing_pos, state.input.len(), state.outer_constrained_delimiter);
+            let valid_closing = state.quote_closing(closing_pos, b'#');
 
             if valid_opening && valid_closing { Ok(()) } else { Err("invalid word boundary") }
         }
 
         /// Parse superscript text (^text^)
         rule superscript_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "^" content_start:position!() content:$(empty_quote_content() &"^" / script_char('^')+) close:position!() "^" check_quote_markers((start, 1), (close, 1)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "^" content_start:position!() content:$(empty_quote_content() &"^" / script_content('^')) close:position!() "^" check_quote_markers((start, 1), (close, 1)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2157,10 +2189,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found superscript text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'^');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 1, state.inline_ctx.offset, content),
                 "could not process superscript text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::SuperscriptText(Superscript {
                 content,
                 role,
@@ -2174,7 +2210,21 @@ peg::parser! {
 
         /// Match superscript text without consuming - for use in negative lookaheads.
         rule superscript_text_match()
-        = inline_attributes()? open:position!() "^" (empty_quote_content() &"^" / script_char('^')+) close:position!() "^" check_quote_markers((open, 1), (close, 1))
+        = inline_attributes()? open:position!() "^" (empty_quote_content() &"^" / script_content('^')) close:position!() "^" check_quote_markers((open, 1), (close, 1))
+
+        /// What a superscript or subscript holds (`\S+?`): its first character may be its own mark.
+        /// A quote with a role is a tag with a space in it by then.
+        rule script_content(mark: char)
+        = !quote_with_attributes(mark) (script_char(mark) / &[c if c == mark] [_])
+          (!quote_with_attributes(mark) script_char(mark))*
+
+        rule quote_with_attributes(mark: char)
+        = &"[" (bold_text_unconstrained_match() / bold_text_constrained_match()
+            / curved_quotation_text_match() / curved_apostrophe_text_match()
+            / monospace_text_unconstrained_match() / monospace_text_constrained_match()
+            / italic_text_unconstrained_match() / italic_text_constrained_match()
+            / highlight_text_unconstrained_match() / highlight_text_constrained_match()
+            / ({? (mark == '~').then_some(()).ok_or("superscript is read first") }) superscript_text_match())
 
         /// A superscript's or subscript's character: neither its mark nor a space, unless a
         /// reference put the space in after quotes ran (`\^(\S+?)\^`, substitutors.rb QUOTE_SUBS).
@@ -2183,7 +2233,7 @@ peg::parser! {
 
         /// Parse subscript text (~text~)
         rule subscript_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "~" content_start:position!() content:$(empty_quote_content() &"~" / script_char('~')+) close:position!() "~" check_quote_markers((start, 1), (close, 1)) end:position!()
+            = attrs_start:position!() attrs:inline_attributes()? start:position!() "~" content_start:position!() content:$(empty_quote_content() &"~" / script_content('~')) close:position!() "~" check_quote_markers((start, 1), (close, 1)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2199,10 +2249,14 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found subscript text inline");
-            let (content, _) = process_inlines_or_err!(
+            let inside = state.inside_quote(b'~');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
+            let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 1, state.inline_ctx.offset, content),
                 "could not process subscript text content"
-            )?;
+            );
+            state.outer_quote = saved_delimiter;
+            let (content, _) = result?;
             Ok(InlineNode::SubscriptText(Subscript {
                 content,
                 role,
@@ -2216,11 +2270,26 @@ peg::parser! {
 
         /// Match subscript text without consuming - for use in negative lookaheads.
         rule subscript_text_match()
-        = inline_attributes()? open:position!() "~" (empty_quote_content() &"~" / script_char('~')+) close:position!() "~" check_quote_markers((open, 1), (close, 1))
+        = inline_attributes()? open:position!() "~" (empty_quote_content() &"~" / script_content('~')) close:position!() "~" check_quote_markers((open, 1), (close, 1))
+
+        rule curved_opening(marker: u8)
+        = position:position!() {?
+            state.quote_opening(position, marker).then_some(()).ok_or("a curved quote cannot open here")
+        }
+
+        /// What a curved quote holds, to the mark that closes it.
+        rule curved_content(close: &'static str, marker: u8)
+        = empty_quote_content() &#{|input, position| {
+            if input[position..].starts_with(close) { peg::RuleResult::Matched(position, ()) } else { peg::RuleResult::Failed }
+        }}
+        / #{|input, position| match constrained_quote_close(input, position, close, "") {
+            Some(end) if state.quote_closing(end + close.len(), marker) => peg::RuleResult::Matched(end, ()),
+            _ => peg::RuleResult::Failed,
+        }}
 
         /// Parse curved quotation text (`"text"`)
         rule curved_quotation_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "\"`" content_start:position!() content:$(empty_quote_content() &"`\"" / (!("`\"") [_])+) close:position!() "`\"" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() curved_opening(b'"') attrs:inline_attributes()? start:position!() "\"`" content_start:position!() content:$curved_content("`\"", b'"') close:position!() "`\"" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2236,12 +2305,13 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found curved quotation text inline");
-            let saved_delimiter = state.outer_constrained_delimiter.replace(b'"');
+            let inside = state.inside_quote(b'"');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process curved quotation text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
             Ok(InlineNode::DoubleQuotedSpan(DoubleQuotedSpan {
                 content,
@@ -2256,11 +2326,11 @@ peg::parser! {
 
         /// Match curved quotation text without consuming - for use in negative lookaheads.
         rule curved_quotation_text_match()
-        = inline_attributes()? open:position!() "\"`" (empty_quote_content() &"`\"" / (!("`\"") [_])+) close:position!() "`\"" check_quote_markers((open, 2), (close, 2))
+        = curved_opening(b'"') inline_attributes()? open:position!() "\"`" curved_content("`\"", b'"') close:position!() "`\"" check_quote_markers((open, 2), (close, 2))
 
         /// Parse curved apostrophe text (`'text'`)
         rule curved_apostrophe_text() -> InlineNode<'input>
-            = attrs_start:position!() attrs:inline_attributes()? start:position!() "'`" content_start:position!() content:$(empty_quote_content() &"`'" / (!("`'") [_])+) close:position!() "`'" check_quote_markers((start, 2), (close, 2)) end:position!()
+            = attrs_start:position!() curved_opening(b'\'') attrs:inline_attributes()? start:position!() "'`" content_start:position!() content:$curved_content("`'", b'\'') close:position!() "`'" check_quote_markers((start, 2), (close, 2)) end:position!()
         {?
             let role = attrs.as_ref().and_then(|(roles, _id)| {
                 if roles.is_empty() {
@@ -2276,12 +2346,13 @@ peg::parser! {
                 ..BlockParsingMetadata::default()
             };
             tracing::debug!(start, content_start, end, offset = state.inline_ctx.offset, "Found curved apostrophe text inline");
-            let saved_delimiter = state.outer_constrained_delimiter.replace(b'\'');
+            let inside = state.inside_quote(b'\'');
+            let saved_delimiter = std::mem::replace(&mut state.outer_quote, inside);
             let result = process_inlines_or_err!(
                 process_inlines(state, &bm, content_start, end - 2, state.inline_ctx.offset, content),
                 "could not process curved apostrophe text content"
             );
-            state.outer_constrained_delimiter = saved_delimiter;
+            state.outer_quote = saved_delimiter;
             let (content, _) = result?;
             Ok(InlineNode::SingleQuotedSpan(SingleQuotedSpan {
                 content,
@@ -2296,7 +2367,7 @@ peg::parser! {
 
         /// Match curved apostrophe text without consuming - for use in negative lookaheads.
         rule curved_apostrophe_text_match()
-        = inline_attributes()? open:position!() "'`" (empty_quote_content() &"`'" / (!("`'") [_])+) close:position!() "`'" check_quote_markers((open, 2), (close, 2))
+        = curved_opening(b'\'') inline_attributes()? open:position!() "'`" curved_content("`'", b'\'') close:position!() "`'" check_quote_markers((open, 2), (close, 2))
 
         /// Match standalone curved apostrophe without consuming - for use in negative lookaheads.
         rule standalone_curved_apostrophe_match()

@@ -131,9 +131,9 @@
 
 #text("S23 ")#text("++before +{word}")#text(" after+++.")
 
-#text("S24 ")#text("pass:[before ")#text("{word}")#text(" after]")#text(".")
+#text("S24 pass:[before ")#text("{word}")#text(" after].")
 
-#text("S25 ")#text("pass:[before '")#text("{word}")#text("' after]")#text(".")
+#text("S25 pass:[before '")#text("{word}")#text("' after].")
 
 #text("S26 '+")#text("café")#text("+' and +")#text("café")#text("+.")
 

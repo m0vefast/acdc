@@ -375,38 +375,20 @@
               "name": "span",
               "type": "inline",
               "variant": "mark",
-              "form": "constrained",
+              "form": "unconstrained",
               "inlines": [
                 {
-                  "name": "span",
-                  "type": "inline",
-                  "variant": "mark",
-                  "form": "constrained",
-                  "inlines": [
-                    {
-                      "name": "text",
-                      "type": "string",
-                      "value": "##",
-                      "location": [
-                        {
-                          "line": 31,
-                          "col": 3
-                        },
-                        {
-                          "line": 31,
-                          "col": 4
-                        }
-                      ]
-                    }
-                  ],
+                  "name": "text",
+                  "type": "string",
+                  "value": "#",
                   "location": [
                     {
                       "line": 31,
-                      "col": 2
+                      "col": 3
                     },
                     {
                       "line": 31,
-                      "col": 5
+                      "col": 3
                     }
                   ]
                 }
@@ -418,18 +400,18 @@
                 },
                 {
                   "line": 31,
-                  "col": 6
+                  "col": 5
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": "\nAfter.",
+              "value": "#\nAfter.",
               "location": [
                 {
                   "line": 31,
-                  "col": 7
+                  "col": 6
                 },
                 {
                   "line": 32,

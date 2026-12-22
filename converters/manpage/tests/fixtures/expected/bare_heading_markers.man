@@ -48,7 +48,7 @@ B04 Before.
 After.
 .sp
 B05 Before.
-\fB\fB##\fB\fR
+\fB#\fR#
 After.
 .sp
 B06 Before.

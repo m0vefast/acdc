@@ -3450,27 +3450,9 @@
               ]
             },
             {
-              "name": "span",
-              "type": "inline",
-              "variant": "code",
-              "form": "constrained",
-              "inlines": [
-                {
-                  "name": "text",
-                  "type": "string",
-                  "value": "B | A",
-                  "location": [
-                    {
-                      "line": 93,
-                      "col": 15
-                    },
-                    {
-                      "line": 93,
-                      "col": 19
-                    }
-                  ]
-                }
-              ],
+              "name": "text",
+              "type": "string",
+              "value": "`B | A`",
               "location": [
                 {
                   "line": 93,

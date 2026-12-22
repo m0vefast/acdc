@@ -338,8 +338,23 @@ fn push_canonical(item: &Value, out: &mut Vec<Value>) {
             return;
         }
         // Asciidoctor's `:double` / `:single` quoted text is drawn as the quote
-        // characters around its content.
+        // characters around its content, in a `<span>` where it has an id or a role.
         Some("span") if item.get("variant").and_then(Value::as_str) == Some("quotation") => {
+            if item.get("id").is_some() || item.get("metadata").is_some() {
+                let mut bare = item.clone();
+                if let Some(bare) = bare.as_object_mut() {
+                    bare.remove("id");
+                    bare.remove("metadata");
+                }
+                let mut span = item.clone();
+                span["variant"] = "generic".into();
+                span["inlines"] = Value::Array(vec![bare]);
+                if let Some(span) = span.as_object_mut() {
+                    span.remove("quotes");
+                }
+                out.push(canonical(&span));
+                return;
+            }
             let quotes = item.get("quotes").and_then(Value::as_array);
             let quote = |i: usize| quotes.and_then(|q| q.get(i)).cloned().unwrap_or_default();
             push_canonical(&serde_json::json!({ "name": "text", "value": quote(0) }), out);
@@ -1779,13 +1794,53 @@ fn asciidoctor_diff_passthrough_in_code() {
         .iter()
         .flat_map(|a| CODE_CONTENTS.iter().map(move |b| (format!("{a} then {b}"), format!("x `{a}` or `{b}` y\n"))));
     let cases: Vec<(String, String)> = alone.chain(pairs).collect();
-    let known = |source: &str| {
-        source.contains("`````").then_some(
-            "an unconstrained quote holding its own marker (`*****` too): found 2026-12-22, not decided",
-        )
-    };
-    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), known(s))).collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), None)).collect();
     differ_named_table("passthrough in code", &table);
+}
+
+/// Why Asciidoctor's page is no answer for `src`, where it is none: its quotes are replacements
+/// in a text, and these leave tags no tree can hold.
+fn quote_oracle_gap(src: &str) -> Option<&'static str> {
+    let strong_around = src.contains("*\"`") && src.contains("`\"*") && src.matches('*').count() > 2;
+    let strong_in_emphasis = src.contains("_\"`*_");
+    if strong_around {
+        return Some("UNDECIDED: a strong closes inside the curved quote it holds; the curved marks are shown as typed");
+    }
+    (strong_in_emphasis || src.contains("##[.r]#a###")).then_some("asciidoctor's own tags cross")
+}
+
+/// Every quote directly inside every other, alone, first and last. Asciidoctor reads the kinds in
+/// one order (asciidoctor.rb `QUOTE_SUBS`), so the inner one meets either the outer one's own
+/// mark, a word character when it is `_`, or the tag that replaced it.
+#[test]
+#[ignore = "needs asciidoctor; run with --ignored"]
+fn asciidoctor_diff_quote_in_quote() {
+    const QUOTES: &[(&str, &str)] = &[
+        ("*", "*"), ("**", "**"), ("\"`", "`\""), ("'`", "`'"), ("`", "`"), ("``", "``"),
+        ("_", "_"), ("__", "__"), ("#", "#"), ("##", "##"), ("^", "^"), ("~", "~"),
+    ];
+    const CONTENTS: &[(&str, &str)] = &[("alone", "@"), ("first", "@,b"), ("last", "b,@"), ("with a role", "[.r]@"), ("spaced", " @ "), ("space first", " @"), ("space last", "@ ")];
+    // Strong and code are read before emphasis, whose mark is a word character.
+    const IN_EMPHASIS: &[&str] = &["***", "```"];
+    let mut cases = Vec::new();
+    for open in ["_", "__"] {
+        for mark in IN_EMPHASIS {
+            for (content, inner) in CONTENTS {
+                let quoted = inner.replace('@', &format!("{mark}a{mark}"));
+                cases.push((format!("{mark} in {open}, {content}"), format!("x {open}{quoted}{open} y\n")));
+            }
+        }
+    }
+    for (open, close) in QUOTES {
+        for (inner_open, inner_close) in QUOTES {
+            for (content, inner) in CONTENTS {
+                let quoted = inner.replace('@', &format!("{inner_open}a{inner_close}"));
+                cases.push((format!("{inner_open} in {open}, {content}"), format!("x {open}{quoted}{close} y\n")));
+            }
+        }
+    }
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), quote_oracle_gap(s))).collect();
+    differ_named_table("quote in a quote", &table);
 }
 
 /// Every quote first and last in a curved quote. The curved quote is read before all of them but
@@ -1810,17 +1865,7 @@ fn asciidoctor_diff_quote_at_curved_edge() {
             }
         }
     }
-    // Found 2026-12-22 with this table, each another cause than the edge itself, not decided.
-    let known = |name: &str| {
-        if name.contains(" in ") && (name.ends_with("in emphasis") || name.contains("in strong")) {
-            Some("a curved quote beside a quote's delimiter, or a quote directly in its own kind")
-        } else if name.contains("with a role") {
-            Some("a role before a quote that cannot open there is text")
-        } else {
-            None
-        }
-    };
-    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), known(n))).collect();
+    let table: Vec<(&str, &str, Option<&str>)> = cases.iter().map(|(n, s)| (n.as_str(), s.as_str(), quote_oracle_gap(s))).collect();
     differ_named_table("quote at a curved edge", &table);
 }
 

@@ -153,7 +153,7 @@
 
 #text("B34 A`")#text("café")#text("`B.")
 
-#text("B35 A`")#raw("B | A")#text(" ")#text("`B.")
+#text("B35 A`")#text("`B | A`")#text(" ")#text("`B.")
 
 #text("B36 A`")#text("`B | A`")#text(" ")#text("`B.")
 

@@ -34,6 +34,6 @@ Q22 Before x[1m[22my and x**y after.
 Q23 Before é** and **é after.
 Q24 Before [1m[3m[23m[22m after.
 Q25 Before [1m[22m and [1mtext[22m after.
-Q26 Before [1m**[22m after.
+Q26 Before [1m*[22m* after.
 Q27 See [38;5;12m[4mEmpty target[24m[39m.
 Q28 Before  and  after.

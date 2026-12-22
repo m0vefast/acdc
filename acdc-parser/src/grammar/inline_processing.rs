@@ -618,7 +618,7 @@ fn parse_inline_syntax<'a>(
     }
     if !autolinks {
         // Link-label delimiters supply the boundaries, not the outer formatting mark.
-        inline_peg_state.outer_constrained_delimiter = None;
+        inline_peg_state.outer_quote = None;
     }
     inline_peg_state.next_passthrough =
         Some(processed.first_passthrough + processed.passthroughs.len());

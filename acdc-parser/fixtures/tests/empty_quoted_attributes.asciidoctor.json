@@ -2029,7 +2029,7 @@
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "**",
+                  "value": "*",
                   "location": [
                     {
                       "line": 65,
@@ -2037,7 +2037,7 @@
                     },
                     {
                       "line": 65,
-                      "col": 14
+                      "col": 13
                     }
                   ]
                 }
@@ -2049,18 +2049,18 @@
                 },
                 {
                   "line": 65,
-                  "col": 15
+                  "col": 14
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": " after.",
+              "value": "* after.",
               "location": [
                 {
                   "line": 65,
-                  "col": 16
+                  "col": 15
                 },
                 {
                   "line": 65,

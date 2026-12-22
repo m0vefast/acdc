@@ -185,21 +185,16 @@ fn quoted_text_end(input: &str, at: usize) -> Option<usize> {
     let rest = &input[after..];
     // \\?…XX(CC_ALL+?)XX: an escaped one is text.
     let unconstrained = |mark: &str| {
-        let body = rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
-        let first = body.chars().next()?.len_utf8();
-        let end = body[first..].find(mark)?;
-        Some(after + mark.len() + first + end + mark.len())
+        rest.strip_prefix(mark).filter(|_| before != Some('\\'))?;
+        super::inline_boundaries::unconstrained_quote_close(input, after + mark.len(), mark, false, true)
+            .map(|end| end + mark.len())
     };
     // (^|[^\w;:}…])…X(\S|\S.*?\S)X(?!\w…)
     let constrained = |open: &str, close: &str, not_before: &str, not_after: &str| {
         let opens = before.is_none_or(|c| !(word(c) || not_before.contains(c)));
-        let body = rest.strip_prefix(open).filter(|_| opens)?;
-        body.chars().next().filter(|c| !c.is_whitespace())?;
-        body.match_indices(close).find_map(|(end, _)| {
-            let closes = end > 0 && !body[..end].ends_with(char::is_whitespace);
-            let next = body[end + close.len()..].chars().next();
-            (closes && next.is_none_or(|c| !(word(c) || not_after.contains(c)))).then_some(after + open.len() + end + close.len())
-        })
+        rest.strip_prefix(open).filter(|_| opens)?;
+        super::inline_boundaries::constrained_quote_close(input, after + open.len(), close, not_after)
+            .map(|end| end + close.len())
     };
     // \\?…X(\S+?)X
     let tight = |mark: char| {

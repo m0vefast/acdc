@@ -83,7 +83,7 @@ Q24 Before \fB\fI\fB\fR after.
 .sp
 Q25 Before \fB\fR and \fBtext\fR after.
 .sp
-Q26 Before \fB**\fR after.
+Q26 Before \fB*\fR* after.
 .sp
 Q27 See Empty target\&.
 .sp

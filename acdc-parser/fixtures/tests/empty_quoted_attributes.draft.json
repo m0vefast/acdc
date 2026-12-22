@@ -448,21 +448,6 @@
                       "col": 13
                     }
                   ]
-                },
-                {
-                  "name": "text",
-                  "type": "string",
-                  "value": "*",
-                  "location": [
-                    {
-                      "line": 27,
-                      "col": 21
-                    },
-                    {
-                      "line": 27,
-                      "col": 21
-                    }
-                  ]
                 }
               ],
               "location": [
@@ -472,18 +457,18 @@
                 },
                 {
                   "line": 27,
-                  "col": 22
+                  "col": 21
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": " after.",
+              "value": "* after.",
               "location": [
                 {
                   "line": 27,
-                  "col": 23
+                  "col": 22
                 },
                 {
                   "line": 27,
@@ -730,21 +715,6 @@
                       "col": 13
                     }
                   ]
-                },
-                {
-                  "name": "text",
-                  "type": "string",
-                  "value": "#",
-                  "location": [
-                    {
-                      "line": 33,
-                      "col": 21
-                    },
-                    {
-                      "line": 33,
-                      "col": 21
-                    }
-                  ]
                 }
               ],
               "location": [
@@ -754,18 +724,18 @@
                 },
                 {
                   "line": 33,
-                  "col": 22
+                  "col": 21
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": " after.",
+              "value": "# after.",
               "location": [
                 {
                   "line": 33,
-                  "col": 23
+                  "col": 22
                 },
                 {
                   "line": 33,
@@ -1655,7 +1625,7 @@
             {
               "name": "text",
               "type": "string",
-              "value": "Q22 Before x*",
+              "value": "Q22 Before x",
               "location": [
                 {
                   "line": 57,
@@ -1663,7 +1633,7 @@
                 },
                 {
                   "line": 57,
-                  "col": 13
+                  "col": 12
                 }
               ]
             },
@@ -1676,11 +1646,11 @@
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "*y and x",
+                  "value": "**y and x",
                   "location": [
                     {
                       "line": 57,
-                      "col": 23
+                      "col": 22
                     },
                     {
                       "line": 57,
@@ -1692,7 +1662,7 @@
               "location": [
                 {
                   "line": 57,
-                  "col": 14
+                  "col": 13
                 },
                 {
                   "line": 57,
@@ -2007,7 +1977,7 @@
                 {
                   "name": "text",
                   "type": "string",
-                  "value": "**",
+                  "value": "*",
                   "location": [
                     {
                       "line": 65,
@@ -2015,7 +1985,7 @@
                     },
                     {
                       "line": 65,
-                      "col": 14
+                      "col": 13
                     }
                   ]
                 }
@@ -2027,18 +1997,18 @@
                 },
                 {
                   "line": 65,
-                  "col": 15
+                  "col": 14
                 }
               ]
             },
             {
               "name": "text",
               "type": "string",
-              "value": " after.",
+              "value": "* after.",
               "location": [
                 {
                   "line": 65,
-                  "col": 16
+                  "col": 15
                 },
                 {
                   "line": 65,

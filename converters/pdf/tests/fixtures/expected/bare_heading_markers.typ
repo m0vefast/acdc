@@ -93,7 +93,7 @@
 
 #text("B04 Before. ")#highlight[#text("#")]#text(" After.")
 
-#text("B05 Before. ")#highlight[#highlight[#text("##")]]#text(" After.")
+#text("B05 Before. ")#highlight[#text("#")]#text("# After.")
 
 #text("B06 Before. = After.")
 

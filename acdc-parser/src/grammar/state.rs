@@ -235,11 +235,9 @@ pub(crate) struct ParserState<'a> {
     pub(super) resolved_reference_ranges: Vec<Range<usize>>,
     /// Source spans of the inline passthroughs extracted before substitution.
     pub(super) passthrough_spans: Option<Rc<[Range<usize>]>>,
-    /// When parsing content extracted from a constrained formatting rule, holds
-    /// the delimiter byte of the outer formatting (e.g., `b'_'` for italic).
-    /// Used to correctly fail boundary checks when the outer delimiter is a
-    /// word character (only `_` among the formatting delimiters).
-    pub(super) outer_constrained_delimiter: Option<u8>,
+    /// The quote whose content this state parses, which decides what a quote at
+    /// the content's edges meets.
+    pub(super) outer_quote: Option<super::inline_boundaries::OuterQuote>,
     /// Whether this state parses document content or a nested inline segment.
     pub(crate) scope: ParserScope,
     /// Context set before entering the PEG inline parser. These fields are
@@ -1134,7 +1132,7 @@ impl<'a> ParserState<'a> {
             next_passthrough: None,
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
-            outer_constrained_delimiter: None,
+            outer_quote: None,
             scope: ParserScope::Document,
             inline_ctx: InlineContext {
                 substitutions,
@@ -1204,7 +1202,7 @@ impl<'a> ParserState<'a> {
             next_passthrough: None,
             resolved_reference_ranges: Vec::new(),
             passthrough_spans: None,
-            outer_constrained_delimiter: None,
+            outer_quote: None,
             scope: ParserScope::Document,
             inline_ctx: InlineContext {
                 substitutions: SubstitutionPlan::only(&crate::Substitution::Quotes),
@@ -1295,7 +1293,7 @@ impl<'a> ParserState<'a> {
                         .collect()
                 }),
             passthrough_spans: parent.passthrough_spans.clone(),
-            outer_constrained_delimiter: parent.outer_constrained_delimiter,
+            outer_quote: parent.outer_quote,
             scope: ParserScope::Inline,
             inline_ctx,
             next_at_sign_cache: Cell::new(None),

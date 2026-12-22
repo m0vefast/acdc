@@ -100,7 +100,7 @@ B33 A`café`B.
 .sp
 B34 A`café`B.
 .sp
-B35 A`\f(CRB | A\fR `B.
+B35 A``B | A` `B.
 .sp
 B36 A``B | A` `B.
 .sp

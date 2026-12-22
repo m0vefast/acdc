@@ -44,7 +44,7 @@ B31 [1m[38;5;14mcafé[39m[22m | [3m`café`[23m | [38;5;14mcafé[39m.
 B32 A`{word}`B | `{word} ` | \`{word}`.
 B33 A`café`B.
 B34 A`café`B.
-B35 A`[38;5;14mB | A[39m `B.
+B35 A``B | A` `B.
 B36 A``B | A` `B.
 B37 [38;5;12mA`café`B[39m[2m (https://example.org)[0m.
 B38 [38;5;14m[1m[1][0m.
