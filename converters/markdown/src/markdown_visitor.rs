@@ -19,6 +19,7 @@ use acdc_converters_core::{
     section::{
         appendix_number_prefix, book_chapter_signifier, part_number_prefix, section_number_prefix,
     },
+    source_indent,
     substitutions::{Replacements, TextBoundaries, apply_passthrough_replacements_iter},
     table::{CellKind, GridRow, column_count, grid_rows, has_spans},
     toc::{Config as TocConfig, NumberingConfig, entry_level, has_parts, number_prefixes},
@@ -365,6 +366,35 @@ impl<W> LineWriter<W> {
     }
 }
 
+/// `text` moved so that its leftmost line starts at column `width`.
+fn reindent(text: &str, width: usize) -> String {
+    let common = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
+        .min()
+        .unwrap_or(0);
+    text.split('\n')
+        .map(|line| match line.get(common..) {
+            Some(rest) if !rest.is_empty() => " ".repeat(width) + rest,
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether formatted text starts or ends with a space beside other text.
+fn has_edge_space(content: ContentRef<'_>) -> bool {
+    let edge = |node: Option<InlineRef<'_>>, at_edge: fn(&str) -> bool| {
+        node.is_some_and(|node| {
+            matches!(node.kind(), InlineKind::Plain(text)
+                if at_edge(text.text()) && !text.text().trim().is_empty())
+        })
+    };
+    edge(content.inlines().next(), |text| text.starts_with(' '))
+        || edge(content.inlines().next_back(), |text| text.ends_with(' '))
+}
+
 /// `line`, which starts a Markdown line, with a marker it starts with escaped.
 fn escape_block_start(line: &str) -> Cow<'_, str> {
     let text = line.trim_start();
@@ -660,6 +690,11 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             self.warn_unknown_inline_node_ref(node);
         }
         self.warn_source_options(attributes, &content, language);
+        let content =
+            match source_indent::resolve(Some(attributes), traversal, &mut self.diagnostics) {
+                Some(width) => reindent(&content, width.into()),
+                None => content,
+            };
 
         self.write_raw_fenced_code_block(language, &content)
     }
@@ -766,6 +801,21 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         // formatting with an HTML element.
         if content.is_empty() {
             write!(self.writer, "<{html_tag}></{html_tag}>")?;
+        } else if has_edge_space(content) {
+            // A delimiter beside a space is literal text; beside a character
+            // reference it still opens and closes.
+            let in_link_text = self.in_link_text;
+            let (_, text) = self.render_to_string(|visitor| {
+                visitor.in_link_text = in_link_text;
+                visitor.write_content(traversal, content)
+            })?;
+            let (start, text) = text
+                .strip_prefix(' ')
+                .map_or(("", text.as_str()), |rest| ("&#32;", rest));
+            let (text, end) = text
+                .strip_suffix(' ')
+                .map_or((text, ""), |rest| (rest, "&#32;"));
+            write!(self.writer, "{marker}{start}{text}{end}{marker}")?;
         } else {
             write!(self.writer, "{marker}")?;
             self.write_content(traversal, content)?;
@@ -775,17 +825,16 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
     }
 
     fn write_code_span(&mut self, content: &str) -> Result<(), Error> {
-        if content.is_empty()
-            || content.contains('\n')
-            || content.starts_with(char::is_whitespace)
-            || content.ends_with(char::is_whitespace)
-        {
+        if content.trim().is_empty() || content.contains(['\n', '\t']) {
             write!(self.writer, "<code>{}</code>", escape_html_text(content))?;
             return Ok(());
         }
 
         let fence = "`".repeat(max_backtick_run(content).saturating_add(1));
-        let padded = content.starts_with('`') || content.ends_with('`');
+        // Markdown takes one space off both ends when both have one.
+        let padded = content.starts_with('`')
+            || content.ends_with('`')
+            || (content.starts_with(' ') && content.ends_with(' '));
         write!(self.writer, "{fence}")?;
         if padded {
             write!(self.writer, " ")?;
@@ -2852,7 +2901,11 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
     }
 
     fn bullet(&mut self) -> &'static str {
-        if take(&mut self.second_marker) { "*" } else { "-" }
+        if take(&mut self.second_marker) {
+            "*"
+        } else {
+            "-"
+        }
     }
 
     /// The columns an item's blocks are indented by: past its marker, or

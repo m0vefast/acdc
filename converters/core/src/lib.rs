@@ -56,6 +56,7 @@ pub mod list;
 pub mod media;
 pub mod page_rows;
 pub mod section;
+pub mod source_indent;
 pub mod substitutions;
 pub mod table;
 pub mod toc;

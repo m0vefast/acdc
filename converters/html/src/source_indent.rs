@@ -1,12 +1,11 @@
 use std::io::Write;
 
-use acdc_converters_core::{Diagnostics, TraversalContext};
+use acdc_converters_core::TraversalContext;
+pub(crate) use acdc_converters_core::source_indent::resolve;
 use acdc_parser::{
     InlineNode, Location, Verbatim,
-    ast::{AttributeValueRef, AttributesRef, ContentRef, InlineKind, InlineRef},
+    ast::{AttributesRef, ContentRef, InlineKind, InlineRef},
 };
-
-const MAX_INDENT: u16 = 1024;
 
 impl<'a, W: Write> crate::HtmlVisitor<'a, '_, W> {
     pub(crate) fn visit_indented_inlines(
@@ -23,40 +22,6 @@ impl<'a, W: Write> crate::HtmlVisitor<'a, '_, W> {
             width,
             |inlines| self.visit_inline_refs(traversal, inlines.iter().copied()),
         )
-    }
-}
-
-pub(crate) fn resolve(
-    element_attributes: Option<AttributesRef<'_>>,
-    attributes: &TraversalContext<'_>,
-    diagnostics: &mut Diagnostics<'_>,
-) -> Option<u16> {
-    let local = match element_attributes.and_then(|attributes| attributes.get("indent")) {
-        Some(AttributeValueRef::Text(value)) => Some(value),
-        _ => None,
-    };
-    let value = local.or_else(|| {
-        matches!(
-            element_attributes.and_then(|attributes| attributes.get("style")),
-            Some(AttributeValueRef::Text("source"))
-        )
-        .then(|| {
-            attributes
-                .get("source-indent")
-                .and_then(|value| value.text())
-        })
-        .flatten()
-    })?;
-    match value.trim().parse::<i128>() {
-        Ok(value) if value < 0 => None,
-        Ok(value) if value <= i128::from(MAX_INDENT) => u16::try_from(value).ok(),
-        _ => {
-            diagnostics.warn_with_advice(
-                format!("unsupported source indentation {value:?}; keeping the original indentation"),
-                "Use an integer from 0 to 1024, or a negative value to keep the original indentation.",
-            );
-            None
-        }
     }
 }
 
@@ -227,7 +192,7 @@ mod tests {
     #[test]
     fn local_indent_preserves_quoting_presence_limits_and_source_default()
     -> Result<(), Box<dyn std::error::Error>> {
-        use acdc_converters_core::WarningSource;
+        use acdc_converters_core::{Diagnostics, WarningSource};
         use acdc_parser::{AttributeValue, Location, Options, Paragraph, ast::ParagraphRef, parse};
         let parsed = parse(":source-indent: 4\n\nText.", &Options::default())?;
         let traversal = TraversalContext::new(parsed.document().attributes());

@@ -785,7 +785,7 @@ fn outline(markdown: &str, variant: MarkdownVariant) -> Vec<String> {
     for event in parse_markdown(markdown, variant) {
         match event {
             Event::Text(content) => text.push_str(&content),
-            Event::Code(content) => text.push_str(&format!("`{content}`")),
+            Event::Code(content) => text.push_str(&format!("code({content})")),
             Event::SoftBreak => text.push('\n'),
             Event::HardBreak => text.push_str("<br>"),
             Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {
@@ -996,7 +996,11 @@ fn lists_side_by_side_stay_apart() -> Result<(), Error> {
         (vec!["* 1. a", "* {empty}- b"], &["None", "None"]),
     ];
     for (lists, starts) in cases {
-        for (before, after) in [("", ""), ("______\n", "\n______"), ("* lead\n+\n--\n", "\n--")] {
+        for (before, after) in [
+            ("", ""),
+            ("______\n", "\n______"),
+            ("* lead\n+\n--\n", "\n--"),
+        ] {
             let (output, _) = convert_str(&format!("{before}{}{after}\n", lists.join(apart)))?;
             let mut depth = 0_usize;
             let mut found = Vec::new();
@@ -1028,11 +1032,78 @@ fn a_cells_line_ends_are_spaces() -> Result<(), Error> {
         ("one\n\ntwo\nthree", "one<br><br>two three"),
     ] {
         for style in ["", "s", "e", "m"] {
-            let input = format!("[%header,cols=\"1{style},1\"]\n|===\n|a |b\n\n|{cell}\n|x\n|===\n");
+            let input =
+                format!("[%header,cols=\"1{style},1\"]\n|===\n|a |b\n\n|{cell}\n|x\n|===\n");
             let (output, _) = convert_str(&input)?;
             assert!(output.contains(shown), "{style} {cell:?}: {output}");
         }
     }
+    Ok(())
+}
+
+/// Formatted text keeps the spaces at its ends, and stays formatted.
+#[test]
+fn spaces_at_the_ends_of_formatted_text_stay() -> Result<(), Error> {
+    let marks: &[(&str, &str, &str)] = &[
+        ("``", "", ""),
+        ("**", "Start(Strong)", "End(Strong)"),
+        ("__", "Start(Emphasis)", "End(Emphasis)"),
+    ];
+    for (mark, start, end) in marks {
+        for inner in [" x", "x ", " x ", "  x  ", " x y "] {
+            for (before, after) in [("a ", " b"), ("(", ")")] {
+                let source = format!("{before}{mark}{inner}{mark}{after}\n");
+                let (output, _) = convert_str(&source)?;
+                let found = outline(&output, MarkdownVariant::GitHubFlavored);
+                let expected: Vec<String> = if end.is_empty() {
+                    vec![format!(
+                        "text {:?}",
+                        format!("{before}code({inner}){after}")
+                    )]
+                } else {
+                    [before, "", inner, "", after]
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(at, text)| match at {
+                            1 => Some((*start).to_owned()),
+                            3 => Some((*end).to_owned()),
+                            _ => (!text.is_empty()).then(|| format!("text {text:?}")),
+                        })
+                        .collect()
+                };
+                assert_eq!(found, expected, "{source}{output}");
+                assert!(!output.contains('<'), "{source}{output}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `indent` moves a verbatim block's text to that column.
+#[test]
+fn verbatim_text_takes_its_indent() -> Result<(), Error> {
+    let body = "   a\n\n     b";
+    for (attributes, shown) in [
+        ("indent=0", "a\n\n  b"),
+        ("indent=2", "  a\n\n    b"),
+        ("source,ruby,indent=0", "a\n\n  b"),
+        ("source,ruby", body),
+        ("indent=-1", body),
+    ] {
+        for fence in ["----", "...."] {
+            if fence == "...." && attributes.starts_with("source") {
+                continue;
+            }
+            let (output, _) = convert_str(&format!("[{attributes}]\n{fence}\n{body}\n{fence}\n"))?;
+            let found = outline(&output, MarkdownVariant::GitHubFlavored);
+            let expected = format!("text {:?}", format!("{shown}\n"));
+            assert!(found.contains(&expected), "{attributes} {fence}\n{output}");
+        }
+    }
+    let (output, _) = convert_str(&format!(
+        ":source-indent: 0\n\n[source,ruby]\n----\n{body}\n----\n"
+    ))?;
+    assert!(output.contains("\na\n\n  b\n"), "{output}");
     Ok(())
 }
 
