@@ -550,6 +550,21 @@ impl<'doc> AttributesRef<'doc> {
         self.metadata()?.attribute_positions.as_deref()?.option_lists.get(name).map(LocationRef::from)
     }
 
+    /// The source spans of the block's attribute lists, brackets excluded, in source order.
+    pub fn list_locations(self) -> impl Iterator<Item = LocationRef<'doc>> + 'doc {
+        self.metadata()
+            .and_then(|metadata| metadata.attribute_positions.as_deref())
+            .into_iter()
+            .flat_map(|positions| positions.lists.iter().map(LocationRef::from))
+    }
+
+    /// The source span of the first positional attribute (where a style and `%option`, `#id`
+    /// and `.role` shorthand are written), quotes excluded; None when no list has one.
+    #[must_use]
+    pub fn first_positional_location(self) -> Option<LocationRef<'doc>> {
+        self.metadata()?.attribute_positions.as_deref()?.first_value.as_ref().map(LocationRef::from)
+    }
+
     pub(super) fn metadata(self) -> Option<&'doc BlockMetadata<'doc>> {
         match self.owner {
             Owner::Header(node) => Some(&node.metadata),
