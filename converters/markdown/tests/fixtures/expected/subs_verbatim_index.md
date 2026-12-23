@@ -59,38 +59,38 @@ Indented IndentedTerm.
 
 ### B
 
-- BlankLineTerm — [top](#_indexterm_5)
+- BlankLineTerm — [Verbatim indexes](#_indexterm_5)
 
 ### E
 
-- EscapedHidden) — [top](#_indexterm_3)
+- EscapedHidden) — [Verbatim indexes](#_indexterm_3)
 
 ### F
 
-- FromAttribute — [top](#_indexterm_8)
+- FromAttribute — [Verbatim indexes](#_indexterm_8)
 
 ### H
 
 - Hidden
-  - Secondary — [top](#_indexterm_1)
+  - Secondary — [Verbatim indexes](#_indexterm_1)
 
 ### I
 
-- IndentedTerm — [top](#_indexterm_12)
+- IndentedTerm — [Verbatim indexes](#_indexterm_12)
 
 ### L
 
-- Labeled AttributeTerm — [top](#_indexterm_7)
-- Late {name} — [top](#_indexterm_9)
-- ListingTerm — [top](#_indexterm_0)
-- LiteralHidden — [top](#_indexterm_6)
-- LiteralTerm — [top](#_indexterm_4)
+- Labeled AttributeTerm — [Verbatim indexes](#_indexterm_7)
+- Late {name} — [Verbatim indexes](#_indexterm_9)
+- ListingTerm — [Verbatim indexes](#_indexterm_0)
+- LiteralHidden — [Verbatim indexes](#_indexterm_6)
+- LiteralTerm — [Verbatim indexes](#_indexterm_4)
 
 ### N
 
-- NamedVisible — [top](#_indexterm_2)
+- NamedVisible — [Verbatim indexes](#_indexterm_2)
 
 ### S
 
-- StyledLiteral — [top](#_indexterm_11)
-- StyledTerm — [top](#_indexterm_10)
+- StyledLiteral — [Verbatim indexes](#_indexterm_11)
+- StyledTerm — [Verbatim indexes](#_indexterm_10)

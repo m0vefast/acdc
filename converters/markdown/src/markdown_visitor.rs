@@ -188,6 +188,7 @@ fn flatten_table_cell(text: &str, keeps_lines: bool) -> String {
     let mut output = String::new();
     let mut above: Option<&str> = None;
     for line in text.lines() {
+        let line = if line == EMPTY_BREAK { "" } else { line };
         if let Some(above) = above {
             let breaks = keeps_lines
                 || line.trim().is_empty()
@@ -332,10 +333,24 @@ const LIST_INDENT: usize = 4;
 struct LineWriter<W> {
     inner: W,
     line: Vec<u8>,
+    /// Line breaks on lines without text, not written before a text follows.
+    empty_breaks: usize,
 }
+
+/// A line break where the line holds no text: spaces alone would end the paragraph.
+const EMPTY_BREAK: &str = "\\";
 
 impl<W: Write> Write for LineWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(first) = bytes.first() {
+            let breaks = take(&mut self.empty_breaks);
+            if *first != b'\n' {
+                for _ in 0..breaks {
+                    writeln!(self.inner, "{EMPTY_BREAK}")?;
+                    self.line.clear();
+                }
+            }
+        }
         let written = self.inner.write(bytes)?;
         for byte in bytes.iter().take(written) {
             if *byte == b'\n' {
@@ -477,6 +492,7 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
             writer: LineWriter {
                 inner: writer,
                 line: Vec::new(),
+                empty_breaks: 0,
             },
             converter,
 
@@ -657,8 +673,14 @@ impl<'a, 'd, W: Write> MarkdownVisitor<'a, 'd, W> {
         let (_, mut text) =
             self.render_to_string(|visitor| visitor.write_content(traversal, content))?;
         if matches!(lines, QuotedLines::Kept) {
-            // A line break of the text is already written as two spaces.
-            text = text.replace("  \n", "\n").replace('\n', "\\\n");
+            // A line break of the text is already written: two spaces, or a backslash alone.
+            text = text
+                .trim_end_matches('\n')
+                .split('\n')
+                .map(|line| line.strip_suffix("  ").unwrap_or(line))
+                .map(|line| if line == EMPTY_BREAK { "" } else { line })
+                .collect::<Vec<_>>()
+                .join("\\\n");
         }
         self.write_quoted(&text)
     }
@@ -2563,6 +2585,9 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             InlineKind::Symbol(symbol) => self.write_escaped_text(symbol.text())?,
             InlineKind::CharacterReference(reference) => {
                 write!(self.writer, "{}", reference.kind())?;
+            }
+            InlineKind::LineBreak(_) if self.writer.at_block_start() => {
+                self.writer.empty_breaks += 1;
             }
             InlineKind::LineBreak(_) => writeln!(self.writer, "  ")?,
             InlineKind::Raw(text) => {

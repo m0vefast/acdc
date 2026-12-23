@@ -24,7 +24,6 @@ A03 Path \[C:\\tmp\\\] and repeated \[\\\\\].
 A04 Soft \[Alpha Beta\].
 
 A05 Hard \[Alpha  
-
 Beta\].
 
 A06 Empty \[\] and ordinary control.

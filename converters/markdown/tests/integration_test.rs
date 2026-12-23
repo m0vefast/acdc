@@ -801,6 +801,65 @@ fn outline(markdown: &str, variant: MarkdownVariant) -> Vec<String> {
     out
 }
 
+/// Every line break of an attribute's value is one where the value is used, read
+/// back from the Markdown: the fixtures are compared without the spaces that
+/// write one. The expected texts are asciidoctor's.
+#[test]
+fn line_breaks_of_an_attribute_value_stay_line_breaks() -> Result<(), Error> {
+    const VALUES: &str = ":one: Alpha + \\\nBeta\n:two: Alpha + \\\n{empty} + \\\nBeta\n:three: Alpha + \\\n{empty} + \\\n{empty} + \\\nBeta\n:last: Alpha + \\\n{empty} +\n\n";
+    const PLACES: &[(&str, &str, &str)] = &[
+        ("paragraph", "", "\n"),
+        ("list item", "* ", "\n"),
+        ("numbered item", ". ", "\n"),
+        ("term", "term:: ", "\n"),
+        ("table cell", "[%header]\n|===\n|Head\n\n|", "\n|===\n"),
+        ("note", "NOTE: ", "\n"),
+        ("note block", "[NOTE]\n====\n", "\n====\n"),
+        ("quote", "____\n", "\n____\n"),
+        ("verse", "[verse]\n____\n", "\n____\n"),
+    ];
+    let mut wrong = Vec::new();
+    for variant in [MarkdownVariant::GitHubFlavored, MarkdownVariant::CommonMark] {
+        for (place, before, after) in PLACES {
+            if *place == "table cell" && variant == MarkdownVariant::CommonMark {
+                continue; // it has no tables
+            }
+            for (value, expected) in [
+                ("{one}", "Alpha<br>Beta"),
+                ("{two}", "Alpha<br><br>Beta"),
+                ("{three}", "Alpha<br><br><br>Beta"),
+                ("{empty} +\nBeta", "<br>Beta"),
+                ("{last}", "Alpha"),
+            ] {
+                let (output, _warnings) =
+                    convert_str_with_variant(&format!("{VALUES}{before}{value}{after}"), variant)?;
+                let (mut text, mut texts) = (String::new(), Vec::new());
+                for event in parse_markdown(&output, variant) {
+                    match event {
+                        Event::Text(content) => text.push_str(&content),
+                        Event::SoftBreak => text.push('\n'),
+                        Event::HardBreak => text.push_str("<br>"),
+                        Event::InlineHtml(html) | Event::Html(html) => text.push_str(&html),
+                        Event::Start(_) | Event::End(_) => texts.push(std::mem::take(&mut text)),
+                        _ => {}
+                    }
+                }
+                texts.push(text);
+                let found = texts.iter().any(|text| {
+                    let text = text.trim();
+                    text == expected
+                        || (value == "{last}" && text.trim_end_matches("<br>") == expected)
+                });
+                if !found {
+                    wrong.push(format!("{variant:?} {place} {value}: {output:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
 /// A child block reads the same inside a container as on its own.
 #[test]
 fn every_child_block_stays_in_its_container() -> Result<(), Error> {

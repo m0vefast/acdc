@@ -8,7 +8,7 @@ profile-edges - retained attribute profile edge cases
 <a id="_description"></a>
 ## DESCRIPTION
 
-before prefix **Éva** / *Italic* suffix after / *Literal* / **Éva** / https://example.org[Protected] before **Éva** / *Italic* after / {bold} / https://example.org[Literal] / **Éva** / https://example.org[Literal] / **Éva**.
+before prefix **Éva** / *Italic* suffix after / *Literal* / **Éva** / [Protected](https://example.org) before **Éva** / *Italic* after / {bold} / [Literal](https://example.org) / **Éva** / [Literal](https://example.org) / **Éva**.
 
  / **{missing}** / **{name}** / **Early**.
 
