@@ -1782,7 +1782,7 @@ fn stem_fixtures_preserve_expressions_and_structured_warnings() -> Result<(), Er
             "{variant}: {inline_warnings:?}"
         );
         for expected in [
-            "<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>",
+            "<span class=\"keyseq\"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></span>",
             "<strong>[Save]</strong>",
             "File > Open > Recent",
             "[Back]",

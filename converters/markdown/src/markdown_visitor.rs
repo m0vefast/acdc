@@ -2359,6 +2359,10 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
         traversal: &mut TraversalContext<'a>,
         keyboard: KeyboardShortcutRef<'_>,
     ) -> Result<(), Error> {
+        let group = keyboard.keys().count() > 1;
+        if group {
+            write!(self.writer, "<span class=\"keyseq\">")?;
+        }
         for (index, key) in keyboard.keys().enumerate() {
             if index > 0 {
                 write!(self.writer, "+")?;
@@ -2366,6 +2370,9 @@ impl<'a, W: Write> MarkdownVisitor<'a, '_, W> {
             write!(self.writer, "<kbd>")?;
             self.write_content(traversal, key)?;
             write!(self.writer, "</kbd>")?;
+        }
+        if group {
+            write!(self.writer, "</span>")?;
         }
         Ok(())
     }
