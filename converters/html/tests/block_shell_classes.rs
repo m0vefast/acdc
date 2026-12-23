@@ -57,3 +57,43 @@ fn an_unknown_style_keeps_the_blocks_own_shell() -> Result<(), Error> {
     assert!(wrong.is_empty(), "{} of 28 differ:\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
+
+/// A style asciidoctor knows on an open block, written delimited and as a paragraph, and
+/// asciidoctor 2.0.26's shell for it, measured. `partintro` stands in a book part (outside one
+/// asciidoctor drops the block with an error). A part's intro gathered from other blocks
+/// (parser.rb 405-436: a `[partintro]` paragraph, or any first block) is Glyph's `sections.ts`
+/// mark on each block, not a shell this converter adds.
+const KNOWN: [(&str, &str); 5] = [
+    ("= B\n:doctype: book\n\n= Part\n\n[partintro,role=r]\n--\nx\n--\n\n== Ch\n\ny\n", r#"<div class="openblock partintro r">"#),
+    ("[abstract,role=r]\n--\nx\n--\n", r#"<div class="quoteblock abstract r">"#),
+    ("[abstract,role=r]\nx\n", r#"<div class="quoteblock abstract r">"#),
+    ("[open,role=r]\n--\nx\n--\n", r#"<div class="openblock r">"#),
+    ("[open,role=r]\nx\n", r#"<div class="openblock r">"#),
+];
+
+#[test]
+fn a_known_style_on_an_open_block_is_the_shell_asciidoctor_writes() -> Result<(), Error> {
+    let mut wrong = Vec::new();
+    for (source, want) in KNOWN {
+        let parsed = parse(source, &ParserOptions::builder().build()?)?;
+        let converter =
+            Converter::new_with_variant(Options::default(), ParserOptions::builder(), HtmlVariant::Standard)?;
+        let output = converter.convert_to_string(
+            parsed.document(),
+            &RenderOptions {
+                embedded: true,
+                ..RenderOptions::default()
+            },
+        )?;
+        let got = output
+            .lines()
+            .map(str::trim)
+            .find(|l| l.contains("class=\"openblock") || l.contains("class=\"quoteblock"))
+            .unwrap_or("(no open or quote shell)");
+        if got != want {
+            wrong.push(format!("{source:?}: {got} (asciidoctor: {want})"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 5 differ:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
