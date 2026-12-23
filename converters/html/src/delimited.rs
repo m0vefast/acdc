@@ -270,12 +270,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                         writeln!(self.writer, "</div>")?;
                     }
                 } else {
-                    let base_class = if let Some(style) = data.style() {
-                        format!("{style}block")
-                    } else {
-                        "quoteblock".to_string()
-                    };
-                    write_block_div_open(&mut self.writer, Some(data.attributes()), &base_class)?;
+                    // asciidoctor's html5 convert_quote: the shell is always `quoteblock`.
+                    write_block_div_open(&mut self.writer, Some(data.attributes()), "quoteblock")?;
                     self.render_title_content(
                         traversal,
                         data.title(),
@@ -387,7 +383,12 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                     writeln!(self.writer, "</blockquote>")?;
                     writeln!(self.writer, "</div>")?;
                 } else {
-                    write_block_div_open(&mut self.writer, Some(data.attributes()), "openblock")?;
+                    // asciidoctor's html5 convert_open: `openblock`, then the style unless it is `open`.
+                    let base_class = match data.style() {
+                        Some(style) if style != "open" => format!("openblock {style}"),
+                        _ => "openblock".to_string(),
+                    };
+                    write_block_div_open(&mut self.writer, Some(data.attributes()), &base_class)?;
                     self.render_captioned_title_with_wrapper(
                         traversal,
                         data.title(),
@@ -926,15 +927,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             return Ok(());
         }
 
-        let base_class = if let Some(style) = attributes
-            .and_then(|attributes| attributes.get("style").and_then(AttributeValueRef::as_str))
-            && style != "source"
-        {
-            format!("{style}block")
-        } else {
-            "literalblock".to_string()
-        };
-        write_block_div_open(&mut self.writer, attributes, &base_class)?;
+        // asciidoctor's html5 convert_literal: the shell is always `literalblock`, whatever the style.
+        write_block_div_open(&mut self.writer, attributes, "literalblock")?;
         self.render_captioned_title_with_wrapper(
             traversal,
             title,
@@ -1309,14 +1303,12 @@ mod tests {
         traversal.visit_block(&mut visitor, acdc_parser::ast::BlockRef::from(&block))?;
         let html = String::from_utf8(visitor.into_writer())?;
 
+        // asciidoctor 2.0.26 draws `[verse]` on a `....` block as `<div class="literalblock">`.
         assert!(
-            html.contains("<div class=\"verseblock\">"),
-            "Expected literal block with style to render with custom class, got: {html}",
+            html.starts_with("<div class=\"literalblock\">"),
+            "Expected a literal block with a style to keep its own shell, got: {html}",
         );
-        assert!(
-            !html.contains("<div class=\"literalblock\">"),
-            "Literal block with style should not have default 'literalblock' class"
-        );
+        assert!(!html.contains("verseblock"), "The style is no shell class: {html}");
         Ok(())
     }
 
