@@ -17,7 +17,7 @@ Roles: ~~removed~~, <mark class="highlight">marked</mark>, <u class="underline">
 <a id="_links_and_footnotes"></a>
 ## Links and footnotes
 
-Visible links: [https://example.com/path](https://example.com/path); [label \[part\]](https://example.com/a_\(b\)); [Email](mailto:user@example.com); [&lt;user@example.com&gt;](mailto:user@example.com); [https://example.com/bracketed](https://example.com/bracketed).
+Visible links: [https://example.com/path](https://example.com/path); [label \[part](https://example.com/a_\(b\))\]; [Email](mailto:user@example.com); [&lt;user@example.com&gt;](mailto:user@example.com); [https://example.com/bracketed](https://example.com/bracketed).
 
 Hidden schemes: [example.com/hidden](https://example.com/hidden); [example.com/linked](https://example.com/linked); [example.com/auto](https://example.com/auto).
 
@@ -26,6 +26,6 @@ Footnote body is retained.[^named] The same note is referenced again.[^named]
 <a id="_delimiters"></a>
 ## Delimiters
 
-Delimiter text: ``tick ` inside``, `nested formatting`, **bold *nested emphasis***, \*literal stars\\\*, \\\[literal brackets\\\], and [label \[part\]](https://example.com/a_\(b\)).
+Delimiter text: ``tick ` inside``, `nested formatting`, **bold *nested emphasis***, \*literal stars\\\*, \\\[literal brackets\\\], and [label \[part](https://example.com/a_\(b\))\].
 
 [^named]: Body with **bold** and `code`.
