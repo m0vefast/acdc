@@ -159,6 +159,8 @@ mod author_attributes;
 pub use author_attributes::is_author_attribute;
 mod line_index;
 pub use line_index::LineIndex;
+mod macro_text;
+pub use macro_text::{read_macro_text, write_footnote_text, write_macro_text};
 
 /// What Ruby's `String#strip` / `#rstrip` strip, which Asciidoctor reads lines and table cells
 /// with: NUL and ASCII whitespace. A no-break space or another Unicode space is text.

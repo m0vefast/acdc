@@ -71,7 +71,7 @@ pub(crate) fn outer_rank(token: &str) -> Option<u8> {
 /// Asciidoctor's own: only the macros it substituted before this one keep their brackets.
 /// `syntax` says whether the bracket at a byte was written in the document by the time macros
 /// are substituted (one an attribute brings in after them is text).
-pub(super) fn unescaped_bracket_end(
+pub(crate) fn unescaped_bracket_end(
     input: &str,
     start: usize,
     nesting: Nesting,
@@ -375,7 +375,7 @@ fn anchor_shorthand_end(input: &str, at: usize) -> Option<usize> {
 }
 
 /// The rank of the macro whose name and target end the text before a `[`, if any.
-fn opened_rank(head: &str) -> Option<u8> {
+pub(crate) fn opened_rank(head: &str) -> Option<u8> {
     let token_start = head
         .char_indices()
         .rev()

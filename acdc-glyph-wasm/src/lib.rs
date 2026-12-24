@@ -1599,6 +1599,20 @@ pub fn normalize_include_path(path: &str) -> String {
     acdc_parser::normalize_lexical(Path::new(path)).to_string_lossy().into_owned()
 }
 
+/// `text` as a footnote's brackets hold it (`acdc_parser::write_footnote_text`); `None` when no
+/// bytes hold it.
+#[wasm_bindgen]
+pub fn write_footnote_text(text: &str) -> Result<Option<String>, JsError> {
+    let options = options_builder(None).build().map_err(|e| JsError::new(&e.to_string()))?;
+    acdc_parser::write_footnote_text(text, &options).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The text a footnote's `written` bytes stand for (`acdc_parser::read_macro_text`).
+#[wasm_bindgen]
+pub fn read_footnote_text(written: &str) -> String {
+    acdc_parser::read_macro_text("footnote:", written)
+}
+
 /// Return the underlying `acdc-parser` version.
 /// Where each line of `source` ends, in UTF-16 code units: its content's end, then the next
 /// line's start, two values per line (`SourcePositions::utf16_line_ends`).

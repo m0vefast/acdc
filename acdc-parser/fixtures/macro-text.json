@@ -1,0 +1,21 @@
+[
+  { "text": "plum", "footnote": "plum" },
+  { "text": "fig [1] plum", "footnote": "fig [1\\] plum" },
+  { "text": "[1]", "footnote": "[1\\]" },
+  { "text": "]", "footnote": "\\]" },
+  { "text": "a]b", "footnote": "a\\]b" },
+  { "text": "a[b", "footnote": "a[b" },
+  { "text": "a\\]b", "footnote": "a\\\\]b" },
+  { "text": "a]]b", "footnote": "a\\]\\]b" },
+  { "text": "中文🙂[1] 末", "footnote": "中文🙂[1\\] 末" },
+  { "text": "end\\", "footnote": "end\\ " },
+  { "text": "end\\ ", "footnote": "end\\ " },
+  { "text": "plum ", "footnote": "plum " },
+  { "text": "a `]` b", "footnote": "a `\\]` b" },
+  { "text": "see <<x,a]b>> z", "footnote": "see <<x,a\\]b>> z" },
+  { "text": "see link:x.html[y]", "footnote": "see link:x.html[y]" },
+  { "text": "see link:x.html[y] and [1] z", "footnote": "see link:x.html[y] and [1\\] z" },
+  { "text": "[1] then link:x.html[y]", "footnote": "[1\\] then link:x.html[y]" },
+  { "text": "see link:x.html[y", "footnote": null },
+  { "text": "a\nb", "footnote": null }
+]
