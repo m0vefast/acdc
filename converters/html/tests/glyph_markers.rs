@@ -606,6 +606,32 @@ fn a_headerless_documents_contents_is_drawn_in_the_header_markers() -> Result<()
     Ok(())
 }
 
+/// The page places a contents list written after the preamble: Glyph's export hands it over once, in
+/// the header markers; every other output keeps it where it stands.
+#[test]
+fn a_contents_after_the_preamble_is_handed_over_in_the_header_markers() -> Result<(), Error> {
+    const TOC: &str = "<div id=\"toc\" class=\"toc\">";
+    let options = ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?;
+    let cases = [
+        "= T\n:toc: preamble\n\nOpening.\n\n== One\n\nBody.\n",
+        "= T\n:toc:\n:toc-placement: preamble\n\nOpening.\n\n== One\n\nBody.\n",
+        "= T\n:toc:\n\nOpening.\n\n== One\n\nBody.\n",
+        "= T\n:toc: preamble\n\n== One\n\nBody.\n",
+    ];
+    for source in cases {
+        let parsed = parse(source, &options)?;
+        let html = render(parsed.document(), true)?;
+        assert_eq!(html.matches(TOC).count(), 1, "{source}: {html}");
+        let header = html.find("<!--/H-->").ok_or_else(|| format!("no header closer: {html}"))?;
+        assert!(html.find(TOC).is_some_and(|at| at < header), "{source}: {html}");
+    }
+    let parsed = parse(cases[0], &options)?;
+    let html = render(parsed.document(), false)?;
+    assert_eq!(html.matches(TOC).count(), 1, "{html}");
+    assert!(html.find("Opening.") < html.find(TOC), "{html}");
+    Ok(())
+}
+
 #[test]
 fn checklists_interactive_and_no_footnote_list_in_glyph_export() -> Result<(), Error> {
     let source = "= Title\nAuthor Name\n\n* [x] Done\n* [ ] Open\n\nText.footnote:[A note.]\n";

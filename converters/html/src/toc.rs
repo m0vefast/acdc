@@ -220,12 +220,17 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
         // - "auto" placement point accepts: auto, left, right, top, bottom (all render in header)
         // - "preamble" placement point accepts: preamble
         // - "macro" placement point accepts: macro
+        // Glyph's page places the list after the preamble itself: its export hands it over with the header.
+        let handed_over = self.render_options.glyph_export && config.placement() == "preamble";
         let should_render = match placement {
-            "auto" => matches!(
-                config.placement(),
-                "auto" | "left" | "right" | "top" | "bottom"
-            ),
-            other => config.placement() == other,
+            "auto" => {
+                handed_over
+                    || matches!(
+                        config.placement(),
+                        "auto" | "left" | "right" | "top" | "bottom"
+                    )
+            }
+            other => config.placement() == other && !handed_over,
         };
 
         if should_render && !converter.toc_entries.is_empty() {
