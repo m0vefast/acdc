@@ -9,6 +9,7 @@ members = [
   "acdc-lsp",
   "acdc-mcp",
   "acdc-parser",
+  "acdc-rst",
   "converters/core",
   "converters/dev",
   "converters/html",

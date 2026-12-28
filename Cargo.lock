@@ -333,6 +333,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "acdc-rst"
+version = "0.1.0"
+dependencies = [
+ "acdc-parser",
+ "rstx",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "acdc-thread-alloc"
 version = "0.1.0"
 
@@ -4608,6 +4618,31 @@ dependencies = [
  "rustc_version",
  "syn 2.0.119",
  "unicode-ident",
+]
+
+[[package]]
+name = "rstx"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5411a14940345ca00223ced66d03542697509b255ca2ffbd05af39108ffcaa94"
+dependencies = [
+ "rstx-core",
+ "rstx-render",
+]
+
+[[package]]
+name = "rstx-core"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b34e72315931df5bee2990effb5d4b76d4b99c0b5f9040da8cbc1b4779deafd"
+
+[[package]]
+name = "rstx-render"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8164f65471d73de3e0a38621e7cd667e5254ac9a9bbb62d650dc6ef9d6ade416"
+dependencies = [
+ "rstx-core",
 ]
 
 [[package]]

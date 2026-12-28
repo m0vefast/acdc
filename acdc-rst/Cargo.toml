@@ -1,0 +1,18 @@
+[package]
+name = "acdc-rst"
+version = "0.1.0"
+edition.workspace = true
+description = "reStructuredText read into acdc's document tree"
+license.workspace = true
+publish = false
+
+[dependencies]
+acdc-parser.workspace = true
+rstx = { version = "=0.4.2", default-features = false }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
