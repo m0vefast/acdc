@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 acdc-parser = { workspace = true }
+acdc-rst = { workspace = true }
 acdc-lint = { workspace = true }
 acdc-converters-core = { workspace = true }
 acdc-converters-html = { workspace = true }

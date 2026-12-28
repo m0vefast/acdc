@@ -1002,6 +1002,12 @@ pub(crate) fn parse_text(source: &str, file: Option<&str>, options: &Options<'_>
     }
 }
 
+/// `parse_text` of reStructuredText.
+pub(crate) fn parse_rst(source: &str, file: Option<&str>) -> Result<acdc_parser::ParseResult, acdc_rst::Error> {
+    PARSES.with(|n| n.set(n.get().wrapping_add(1)));
+    acdc_rst::parse(source, file.map(Path::new))
+}
+
 /// How many parses this module has made since it loaded (D337: one per keystroke, none for lint).
 #[wasm_bindgen]
 pub fn parse_count() -> u32 {
@@ -1429,8 +1435,21 @@ pub fn compose_document(
     if let Some(callback) = resolver {
         builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
     }
-    let input = compose::ComposeInput { source, file: file.as_deref(), doc_key, base_tick, tick };
-    match compose::compose(&input, builder) {
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::AsciiDoc, source, file: file.as_deref(), doc_key, base_tick, tick }, builder)
+}
+
+/// `compose_document` of reStructuredText: the same answer, composed whole every time
+/// (`wholeBecause: "rst"`), its unchanged units kept. Nothing of it is read as `AsciiDoc`, and
+/// `lint_document` has no findings for it.
+#[wasm_bindgen]
+pub fn compose_rst_document(source: &str, file: Option<String>, doc_key: &str, base_tick: Option<u32>, tick: u32) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), doc_key, base_tick, tick }, options_builder(None))
+}
+
+/// What `compose_document` answers for `input`.
+fn compose_envelope(input: &compose::ComposeInput<'_>, builder: OptionsBuilder<'static>) -> Result<JsValue, JsValue> {
+    match compose::compose(input, builder) {
         Ok(composed) => {
             let sent = composed.near.map_or(0..composed.units.len(), |near| near.at..near.at + near.made);
             let units: Vec<serde_json::Value> = composed

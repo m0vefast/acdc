@@ -187,6 +187,7 @@ dependencies = [
  "acdc-converters-html",
  "acdc-lint",
  "acdc-parser",
+ "acdc-rst",
  "console_error_panic_hook",
  "js-sys",
  "quick-xml 0.42.0",
