@@ -226,66 +226,82 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// Where the first line of `text` is written in `within`.
-    fn first_line(&self, text: &str, within: &Range<usize>, escapes: bool) -> Option<Range<usize>> {
+    fn first_line(&self, text: &str, within: &Range<usize>, escapes: bool) -> Option<Vec<Piece>> {
         let line = text.split('\n').next().filter(|line| !line.is_empty());
-        let Some(line) = line else { return Some(within.start..within.start) };
+        let Some(line) = line else { return Some(vec![Piece::new(0..0, within.start..within.start)]) };
         self.scan(line, within, escapes)
     }
 
     /// The first bytes in `within` that spell `line`.
-    fn scan(&self, line: &str, within: &Range<usize>, escapes: bool) -> Option<Range<usize>> {
+    fn scan(&self, line: &str, within: &Range<usize>, escapes: bool) -> Option<Vec<Piece>> {
         self.slice(within.clone()).char_indices().find_map(|(at, _)| self.spell(line, within.start + at, escapes))
     }
 
-    /// The bytes from `at` on that spell `line`: a tab is the blanks it was read as, an escape its
-    /// character, an escaped blank nothing.
-    fn spell(&self, line: &str, at: usize, escapes: bool) -> Option<Range<usize>> {
+    /// The bytes from `at` on that spell `line`, cut where they do not: a tab is a piece beside the
+    /// blanks it was read as, an escape its character, an escaped blank in no piece.
+    fn spell(&self, line: &str, at: usize, escapes: bool) -> Option<Vec<Piece>> {
         let mut rest = self.source.get(at..)?;
         let here = |rest: &str| self.source.len() - rest.len();
-        let (mut start, mut tab) = (None, false);
-        for c in line.chars() {
+        let mut pieces: Vec<Piece> = Vec::new();
+        let (mut tab, mut cut) = (false, true);
+        for (index, c) in line.char_indices() {
+            let text = index..index + c.len_utf8();
             loop {
                 let mut chars = rest.chars();
                 let Some(next) = chars.next() else {
                     if tab && c == ' ' {
+                        pieces.last_mut()?.text.end = text.end;
                         break;
                     }
                     return None;
                 };
+                let mut start = here(rest);
                 if escapes && next == '\\' {
                     let after = chars.as_str();
                     let character = chars.next()?;
                     if character.is_whitespace() {
                         rest = line_break(after).filter(|(end, _)| end.start <= 1).map_or(chars.as_str(), |(_, next)| after.get(next..).unwrap_or_default().trim_start_matches([' ', '\t']));
+                        cut = true;
                         continue;
                     }
                     if character != c {
                         return None;
                     }
-                    start.get_or_insert(here(after));
-                } else if next == c || (c == ' ' && matches!(next, '\t' | '\x0b' | '\x0c')) {
-                    start.get_or_insert(here(rest));
-                } else if c == ' ' && tab {
-                    break;
-                } else {
+                    start = here(after);
+                } else if c == ' ' && matches!(next, '\t' | '\x0b' | '\x0c') {
+                    cut = true;
+                } else if next != c {
+                    if c == ' ' && tab {
+                        pieces.last_mut()?.text.end = text.end;
+                        break;
+                    }
                     return None;
                 }
-                tab = next == '\t';
                 rest = chars.as_str();
+                match pieces.last_mut() {
+                    Some(last) if !cut => {
+                        last.text.end = text.end;
+                        last.at.end = here(rest);
+                    }
+                    _ => pieces.push(Piece::new(text, start..here(rest))),
+                }
+                tab = next == '\t';
+                cut = c == ' ' && next != ' ';
                 break;
             }
         }
-        Some(start?..here(rest))
+        Some(pieces).filter(|pieces| !pieces.is_empty())
     }
 
-    /// The pieces of `text`, whose first line is written at `first` and each other line on the next
+    /// The pieces of `text`, whose first line is written as `first` and each other line on the next
     /// one of the source.
-    pub(crate) fn lines_from(&self, text: &str, first: Range<usize>, column: Option<usize>, escapes: bool) -> Option<Vec<Piece>> {
+    pub(crate) fn lines_from(&self, text: &str, first: Vec<Piece>, column: Option<usize>, escapes: bool) -> Option<Vec<Piece>> {
         let mut pieces = Vec::new();
-        let (mut from, mut at) = (0, first.end);
+        let (mut from, mut at) = (0, first.last()?.at.end);
+        let mut first = Some(first);
         for (index, line) in text.split('\n').enumerate() {
             if index == 0 {
-                pieces.push(Piece { text: 0..line.len(), at: first.clone() });
+                pieces.extend(first.take()?);
             } else {
                 let (end, next) = line_break(self.source.get(at..)?)?;
                 pieces.push(Piece { text: from - 1..from, at: at + end.start..at + end.end });
@@ -320,13 +336,12 @@ impl<'a> Reader<'a, '_> {
             None => self.spell(body, at + blank, escapes),
         };
         let found = found.or_else(|| self.scan(body, &(at..end), escapes))?;
-        let start = found.start.saturating_sub(lead).max(at);
-        if self.slice(start..found.start) == line.get(..lead)? {
-            return Some(vec![Piece { text, at: start..found.end }]);
-        }
-        let blanks = self.slice(at..found.start);
-        let blanks = found.start - (blanks.len() - blanks.trim_end().len());
-        Some(vec![Piece { text: from..from + lead, at: blanks..found.start }, Piece { text: from + lead..text.end, at: found }])
+        let opens = found.first()?.at.start;
+        let start = opens.saturating_sub(lead).max(at);
+        let blanks = self.slice(at..opens);
+        let blanks = if self.slice(start..opens) == line.get(..lead)? { start } else { opens - (blanks.len() - blanks.trim_end().len()) };
+        let body = found.into_iter().map(|piece| Piece::new(from + lead + piece.text.start..from + lead + piece.text.end, piece.at));
+        Some([Piece::new(from..from + lead, blanks..opens)].into_iter().chain(body).collect())
     }
 
     /// The pieces of a literal block's text, the last lines of `at`.
@@ -336,7 +351,7 @@ impl<'a> Reader<'a, '_> {
         let line = self.lines.get((last + 1).checked_sub(text.split('\n').count())?)?;
         let first = text.split('\n').next()?;
         let mut pieces = self.next_line(first, 0, line.start, column, false)?;
-        let mut rest = self.lines_from(text, 0..pieces.last()?.at.end, column, false)?;
+        let mut rest = self.lines_from(text, vec![Piece::new(0..0, 0..pieces.last()?.at.end)], column, false)?;
         rest.remove(0);
         pieces.append(&mut rest);
         Some(pieces)

@@ -420,6 +420,35 @@ fn every_text_stands_where_it_is_written() -> TestResult {
     Ok(())
 }
 
+/// Texts the source does not spell in one stretch, with each piece and its place, read off the
+/// source by hand: an escaped blank is in no piece, a tab is a piece of its own.
+const CUTS: &[(&str, &str)] = &[
+    ("c\\ d\n", r#""c"@1:1-1:1 "d"@1:4-1:4"#),
+    ("中\\ 😀x\\ \\ y\n", r#""中"@1:1-1:1 "😀x"@1:4-1:5 "y"@1:10-1:10"#),
+    ("a\\*b\\ c\n", r#""a*b"@1:1-1:4 "c"@1:7-1:7"#),
+    ("* a\n  b\\ c\n", r#""a\n"@1:3-1:4 "b"@2:3-2:3 "c"@2:6-2:6"#),
+    ("a\\\nb\n", r#""a"@1:1-1:1 "b"@2:1-2:1"#),
+    ("*a*\\ b\\ c\n", r#""a"@1:2-1:2 "b"@1:6-1:6 "c"@1:9-1:9"#),
+    ("ab\tc d\n", r#""ab"@1:1-1:2 "      "@1:3-1:3 "c d"@1:4-1:6"#),
+    ("::\n\n  a\tb\n  c\n", r#""a"@3:3-3:3 "     "@3:4-3:4 "b\n"@3:5-3:6 "c"@4:3-4:3"#),
+];
+
+#[test]
+fn a_text_is_cut_where_the_source_stops_spelling_it() -> TestResult {
+    let mut wrong = Vec::new();
+    for (source, expected) in CUTS {
+        let page = page(source)?;
+        let mut found = Vec::new();
+        texts(&page, &mut found);
+        let drawn: Vec<String> = found.iter().map(|(text, [start, end])| format!("{text:?}@{}:{}-{}:{}", start.0, start.1, end.0, end.1)).collect();
+        if drawn.join(" ") != *expected {
+            wrong.push(format!("{source:?}\n  expected {expected}\n  found    {}", drawn.join(" ")));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} rows\n{}", wrong.len(), CUTS.len(), wrong.join("\n"));
+    Ok(())
+}
+
 #[test]
 fn unknown_markup_shows_its_source() -> TestResult {
     let mut wrong = Vec::new();
