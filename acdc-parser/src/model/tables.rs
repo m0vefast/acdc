@@ -803,6 +803,13 @@ impl<'a> TableCell<'a> {
         std::mem::take(&mut self.content).into_iter()
     }
 
+    /// Place a cell no specifier opens: its content, and the empty place at its start. An empty
+    /// place ends at the character before it.
+    pub fn set_location(&mut self, content: Location, start: Location) {
+        self.location = content;
+        self.spec_location = start;
+    }
+
     /// Replace the retained column span without rebuilding the table grid.
     pub fn set_colspan(&mut self, colspan: usize) {
         self.colspan = colspan;
@@ -826,5 +833,23 @@ impl<'a> TableCell<'a> {
     /// Replace the retained style without reinterpreting already prepared content.
     pub fn set_style(&mut self, style: Option<ColumnStyle>) {
         self.style = style;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_built_outside_is_placed() {
+        let at = |start: usize, end: usize| Location {
+            absolute_start: start,
+            absolute_end: end,
+            ..Location::default()
+        };
+        let mut cell = TableCell::new(Vec::new());
+        cell.set_location(at(9, 12), at(9, 8));
+        assert_eq!((&cell.location, &cell.spec_location), (&at(9, 12), &at(9, 8)));
+        assert_eq!((cell.taken_spec_location, cell.field_location), (None, None));
     }
 }

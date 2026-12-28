@@ -523,6 +523,11 @@ impl<'a> Section<'a> {
         self.location = location;
     }
 
+    /// Replace the heading's span alone. `set_location` replaces both, so it comes first.
+    pub fn set_heading_location(&mut self, location: Location) {
+        self.heading_location = location;
+    }
+
     /// Return the explicit or parser-assigned section ID; None where `sectids` was off.
     ///
     /// Parsed sections avoid collisions with preceding targets when generating IDs.
@@ -1551,6 +1556,20 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_heading_is_placed_apart_from_its_section() {
+        let at = |start: usize, end: usize| Location {
+            absolute_start: start,
+            absolute_end: end,
+            ..Location::default()
+        };
+        let mut section = Section::new(Title::default(), 1, Vec::new(), at(5, 9));
+        section.set_heading_location(at(5, 6));
+        assert_eq!((&section.location, &section.heading_location), (&at(5, 9), &at(5, 6)));
+        section.set_location(at(7, 8));
+        assert_eq!((&section.location, &section.heading_location), (&at(7, 8), &at(7, 8)));
     }
 
     #[test]
