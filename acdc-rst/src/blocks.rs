@@ -263,7 +263,12 @@ impl<'a> Reader<'a, '_> {
 
     fn admonition(&self, id: NodeId, variant: AdmonitionVariant, frame: Frame) -> Result<Read<'a>, Error> {
         let blocks = self.body(&self.kids(id), self.extent(id), &self.markup(id), frame)?;
-        let metadata = self.metadata(id).with_roles(vec![self.kind(id).name()]);
+        // Several of rST's names are one variant; the variant's own is its class already.
+        let name = self.kind(id).name();
+        let mut metadata = self.metadata(id);
+        if name != variant.to_string() {
+            metadata = metadata.with_roles(vec![name]);
+        }
         Ok(Block::Admonition(Admonition::new(variant, blocks, self.whole(id)).with_metadata(metadata)?).into())
     }
 
@@ -299,8 +304,10 @@ impl<'a> Reader<'a, '_> {
         let mut heading = title.map_or_else(Vec::new, |title| self.inlines(title, &Run::default()));
         heading.extend(self.anchors(more, &place));
         let deeper = Frame { section: (frame.section + 1).min(5), ..frame };
-        let blocks = self.body(&kids, extent, &[], deeper)?;
-        Ok(Block::Section(Section::new(Title::new(heading), frame.section, blocks, self.at(place.clone())).with_metadata(self.named(own, place))?).into())
+        let blocks = self.body(&kids, extent.clone(), &[], deeper)?;
+        let mut section = Section::new(Title::new(heading), frame.section, blocks, self.at(self.trimmed(extent)));
+        section.set_heading_location(self.at(place.clone()));
+        Ok(Block::Section(section.with_metadata(self.named(own, place))?).into())
     }
 
     fn items(&self, list: NodeId, marker: &'a str, frame: Frame) -> Result<Vec<ListItem<'a>>, Error> {
@@ -472,6 +479,9 @@ impl<'a> Reader<'a, '_> {
         let read = |(column, entry): (usize, NodeId)| {
             let kids = self.kids(entry);
             let mut cell = TableCell::new(self.body(&kids, 0..0, &[], Frame { cell: true, ..frame })?);
+            let at = self.extent(entry);
+            let start = self.empty_at(at.start);
+            cell.set_location(if at.is_empty() { start.clone() } else { self.at(at) }, start);
             cell.set_colspan(span(entry, "morecols"));
             cell.set_rowspan(span(entry, "morerows"));
             if stubs.get(column) == Some(&true) {

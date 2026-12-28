@@ -84,7 +84,9 @@ impl<'a, 'd> Reader<'a, 'd> {
             start += line.len();
             read += len + 1;
         }
-        lines.push(Line { start, read, len: 0 });
+        if source.is_empty() || source.ends_with('\n') {
+            lines.push(Line { start, read, len: 0 });
+        }
         let mut reader = Self {
             source,
             text,
@@ -239,6 +241,15 @@ impl<'a, 'd> Reader<'a, 'd> {
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(at.start);
         (location.absolute_end, location.end) = self.place(last);
+        location
+    }
+
+    /// The empty place at `byte`, which acdc ends at the character before it.
+    fn empty_at(&self, byte: usize) -> Location {
+        let before = self.slice(0..byte).char_indices().next_back().map_or(byte, |(at, _)| at);
+        let mut location = Location::default();
+        (location.absolute_start, location.start) = self.place(byte);
+        (location.absolute_end, location.end) = self.place(before);
         location
     }
 }

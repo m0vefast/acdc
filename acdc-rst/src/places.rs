@@ -1,7 +1,7 @@
 //! Where each block is written, and which of those bytes are its own markup. Nothing else decides
 //! where a block's markup ends and its content begins.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use rstx::{NodeId, NodeKind};
@@ -43,6 +43,15 @@ pub(crate) fn ends_with_its_blocks(kind: NodeKind) -> bool {
     ) || variant(kind).is_some()
 }
 
+/// A cell, and where what it holds is written.
+type Written = (NodeId, Option<Range<usize>>);
+
+/// The name of the directive `line` opens.
+fn directive_name(line: &str) -> Option<&str> {
+    let (name, _) = line.strip_prefix("..")?.split_once("::")?;
+    Some(name.trim())
+}
+
 impl Reader<'_, '_> {
     /// The places of the nodes in `order`, which has each node after its parent.
     pub(crate) fn places(&self, order: &[NodeId]) -> HashMap<NodeId, Place> {
@@ -74,7 +83,167 @@ impl Reader<'_, '_> {
                 place.rest = rest.unwrap_or(place.all.end..place.all.end);
             }
         }
+        for &table in order.iter().filter(|&&id| self.kind(id) == NodeKind::Table) {
+            self.place_cells(table, &mut places);
+        }
         places
+    }
+
+    /// The places of the cells of `table`, to all of which rstx gives the table's own: what is
+    /// written in one or, for an empty one, the empty range its text would start at.
+    fn place_cells(&self, table: NodeId, places: &mut HashMap<NodeId, Place>) {
+        let all = self.span(table);
+        let written = |entry: NodeId| {
+            let blocks = self.tree.children(entry).filter_map(|child| places.get(&child)).map(|place| place.all.clone());
+            let inside = blocks.filter(|at| !at.is_empty() && all.start <= at.start && at.end <= all.end);
+            inside.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)).map(|at| self.trimmed(at)).filter(|at| !at.is_empty())
+        };
+        let parts = self.tree.children(table).filter(|&child| self.kind(child) == NodeKind::Tgroup).flat_map(|group| self.tree.children(group));
+        let rows = parts.filter(|&part| self.kind(part) != NodeKind::Colspec).flat_map(|part| self.tree.children(part));
+        let rows: Vec<Vec<Written>> = rows.map(|row| self.tree.children(row).map(|entry| (entry, written(entry))).collect()).collect();
+        let starts = if rows.iter().flatten().all(|(_, at)| at.is_some()) { Vec::new() } else { self.cell_starts(&all, &rows) };
+        let mut starts = starts.into_iter();
+        let mut last = all.start;
+        for (entry, at) in rows.into_iter().flatten() {
+            let start = starts.next().flatten().unwrap_or(last);
+            let at = at.unwrap_or(start..start);
+            last = at.end;
+            places.insert(entry, Place { head: at.start..at.start, rest: at.end..at.end, all: at });
+        }
+    }
+
+    /// Where the text of each cell of the table written in `all` would start, as far as its kind
+    /// says.
+    fn cell_starts(&self, all: &Range<usize>, rows: &[Vec<Written>]) -> Vec<Option<usize>> {
+        let first = self.line(self.line_of(all.start));
+        let starts = match self.slice(all.clone()).chars().next() {
+            Some('+') => self.grid_starts(all),
+            Some('=') => return self.simple_starts(all, rows),
+            _ => match directive_name(self.slice(self.trimmed(all.start..first.end))) {
+                Some(name) if name.eq_ignore_ascii_case("csv-table") => self.csv_starts(all, rows),
+                _ => self.list_starts(all),
+            },
+        };
+        if starts.len() == rows.iter().flatten().count() { starts.into_iter().map(Some).collect() } else { Vec::new() }
+    }
+
+    /// The cells of a grid table as docutils' `GridTableParser` finds them (`parse_table`,
+    /// `scan_cell`): from the corner of one to those beside and below it.
+    fn grid_starts(&self, all: &Range<usize>) -> Vec<usize> {
+        let (first, edge) = (self.line_of(all.start), self.column(all.start));
+        let wide = |c: char| std::iter::repeat_n(c, rstx::column_width(c.encode_utf8(&mut [0; 4])));
+        let drawn = |line: usize| {
+            let line: Vec<char> = self.slice(self.line(line)).chars().flat_map(wide).skip(edge).collect();
+            let head = line.iter().all(|c| matches!(c, '+' | '='));
+            if head { line.into_iter().map(|c| if c == '=' { '-' } else { c }).collect() } else { line }
+        };
+        let grid: Vec<Vec<char>> = (first..=self.line_of(all.end.saturating_sub(1))).map(drawn).collect();
+        let at = |row: usize, column: usize| grid.get(row).and_then(|line| line.get(column)).copied().unwrap_or(' ');
+        let across = |row, column| matches!(at(row, column), '+' | '-');
+        let down = |row, column| matches!(at(row, column), '+' | '|');
+        let (bottom, right) = (grid.len().saturating_sub(1), grid.first().map_or(0, Vec::len).saturating_sub(1));
+        let cell = |top: usize, left: usize| {
+            let closed = |bottom: usize, right: usize| at(bottom, left) == '+' && (left + 1..right).all(|column| across(bottom, column)) && (top + 1..bottom).all(|row| down(row, left));
+            let mut ends = (left + 1..=right).take_while(|&column| across(top, column)).filter(|&column| at(top, column) == '+');
+            ends.find_map(|end| (top + 1..=bottom).take_while(|&row| down(row, end)).find(|&row| at(row, end) == '+' && closed(row, end)).map(|row| (row, end)))
+        };
+        // Down to where each column is read.
+        let mut read = vec![0; right];
+        let mut corners = BTreeSet::from([(0, 0)]);
+        let mut starts = Vec::new();
+        while let Some((top, left)) = corners.pop_first() {
+            if top == bottom || read.get(left).is_none_or(|&read| top < read) {
+                continue;
+            }
+            let Some((below, beside)) = cell(top, left) else { continue };
+            read.iter_mut().take(beside).skip(left).for_each(|read| *read = below);
+            starts.push(self.at_column(self.line(first + top + 1), edge + left + 1));
+            corners.extend([(top, beside), (below, left)]);
+        }
+        starts
+    }
+
+    /// A row of a simple table starts on the line of its first text, its columns under the border's.
+    fn simple_starts(&self, all: &Range<usize>, rows: &[Vec<Written>]) -> Vec<Option<usize>> {
+        let border = self.slice(all.start..self.line(self.line_of(all.start)).end);
+        let columns: Vec<usize> = border.match_indices('=').map(|(at, _)| at).filter(|&at| !border[..at].ends_with('=')).collect();
+        let left = self.column(all.start);
+        let mut starts = Vec::new();
+        for row in rows {
+            let line = row.iter().filter_map(|(_, at)| at.as_ref()).map(|at| at.start).min().map(|at| self.line(self.line_of(at)));
+            let mut index = 0;
+            for &(entry, _) in row {
+                starts.push(line.clone().zip(columns.get(index)).map(|(line, column)| self.at_column(line, left + column)));
+                index += self.number(entry, "morecols").and_then(|more| usize::try_from(more).ok()).unwrap_or_default() + 1;
+            }
+        }
+        starts
+    }
+
+    /// The ends of the inner markers of a list table: rows are marked in one column, their cells
+    /// in the next, and all that a cell holds is indented further.
+    fn list_starts(&self, all: &Range<usize>) -> Vec<usize> {
+        let (mut outer, mut inner) = (None, None);
+        let mut starts = Vec::new();
+        for line in self.line_of(all.start) + 1..=self.line_of(all.end.saturating_sub(1)) {
+            let mut at = self.trimmed(self.line(line));
+            let marker = |at: &Range<usize>| self.slice(at.clone()).split(' ').next().filter(|word| matches!(*word, "*" | "+" | "-" | "•" | "‣" | "⁃")).map(str::len);
+            let Some(len) = marker(&at) else { continue };
+            if *outer.get_or_insert(self.column(at.start)) == self.column(at.start) {
+                at = self.trimmed(at.start + len..at.end);
+            }
+            if let Some(len) = marker(&at)
+                && *inner.get_or_insert(self.column(at.start)) == self.column(at.start)
+            {
+                starts.push(at.start + len);
+            }
+        }
+        starts
+    }
+
+    /// The fields of a `csv-table`, one row a line: those of its `:header:` first, then its content.
+    fn csv_starts(&self, all: &Range<usize>, rows: &[Vec<Written>]) -> Vec<usize> {
+        let (first, last) = (self.line_of(all.start), self.line_of(all.end.saturating_sub(1)));
+        let blank = |&line: &usize| self.is_blank(self.line(line));
+        let Some(content) = (first..=last).find(blank).and_then(|gap| (gap..=last).find(|line| !blank(line))) else { return Vec::new() };
+        let option = |name: &str| {
+            let written = |line: usize| Some(self.trimmed(self.line(line))).filter(|at| self.slice(at.clone()).starts_with(name));
+            (first..content).find_map(written).map(|at| self.trimmed(at.start + name.len()..at.end))
+        };
+        let delimiter = match option(":delim:").map_or(",", |at| self.slice(at)) {
+            "tab" => "\t",
+            "space" => " ",
+            one if one.chars().count() == 1 => one,
+            _ => return Vec::new(),
+        };
+        let indent = self.column(self.trimmed(self.line(content)).start);
+        let row_at = |line: usize| {
+            let written = self.trimmed(self.line(line));
+            if line < content && !written.is_empty() && !self.slice(written.clone()).starts_with(':') {
+                written.start
+            } else {
+                self.at_column(self.line(line.clamp(content, last)), indent)
+            }
+        };
+        let mut starts = Vec::new();
+        let mut at = option(":header:").map_or_else(|| row_at(content), |header| header.start);
+        for row in rows {
+            for (index, (_, written)) in row.iter().enumerate() {
+                if index > 0 {
+                    let rest = at..self.line(self.line_of(at)).end.max(at);
+                    at = self.slice(rest.clone()).find(delimiter).map_or(rest.end, |found| at + found + delimiter.len());
+                }
+                starts.push(at);
+                at = written.as_ref().map_or(at, |written| written.end.max(at));
+            }
+            at = row_at(self.line_of(at) + 1);
+        }
+        starts
+    }
+
+    /// The bytes of a line without its trailing blanks.
+    fn line(&self, index: usize) -> Range<usize> {
+        self.lines.get(index).map_or_default(|line| line.start..line.start + line.len)
     }
 
     /// What opens the block `id`. `inside` is where the content of the block that holds it begins.
@@ -98,10 +267,7 @@ impl Reader<'_, '_> {
 
     /// The directive `name` whose content starts at `at`, when rstx leaves it out of the block.
     fn directive_above(&self, at: usize, inside: usize, name: &str) -> Option<Range<usize>> {
-        let head = self.above(at, inside, |line| {
-            let rest = line.strip_prefix("..").map(str::trim_start);
-            rest.and_then(|rest| rest.split_once("::")).is_some_and(|(written, _)| written.trim_end().eq_ignore_ascii_case(name))
-        });
+        let head = self.above(at, inside, |line| directive_name(line).is_some_and(|written| written.eq_ignore_ascii_case(name)));
         head.filter(|head| self.column(head.start) < self.column(at))
     }
 

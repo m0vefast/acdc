@@ -348,7 +348,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// The byte of `line` at display column `column`.
-    fn at_column(&self, line: Range<usize>, column: usize) -> usize {
+    pub(crate) fn at_column(&self, line: Range<usize>, column: usize) -> usize {
         let mut width = 0;
         let passed = self.slice(line.clone()).char_indices().find(|&(_, c)| {
             let here = width;

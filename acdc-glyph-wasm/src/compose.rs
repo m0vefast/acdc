@@ -3956,19 +3956,71 @@ mod tests {
             (
                 "a table",
                 "===  ===\nA    B\n===  ===\n1    2\n===  ===\n",
-                &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+                &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+            ),
+            (
+                "empty cells, simple table",
+                "===  ===\n中\n===  ===\n1    2\n===  ===\n",
+                &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+            ),
+            (
+                "empty cells, grid table",
+                "+----+---+\n| 中 |   |\n+----+---+\n|    | b |\n+----+---+\n|    |   |\n+----+---+\n",
+                &[(1, 7, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow"), (6, 6, "tableRow")],
+            ),
+            (
+                "empty cells, list-table",
+                ".. list-table::\n\n   * - 中\n     -\n   * -\n     - b\n",
+                &[(1, 6, "table"), (3, 4, "tableRow"), (3, 3, "paragraph"), (5, 6, "tableRow"), (6, 6, "paragraph")],
+            ),
+            (
+                "empty cells, csv-table",
+                ".. csv-table::\n\n   中,\n   ,b\n",
+                &[(1, 4, "table"), (3, 3, "paragraph"), (3, 3, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+            ),
+            (
+                "a cell of two lines",
+                "+---+---+\n| a | b |\n| c |   |\n+---+---+\n",
+                &[(1, 4, "table"), (2, 3, "paragraph"), (2, 3, "tableRow"), (2, 2, "paragraph")],
+            ),
+            (
+                "a cell of two rows",
+                "+---+---+\n| a | b |\n|   +---+\n|   | c |\n+---+---+\n",
+                &[(1, 5, "table"), (2, 2, "paragraph"), (2, 2, "tableRow"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+            ),
+            (
+                "a table in a list item",
+                "* a\n\n  +---+---+\n  | b |   |\n  +---+---+\n",
+                &[(1, 5, "list"), (1, 5, "listItem"), (3, 5, "table"), (4, 4, "paragraph"), (4, 4, "tableRow")],
+            ),
+            (
+                "overlined sections, one ending in a list",
+                "===\nOne\n===\n\nx\n\nTwo\n---\n\n* a\n* 中\n\n===\nSix\n===\n",
+                &[
+                    // A heading's row starts at the line of its text (`title_line`).
+                    (1, 11, "section"),
+                    (2, 3, "heading"),
+                    (5, 5, "paragraph"),
+                    (7, 11, "section"),
+                    (7, 8, "heading"),
+                    (10, 11, "list"),
+                    (10, 10, "listItem"),
+                    (11, 11, "listItem"),
+                    (13, 15, "section"),
+                    (14, 15, "heading"),
+                ],
             ),
         ];
         let mut wrong = Vec::new();
         for (name, source, expected) in cases {
-            let got = rst_caught(source, "", None, 1).map(|composed| composed.rows.rows.iter().map(|row| (row.start, row.end, row.kind)).collect::<Vec<_>>());
-            let mut expected = expected.to_vec();
-            expected.dedup();
-            if got.as_ref() != Ok(&expected) {
-                wrong.push(format!("{name}: {source:?}\n  expected {expected:?}\n  got      {got:?}"));
+            for source in [(*source).to_string(), source.replace('\n', "\r\n")] {
+                let got = rst_caught(&source, "", None, 1).map(|composed| composed.rows.rows.iter().map(|row| (row.start, row.end, row.kind)).collect::<Vec<_>>());
+                if got.as_deref() != Ok(*expected) {
+                    wrong.push(format!("{name}: {source:?}\n  expected {expected:?}\n  got      {got:?}"));
+                }
             }
         }
-        assert!(wrong.is_empty(), "{} of {} cases:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+        assert!(wrong.is_empty(), "{} of {} cases:\n{}", wrong.len(), 2 * cases.len(), wrong.join("\n"));
         Ok(())
     }
 

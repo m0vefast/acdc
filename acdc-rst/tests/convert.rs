@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use acdc_parser::SourcePositions;
+use acdc_parser::ast::{BlockKind, StructuralRef};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -61,6 +62,11 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("image", ".. image:: a.png\n   :alt: An a\n", "image[a.png|An a]()"),
     ("image that links", ".. image:: a.png\n   :target: http://b.c\n", "image[a.png|>http://b.c]()"),
     ("note", ".. note:: a\n   b\n\n   * c\n", r#"note(paragraph("a\nb") unordered(listItem("c")))"#),
+    (
+        "every admonition",
+        ".. tip:: a\n\n.. hint:: b\n\n.. important:: c\n\n.. attention:: d\n\n.. caution:: e\n\n.. warning:: f\n\n.. danger:: g\n\n.. error:: h\n",
+        r#"tip(paragraph("a")) tip[hint](paragraph("b")) important(paragraph("c")) important[attention](paragraph("d")) caution(paragraph("e")) warning(paragraph("f")) warning[danger](paragraph("g")) warning[error](paragraph("h"))"#,
+    ),
     ("warning", ".. warning::\n\n   a\n", r#"warning(paragraph("a"))"#),
     ("tip", ".. tip:: a\n", r#"tip(paragraph("a"))"#),
     ("important", ".. important:: a\n", r#"important(paragraph("a"))"#),
@@ -167,6 +173,7 @@ const MARKUP: &[(&str, &str)] = &[
     ("image", "..image::a.png:alt:"),
     ("image that links", "..image::a.png:target:http://b.c"),
     ("note", "..note::*"),
+    ("every admonition", "..tip::..hint::..important::..attention::..caution::..warning::..danger::..error::"),
     ("warning", "..warning::"),
     ("tip", "..tip::"),
     ("important", "..important::"),
@@ -277,7 +284,11 @@ fn outline(node: &Value) -> String {
     let source = |field: &str| node.get(field).map_or_default(|to| word(to, "value"));
     let label = match name {
         "list" => format!("{}{}", word(node, "variant"), written(attribute("start").to_string())),
-        "span" | "admonition" => word(node, "variant").to_string(),
+        "span" => word(node, "variant").to_string(),
+        "admonition" => {
+            let roles: Vec<&str> = list(metadata, "roles").iter().filter_map(Value::as_str).collect();
+            format!("{}{}", word(node, "variant"), written(roles.join(" ")))
+        }
         "section" => format!("section{}{id}", node.get("level").and_then(Value::as_u64).unwrap_or_default()),
         "ref" => format!("link[{}]", source("target")),
         "anchor" => return format!("anchor[{}]", word(node, "id")),
@@ -487,6 +498,88 @@ fn a_container_shows_each_thing_written_in_it_once() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{} of {rows} combinations\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// Tables and sections with the place of each cell, section and heading, read off the source by
+/// hand: line and column of the first and last character, or one place for an empty cell.
+const PLACES: &[(&str, &str, &str)] = &[
+    ("grid", "+---+---+\n| a |   |\n+---+---+\n|   | b |\n+---+---+\n", "2:3-2:3 2:6 4:2 4:7-4:7"),
+    ("grid, wide characters", "+----+---+\n| 中 |   |\n+----+---+\n", "2:3-2:3 2:6"),
+    (
+        "grid, cells of several lines, rows and columns",
+        "+---+---+\n| a | b |\n| c |   |\n+---+---+\n|   | d |\n|   +---+\n|   |   |\n+---+---+\n| x     |\n+-------+\n",
+        "2:3-3:3 2:7-2:7 5:2 5:7-5:7 7:6 9:3-9:3",
+    ),
+    (
+        "grid with a head and a table in a cell",
+        "+-------+---+\n|+---+  |   |\n|| a |  |   |\n|+---+  |   |\n+=======+===+\n|       | b |\n+-------+---+\n",
+        "2:2-4:6 3:4-3:4 2:10 6:2 6:11-6:11",
+    ),
+    ("grid in a list item", "* a\n\n  +---+---+\n  | b |   |\n  +---+---+\n", "4:5-4:5 4:8"),
+    (
+        "grid, a bar in the text under a corner",
+        "+---+---+---+\n| 1 | 2 |   |\n+---+---+---+\n| x | a |b  |\n|   |       |\n+---+---+---+\n|   | c |   |\n+---+---+---+\n",
+        "2:3-2:3 2:7-2:7 2:10 4:3-4:3 4:7-4:10 7:2 7:7-7:7 7:10",
+    ),
+    ("grid with nothing in it", "+---+---+\n|   |   |\n+---+---+\n", "2:2 2:6"),
+    ("grid with its widths given", ".. table::\n   :widths: 1 9\n\n   +---+---+\n   |   | b |\n   +---+---+\n", "5:5 5:10-5:10"),
+    (
+        "simple",
+        "===  ===  ===\nA         C\n===  ===  ===\n1    2\n中   x\n===  ===  ===\n",
+        "2:1-2:1 2:6 2:11-2:11 4:1-4:1 4:6-4:6 4:7 5:1-5:1 5:5-5:5 5:6",
+    ),
+    ("simple, a cell of two columns", "===  ===  ===\na         b\n--------  ---\n1         2\n===  ===  ===\n", "2:1-2:1 2:11-2:11 4:1-4:1 4:6 4:11-4:11"),
+    (
+        "list-table",
+        ".. list-table:: T\n   :header-rows: 1\n\n   * - A\n     -\n   * -\n     - 中\n\n       b\n",
+        "4:8-4:8 5:7 6:7 7:8-9:8",
+    ),
+    (
+        "csv-table",
+        ".. csv-table:: T\n   :header: N,,\"c, d\"\n\n   1,,\"x, y\"\n   ,2\n   \"中\",,\n   ,,\n   3,\"\",4\n",
+        "2:13-2:13 2:15 2:17-2:20 4:4-4:4 4:6 4:7-4:12 5:4 5:5-5:5 5:6 6:4-6:6 6:8 6:9 7:4 7:5 7:6 8:4-8:4 8:6 8:9-8:9",
+    ),
+    ("csv-table ending in an empty cell", ".. csv-table::\n\n   中,\n", "3:4-3:4 3:6"),
+    ("list-table ending in an empty cell", ".. list-table::\n\n   * - 中\n     -\n", "3:8-3:8 4:7"),
+    ("csv-table with its own delimiter", ".. csv-table::\n   :delim: ;\n\n   1,2;;3\n", "4:4-4:6 4:8 4:9-4:9"),
+    (
+        "sections",
+        "===\nOne\n===\n\nx\n\nTwo\n---\n\n* a\n* 中\n\n===\nSix\n===\n",
+        "section 1:1-11:3 heading 1:1-3:3 section 7:1-11:3 heading 7:1-8:3 section 13:1-15:3 heading 13:1-15:3",
+    ),
+];
+
+#[test]
+fn every_cell_and_heading_stands_where_it_is_written() -> TestResult {
+    let place = |at: acdc_parser::ast::LocationRef<'_>| {
+        let start = format!("{}:{}", at.start().line(), at.start().column());
+        if at.absolute_end() < at.absolute_start() { start } else { format!("{start}-{}:{}", at.end().line(), at.end().column()) }
+    };
+    let mut wrong = Vec::new();
+    for (name, source, expected) in PLACES {
+        for source in [(*source).to_owned(), source.trim_end().to_owned(), source.replace('\n', "\r\n")] {
+            let parsed = acdc_rst::parse(&source, None)?;
+            let mut found = Vec::new();
+            for node in parsed.document().descendants() {
+                if let StructuralRef::TableCell(cell) = node {
+                    let at = place(cell.location());
+                    if Some(place(cell.spec_location()).as_str()) != at.split('-').next() {
+                        wrong.push(format!("{name}: the cell at {at} opens at {}", place(cell.spec_location())));
+                    }
+                    found.push(at);
+                } else if let StructuralRef::Block(block) = node
+                    && let BlockKind::Section(section) = block.kind()
+                {
+                    found.push(format!("section {} heading {}", place(block.location()), place(section.heading_location())));
+                }
+            }
+            if found.join(" ") != *expected {
+                wrong.push(format!("{name}: {source:?}\n  expected {expected}\n  found    {}", found.join(" ")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
 
