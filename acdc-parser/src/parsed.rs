@@ -197,7 +197,38 @@ pub struct ParseResult {
     include_directives: Vec<IncludeDirective>,
 }
 
+/// Where a tree built outside this parser keeps the text it does not borrow from its source.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeText<'a>(&'a Bump);
+
+impl<'a> TreeText<'a> {
+    /// `text`, kept for as long as the [`ParseResult`] being built.
+    #[must_use]
+    pub fn keep(&self, text: &str) -> &'a str {
+        self.0.alloc_str(text)
+    }
+}
+
 impl ParseResult {
+    /// Hold a document another parser read from `source`, placed as the text of `file`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `build` refuses with.
+    pub fn from_tree<E>(
+        source: &str,
+        file: Option<&Path>,
+        build: impl for<'a> FnOnce(&'a str, TreeText<'a>) -> Result<Document<'a>, E>,
+    ) -> Result<Self, E> {
+        Self::try_new(
+            OwnedInput::new(source.into()),
+            Rc::default(),
+            SourceFiles::new(file.map(Path::to_path_buf), &[]),
+            Vec::new(),
+            |owner| build(&owner.source, TreeText(&owner.arena)),
+        )
+    }
+
     /// Build the document with its source map and collect warnings after construction.
     pub(crate) fn try_new<E>(
         owner: OwnedInput,
@@ -430,5 +461,42 @@ impl OwnedSource {
     #[must_use]
     pub fn source(&self) -> &str {
         &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::ParseResult;
+    use crate::{Block, Document, InlineNode, Location, Paragraph, Raw};
+
+    #[test]
+    fn a_tree_built_outside_owns_its_text() -> Result<(), String> {
+        let parsed = {
+            let made = String::from("kept");
+            ParseResult::from_tree("source", Some(Path::new("a.rst")), |source, text| {
+                let mut document = Document::default();
+                let words = [text.keep(&made), source].map(|w| InlineNode::RawText(Raw::new(w, vec![], Location::default())));
+                document.push_block(Block::Paragraph(Paragraph::new(words.into(), Location::default())));
+                Ok::<_, String>(document)
+            })?
+        };
+        let written: Vec<&str> = parsed
+            .document_storage()
+            .blocks
+            .iter()
+            .filter_map(|b| if let Block::Paragraph(p) = b { Some(&p.content) } else { None })
+            .flatten()
+            .filter_map(|n| if let InlineNode::RawText(r) = n { Some(r.content) } else { None })
+            .collect();
+        assert_eq!(written, ["kept", "source"]);
+        assert_eq!(parsed.preprocessed_source(), "source");
+        assert!(parsed.warnings().is_empty());
+        assert_eq!(parsed.source_location(&Location::default()).file.as_deref(), Some(Path::new("a.rst")));
+
+        let refused = ParseResult::from_tree("source", None, |_, _| Err::<Document<'_>, _>("no"));
+        assert_eq!(refused.err(), Some("no"));
+        Ok(())
     }
 }
