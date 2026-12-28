@@ -2,6 +2,7 @@
 
 mod blocks;
 mod inlines;
+mod places;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -10,6 +11,8 @@ use std::path::Path;
 
 use acdc_parser::{Anchor, Location, ParseResult, Position, TreeText};
 use rstx::{AttrValue, NodeId, NodeKind};
+
+use crate::places::Place;
 
 /// Text this crate does not read.
 #[derive(Debug, thiserror::Error)]
@@ -61,8 +64,7 @@ struct Reader<'a, 'd> {
     text: TreeText<'a>,
     tree: &'d rstx::Document,
     lines: Vec<Line>,
-    /// The bytes each block and all it holds are written in.
-    extents: HashMap<NodeId, Range<usize>>,
+    places: HashMap<NodeId, Place>,
     substitutions: Vec<Range<usize>>,
     /// The footnotes acdc's own model holds, by id.
     notes: HashMap<&'d str, (u32, NodeId)>,
@@ -88,7 +90,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             text,
             tree,
             lines,
-            extents: HashMap::new(),
+            places: HashMap::new(),
             substitutions: Vec::new(),
             notes: HashMap::new(),
             referred: RefCell::default(),
@@ -98,7 +100,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         reader
     }
 
-    /// Read what is asked of the whole tree: extents, substitutions, footnotes.
+    /// Read what is asked of the whole tree: places, substitutions, footnotes.
     fn survey(&mut self) {
         let mut order = vec![self.tree.root()];
         let mut next = 0;
@@ -106,6 +108,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             order.extend(self.tree.children(id));
             next += 1;
         }
+        self.places = self.places(&order);
         let mut numbers = HashSet::new();
         for &id in &order {
             let kind = self.kind(id);
@@ -117,31 +120,18 @@ impl<'a, 'd> Reader<'a, 'd> {
                 self.notes.extend(self.list(id, "ids").iter().map(|name| (name.as_str(), (number, id))));
             }
         }
-        for &id in order.iter().rev() {
-            let own = self.span(id);
-            let kind = self.kind(id);
-            let extent = if kind == NodeKind::SystemMessage {
-                // The place of the source it quotes: its own starts at the line's edge.
-                self.quoted(id).map_or(own, |quoted| self.span(quoted))
-            } else if blocks::holds_blocks(kind) {
-                let held = self.tree.children(id).filter(|&child| self.kind(child) != NodeKind::SystemMessage || self.quoted(child).is_some());
-                held.fold(own, |all, child| {
-                    let one = self.extent(child);
-                    all.start.min(one.start)..all.end.max(one.end)
-                })
-            } else {
-                own
-            };
-            self.extents.insert(id, extent);
-        }
     }
 
-    /// The number of a footnote acdc's model holds: a numbered one whose body is one paragraph.
+    /// The number of a footnote acdc's model holds: a numbered one whose body is one paragraph and
+    /// nothing else written.
     fn model_number(&self, id: NodeId) -> Option<u32> {
-        match self.kids(id).as_slice() {
-            &[label, body] if self.kind(label) == NodeKind::Label && self.kind(body) == NodeKind::Paragraph => self.text_of(label).parse().ok().filter(|&number| number > 0),
-            _ => None,
+        let &[label, body] = self.kids(id).as_slice() else { return None };
+        if self.kind(label) != NodeKind::Label || self.kind(body) != NodeKind::Paragraph {
+            return None;
         }
+        let (all, [head, _], text) = (self.extent(id), self.markup(id), self.extent(body));
+        let alone = self.is_blank(head.end..text.start) && self.is_blank(text.end..all.end);
+        self.text_of(label).parse().ok().filter(|&number| number > 0 && alone)
     }
 
     /// The source a system message quotes.
@@ -162,8 +152,18 @@ impl<'a, 'd> Reader<'a, 'd> {
         if self.source.get(span.start..span.end).is_some() { span.start..span.end } else { 0..0 }
     }
 
+    /// All the bytes a block is written in.
     fn extent(&self, id: NodeId) -> Range<usize> {
-        self.extents.get(&id).cloned().unwrap_or_else(|| self.span(id))
+        self.places.get(&id).map_or_else(|| self.span(id), |place| place.all.clone())
+    }
+
+    /// Those of them that are its own markup.
+    fn markup(&self, id: NodeId) -> [Range<usize>; 2] {
+        self.places.get(&id).map_or_default(|place| [place.head.clone(), place.rest.clone()])
+    }
+
+    fn is_blank(&self, at: Range<usize>) -> bool {
+        self.slice(at).trim().is_empty()
     }
 
     fn slice(&self, at: Range<usize>) -> &'a str {

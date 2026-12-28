@@ -106,7 +106,7 @@ impl<'a> Reader<'a, '_> {
                 None => return self.inlines(id, run),
             },
             NodeKind::FootnoteReference => return self.footnote_reference(id, run, place),
-            NodeKind::Image => InlineNode::Macro(InlineMacro::Image(Box::new(self.inline_image(id, at)))),
+            NodeKind::Image => InlineNode::Macro(InlineMacro::Image(Box::new(self.inline_image(id, at, run)))),
             NodeKind::Target => {
                 let mut out = self.anchors(self.list(id, "ids"), &place);
                 out.extend(self.inlines(id, run));
@@ -123,19 +123,18 @@ impl<'a> Reader<'a, '_> {
         ids.iter().map(|id| InlineNode::InlineAnchor(self.anchor(id, place.clone()))).collect()
     }
 
-    fn inline_image(&self, id: NodeId, at: Location) -> InlineImage<'a> {
+    fn inline_image(&self, id: NodeId, at: Location, run: &Run) -> InlineImage<'a> {
         let mut image = InlineImage::new(Source::Name(self.text.keep(self.word(id, "uri").unwrap_or_default())), at);
-        image.set_alt(self.alt(id));
+        image.set_alt(self.alt(id, run));
         image
     }
 
-    pub(crate) fn alt(&self, id: NodeId) -> Option<ContentAttribute<'a>> {
+    pub(crate) fn alt(&self, id: NodeId, run: &Run) -> Option<ContentAttribute<'a>> {
         let alt = self.word(id, "alt")?;
         let span = self.span(id);
         let option = self.slice(span.clone()).find(":alt:").map_or(span.start, |at| span.start + at + ":alt:".len());
-        let run = Run { within: Some(option..span.end), ..Run::default() };
         let first = self.first_line(alt, &(option..span.end), true);
-        Some(ContentAttribute::new(self.nodes(alt, first.and_then(|first| self.lines_from(alt, first, None, true)), span, &run)))
+        Some(ContentAttribute::new(self.nodes(alt, first.and_then(|first| self.lines_from(alt, first, None, true)), span, run)))
     }
 
     fn footnote_reference(&self, id: NodeId, run: &Run, place: Range<usize>) -> Inlines<'a> {
@@ -168,6 +167,10 @@ impl<'a> Reader<'a, '_> {
     /// The source `at`, as text.
     fn written(&self, at: Range<usize>, run: &Run) -> Inlines<'a> {
         let text = self.slice(at.clone());
+        if run.column.is_some() && text.contains('\n') {
+            // Its lines are its neighbours' too.
+            self.lost.set(true);
+        }
         let whole = Piece { text: 0..text.len(), at: at.clone() };
         self.nodes(text, Some(vec![whole]), at, run)
     }

@@ -4,13 +4,13 @@ use std::ops::Range;
 
 use acdc_parser::{
     Admonition, AdmonitionVariant, AttributeValue, Attribution, Block, BlockMetadata, Caption, ColumnStyle, DelimitedBlock, DelimitedBlockType, DescriptionList, DescriptionListDefinition,
-    DescriptionListItem, DescriptionListTerm, Document, ElementAttributes, FootnoteDefinition, Header, Image, InlineNode, ListItem, OrderedList, Paragraph, Raw, Section, Source, Substitution,
+    DescriptionListItem, DescriptionListTerm, Document, ElementAttributes, FootnoteDefinition, Header, Image, InlineNode, ListItem, Location, OrderedList, Paragraph, Raw, Section, Source, Substitution,
     Table, TableCell, TableRow, Title, UnorderedList,
 };
 use rstx::{NodeId, NodeKind};
 
 use crate::inlines::{Inlines, Piece, Run};
-use crate::{Error, Reader};
+use crate::{Error, Reader, places};
 
 type Blocks<'a> = Vec<Block<'a>>;
 
@@ -37,39 +37,7 @@ impl<'a> From<Block<'a>> for Read<'a> {
     }
 }
 
-/// Whether the blocks a node of `kind` holds are written inside it.
-pub(crate) fn holds_blocks(kind: NodeKind) -> bool {
-    variant(kind).is_some()
-        || matches!(
-            kind,
-            NodeKind::Section
-                | NodeKind::BulletList
-                | NodeKind::EnumeratedList
-                | NodeKind::ListItem
-                | NodeKind::DefinitionList
-                | NodeKind::DefinitionListItem
-                | NodeKind::Definition
-                | NodeKind::FieldList
-                | NodeKind::Field
-                | NodeKind::FieldBody
-                | NodeKind::OptionList
-                | NodeKind::OptionListItem
-                | NodeKind::Description
-                | NodeKind::LineBlock
-                | NodeKind::BlockQuote
-                | NodeKind::Admonition
-                | NodeKind::Topic
-                | NodeKind::Sidebar
-                | NodeKind::Compound
-                | NodeKind::Container
-                | NodeKind::Figure
-                | NodeKind::Legend
-                | NodeKind::Footnote
-                | NodeKind::Citation
-        )
-}
-
-fn variant(kind: NodeKind) -> Option<AdmonitionVariant> {
+pub(crate) fn variant(kind: NodeKind) -> Option<AdmonitionVariant> {
     #[expect(clippy::wildcard_enum_match_arm, reason = "no other kind is an admonition of its own")]
     match kind {
         NodeKind::Note => Some(AdmonitionVariant::Note),
@@ -106,7 +74,7 @@ impl<'a> Reader<'a, '_> {
             }));
         }
         let start = if self.source.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
-        document.set_blocks(self.body(&kids, start..self.source.len(), Frame { section: 1, list: 1, cell: false })?);
+        document.set_blocks(self.body(&kids, start..self.source.len(), &[], Frame { section: 1, list: 1, cell: false })?);
         let mut notes: Vec<(u32, NodeId)> = self.notes.values().copied().collect();
         notes.sort_unstable();
         notes.dedup();
@@ -115,39 +83,44 @@ impl<'a> Reader<'a, '_> {
         Ok(document)
     }
 
-    /// The blocks written in `region`. What is written there and no block covers is shown as it is.
-    fn body(&self, kids: &[NodeId], region: Range<usize>, frame: Frame) -> Result<Blocks<'a>, Error> {
+    /// The blocks written in `region`, all of the block that holds them. What is written there, no
+    /// block covers and is not `apart`, that block's own markup, is shown as it is.
+    fn body(&self, kids: &[NodeId], region: Range<usize>, apart: &[Range<usize>], frame: Frame) -> Result<Blocks<'a>, Error> {
         if frame.cell {
             return self.cell_body(kids, frame);
         }
-        let mut order = kids.to_vec();
-        order.sort_by_key(|&child| self.extent(child).start);
+        let mut order: Vec<_> = apart.iter().filter(|at| !at.is_empty()).map(|at| (at.clone(), None)).collect();
+        order.extend(kids.iter().filter(|&&child| !self.is_messages(child)).map(|&child| (self.extent(child), Some(child))));
+        order.sort_by_key(|(at, _)| at.start);
         let mut out = Vec::new();
         let mut unread = Vec::new();
         let mut covered = region.start;
-        for (index, &child) in order.iter().enumerate() {
-            let mut extent = self.extent(child);
-            if self.kind(child) == NodeKind::Section {
-                // A section goes on to the next one.
-                let next = order.iter().skip(index + 1).find(|&&next| self.kind(next) == NodeKind::Section && !self.is_messages(next));
-                extent.end = next.map_or(region.end, |&next| self.extent(next).start);
+        for (index, (at, child)) in order.iter().enumerate() {
+            let mut at = at.clone();
+            let mut drawn = None;
+            if let &Some(child) = child {
+                let is_section = |child: NodeId| self.kind(child) == NodeKind::Section;
+                if is_section(child) {
+                    // A section goes on to the next one.
+                    let next = order.iter().skip(index + 1).find(|(_, next)| next.is_some_and(is_section));
+                    at.end = next.map_or(region.end, |(next, _)| next.start);
+                }
+                match self.block(child, at.clone(), frame)? {
+                    Read::Drawn(block) => drawn = Some(block),
+                    Read::Silent => {}
+                    Read::Source => {
+                        unread.push(child);
+                        continue;
+                    }
+                }
             }
-            let read = self.block(child, extent.clone(), frame)?;
-            if matches!(read, Read::Source) {
-                unread.push(child);
-                continue;
-            }
-            if self.is_messages(child) {
-                continue;
-            }
-            out.extend(self.unread(covered..extent.start, &unread, Some(child))?);
+            // A block rstx makes for markup elsewhere has its place there, out of the region.
+            out.extend(self.unread(covered..at.start.min(region.end), &unread)?);
             unread.clear();
-            covered = covered.max(extent.end);
-            if let Read::Drawn(block) = read {
-                out.push(*block);
-            }
+            covered = covered.max(at.end.min(region.end));
+            out.extend(drawn.map(|block| *block));
         }
-        out.extend(self.unread(covered..region.end, &unread, None)?);
+        out.extend(self.unread(covered..region.end, &unread)?);
         Ok(out)
     }
 
@@ -167,14 +140,14 @@ impl<'a> Reader<'a, '_> {
             }
         }
         let shown = |at: &Range<usize>| drawn.iter().any(|block| block.start < at.end && at.start < block.end);
-        if unread.iter().any(|&child| self.kind(child) != NodeKind::SystemMessage || self.quoted(child).is_some_and(|quoted| !shown(&self.extent(quoted)))) {
+        if unread.iter().any(|&child| self.kind(child) != NodeKind::SystemMessage || self.quoted(child).is_some() && !shown(&self.extent(child))) {
             self.lost.set(true);
         }
         Ok(out)
     }
 
     /// The source of `gap` that no block covers, one literal block for each of `unread` in it.
-    fn unread(&self, gap: Range<usize>, unread: &[NodeId], next: Option<NodeId>) -> Result<Blocks<'a>, Error> {
+    fn unread(&self, gap: Range<usize>, unread: &[NodeId]) -> Result<Blocks<'a>, Error> {
         let mut chunks: Vec<Range<usize>> = Vec::new();
         let (mut at, mut after_blank) = (gap.start, true);
         for line in self.slice(gap).split_inclusive('\n') {
@@ -191,30 +164,8 @@ impl<'a> Reader<'a, '_> {
             }
             after_blank = false;
         }
-        if let Some(opener) = next.and_then(|next| self.opener(next))
-            && let Some(chunk) = chunks.last_mut()
-        {
-            let line = self.line_start(chunk.end).max(chunk.start);
-            if self.slice(line..chunk.end).trim() == opener {
-                chunk.end = line;
-            }
-        }
         let ids = |chunk: &Range<usize>| unread.iter().copied().filter(|&child| self.kind(child) != NodeKind::SystemMessage && chunk.contains(&self.extent(child).start)).flat_map(|child| self.list(child, "ids")).cloned().collect::<Vec<_>>();
-        chunks.into_iter().map(|chunk| self.trimmed_lines(chunk)).filter(|chunk| !chunk.is_empty()).map(|chunk| self.shown_source(chunk.clone(), &ids(&chunk))).collect()
-    }
-
-    fn trimmed_lines(&self, at: Range<usize>) -> Range<usize> {
-        at.start..at.start + self.slice(at).trim_end().len()
-    }
-
-    /// The markup on the line before a block that is no part of the block's own place.
-    fn opener(&self, id: NodeId) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm, reason = "the others hold their whole markup")]
-        match self.kind(id) {
-            NodeKind::LiteralBlock => Some("::".to_owned()),
-            NodeKind::BlockQuote => self.list(id, "classes").first().map(|class| format!(".. {class}::")),
-            _ => None,
-        }
+        chunks.into_iter().map(|chunk| self.shown_source(chunk.clone(), &ids(&chunk))).collect()
     }
 
     /// `at` as a literal block, without the indentation its lines share.
@@ -250,65 +201,75 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn block(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
-        let at = self.trimmed(extent.clone());
-        let kids = self.kids(id);
-        let kind = self.kind(id);
+        // Nested blocks go through here: what is built is built in the functions it calls, so that
+        // its frame stays small.
         #[expect(clippy::wildcard_enum_match_arm, reason = "every other kind shows its source")]
-        Ok(match kind {
-            NodeKind::Section if self.is_messages(id) => Read::Silent,
-            NodeKind::Section => self.section(id, extent, frame)?.into(),
+        match self.kind(id) {
+            NodeKind::Section if self.is_messages(id) => Ok(Read::Silent),
+            NodeKind::Section => self.section(id, extent, frame),
             // Titles are drawn by the section or document they name; docutils draws none of the others.
-            NodeKind::Title | NodeKind::Subtitle | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Target => Read::Silent,
-            NodeKind::Paragraph => {
-                let (own, more) = split_ids(self.list(id, "ids"));
-                let content = [self.anchors(more, &at), self.inlines(id, &self.run(id, frame))].concat();
-                Block::Paragraph(Paragraph::new(content, self.at(at.clone())).with_metadata(self.named(own, at))?).into()
-            }
-            NodeKind::BulletList => {
-                let items = self.items(&kids, "*", frame)?;
-                Block::UnorderedList(UnorderedList::new(items, "*", self.at(at)).with_metadata(self.metadata(id))?).into()
-            }
-            NodeKind::EnumeratedList => {
-                let mut attributes = ElementAttributes::default();
-                if let Some(start) = self.number(id, "start") {
-                    attributes.set("start".into(), AttributeValue::String(start.to_string().into()));
-                }
-                let style = self.word(id, "enumtype").map(|style| self.text.keep(style));
-                let metadata = self.metadata(id).with_style(style).with_attributes(attributes)?;
-                Block::OrderedList(OrderedList::new(self.items(&kids, ".", frame)?, ".", self.at(at)).with_metadata(metadata)?).into()
-            }
-            NodeKind::DefinitionList => {
-                let items = kids.iter().map(|&item| self.definition(item, frame)).collect::<Result<_, _>>()?;
-                Block::DescriptionList(DescriptionList::new(items, self.at(at)).with_metadata(self.metadata(id))?).into()
-            }
-            NodeKind::LiteralBlock => match self.listing(id, frame) {
-                Some((content, metadata)) => self.delimited(DelimitedBlockType::DelimitedListing(content), "----", at, metadata)?.into(),
-                None => Read::Source,
+            NodeKind::Title | NodeKind::Subtitle | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Target => Ok(Read::Silent),
+            NodeKind::Paragraph => self.paragraph(id, frame),
+            NodeKind::BulletList => self.bullets(id, frame),
+            NodeKind::EnumeratedList => self.numbered(id, frame),
+            NodeKind::DefinitionList => self.definitions(id, frame),
+            NodeKind::LiteralBlock => self.literal(id, frame),
+            NodeKind::BlockQuote => self.quote(id, frame),
+            NodeKind::Image => self.image(id, None),
+            NodeKind::Reference => match self.kids(id).as_slice() {
+                &[image] if self.kind(image) == NodeKind::Image => self.image(image, self.target(id)),
+                _ => Ok(Read::Source),
             },
-            NodeKind::BlockQuote => self.quote(id, extent, frame)?.into(),
-            NodeKind::Image => self.image(id, None)?.into(),
-            NodeKind::Reference => match kids.as_slice() {
-                &[image] if self.kind(image) == NodeKind::Image => self.image(image, self.target(id))?.into(),
-                _ => Read::Source,
-            },
-            NodeKind::Table => self.table(id, at, frame)?,
+            NodeKind::Table => self.table(id, frame),
             // The page lists it at its end.
-            NodeKind::Footnote if self.list(id, "ids").iter().any(|name| self.notes.contains_key(name.as_str())) => Read::Silent,
-            NodeKind::Footnote => self.footnote(id, extent, frame)?.into(),
-            _ => match variant(kind) {
-                Some(variant) => {
-                    let blocks = self.body(&kids, self.inside(&kids, extent.end), frame)?;
-                    let metadata = self.metadata(id).with_roles(vec![kind.name()]);
-                    Block::Admonition(Admonition::new(variant, blocks, self.at(at)).with_metadata(metadata)?).into()
-                }
-                None => Read::Source,
-            },
-        })
+            NodeKind::Footnote if self.list(id, "ids").iter().any(|name| self.notes.contains_key(name.as_str())) => Ok(Read::Silent),
+            NodeKind::Footnote => self.footnote(id, frame),
+            kind => variant(kind).map_or(Ok(Read::Source), |variant| self.admonition(id, variant, frame)),
+        }
     }
 
-    /// From the first of `kids` to `end`: what comes before is the markup of the block they are in.
-    fn inside(&self, kids: &[NodeId], end: usize) -> Range<usize> {
-        kids.iter().map(|&child| self.extent(child).start).min().unwrap_or(end)..end
+    fn paragraph(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let at = self.trimmed(self.extent(id));
+        let (own, more) = split_ids(self.list(id, "ids"));
+        let content = [self.anchors(more, &at), self.inlines(id, &self.run(id, frame))].concat();
+        Ok(Block::Paragraph(Paragraph::new(content, self.at(at.clone())).with_metadata(self.named(own, at))?).into())
+    }
+
+    fn bullets(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let list = UnorderedList::new(self.items(id, "*", frame)?, "*", self.whole(id));
+        Ok(Block::UnorderedList(list.with_metadata(self.metadata(id))?).into())
+    }
+
+    fn numbered(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let mut attributes = ElementAttributes::default();
+        if let Some(start) = self.number(id, "start") {
+            attributes.set("start".into(), AttributeValue::String(start.to_string().into()));
+        }
+        let style = self.word(id, "enumtype").map(|style| self.text.keep(style));
+        let metadata = self.metadata(id).with_style(style).with_attributes(attributes)?;
+        let list = OrderedList::new(self.items(id, ".", frame)?, ".", self.whole(id));
+        Ok(Block::OrderedList(list.with_metadata(metadata)?).into())
+    }
+
+    fn definitions(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let items = self.kids(id).into_iter().map(|item| self.definition(item, frame)).collect::<Result<_, _>>()?;
+        Ok(Block::DescriptionList(DescriptionList::new(items, self.whole(id)).with_metadata(self.metadata(id))?).into())
+    }
+
+    fn literal(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let Some((content, metadata)) = self.listing(id, frame) else { return Ok(Read::Source) };
+        Ok(self.delimited(DelimitedBlockType::DelimitedListing(content), "----", self.trimmed(self.extent(id)), metadata)?.into())
+    }
+
+    fn admonition(&self, id: NodeId, variant: AdmonitionVariant, frame: Frame) -> Result<Read<'a>, Error> {
+        let blocks = self.body(&self.kids(id), self.extent(id), &self.markup(id), frame)?;
+        let metadata = self.metadata(id).with_roles(vec![self.kind(id).name()]);
+        Ok(Block::Admonition(Admonition::new(variant, blocks, self.whole(id)).with_metadata(metadata)?).into())
+    }
+
+    /// Where all of the block `id` is, for acdc.
+    fn whole(&self, id: NodeId) -> Location {
+        self.at(self.trimmed(self.extent(id)))
     }
 
     fn run(&self, id: NodeId, frame: Frame) -> Run {
@@ -330,7 +291,7 @@ impl<'a> Reader<'a, '_> {
         Ok(Block::DelimitedBlock(DelimitedBlock::new(inner, delimiter, self.at(at)).with_metadata(metadata)?))
     }
 
-    fn section(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Block<'a>, Error> {
+    fn section(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
         let kids = self.kids(id);
         let title = kids.iter().copied().find(|&child| self.kind(child) == NodeKind::Title);
         let (own, more) = split_ids(self.list(id, "ids"));
@@ -338,37 +299,37 @@ impl<'a> Reader<'a, '_> {
         let mut heading = title.map_or_else(Vec::new, |title| self.inlines(title, &Run::default()));
         heading.extend(self.anchors(more, &place));
         let deeper = Frame { section: (frame.section + 1).min(5), ..frame };
-        let blocks = self.body(&kids, extent, deeper)?;
-        Ok(Block::Section(Section::new(Title::new(heading), frame.section, blocks, self.at(place.clone())).with_metadata(self.named(own, place))?))
+        let blocks = self.body(&kids, extent, &[], deeper)?;
+        Ok(Block::Section(Section::new(Title::new(heading), frame.section, blocks, self.at(place.clone())).with_metadata(self.named(own, place))?).into())
     }
 
-    fn items(&self, kids: &[NodeId], marker: &'a str, frame: Frame) -> Result<Vec<ListItem<'a>>, Error> {
-        let read = |&id: &NodeId| {
-            let extent = self.extent(id);
-            let (principal, blocks) = self.item(&self.kids(id), extent.end, Frame { list: frame.list.saturating_add(1), ..frame })?;
-            let mut item = ListItem::new(principal, frame.list, marker, self.at(self.trimmed(extent)));
+    fn items(&self, list: NodeId, marker: &'a str, frame: Frame) -> Result<Vec<ListItem<'a>>, Error> {
+        let read = |id: NodeId| {
+            let (principal, blocks) = self.item(id, &self.kids(id), Frame { list: frame.list.saturating_add(1), ..frame })?;
+            let mut item = ListItem::new(principal, frame.list, marker, self.whole(id));
             item.set_blocks(blocks);
             Ok(item)
         };
-        kids.iter().map(read).collect()
+        self.kids(list).into_iter().map(read).collect()
     }
 
-    /// An item's first paragraph as its own text, its other blocks after it, as acdc has them.
-    fn item(&self, kids: &[NodeId], end: usize, frame: Frame) -> Result<(Inlines<'a>, Blocks<'a>), Error> {
+    /// The body `kids` of the item `id`: a paragraph written first as its own text, the other
+    /// blocks after it, as acdc has them.
+    fn item(&self, id: NodeId, kids: &[NodeId], frame: Frame) -> Result<(Inlines<'a>, Blocks<'a>), Error> {
+        let (all, [head, rest]) = (self.extent(id), self.markup(id));
         match kids.split_first() {
-            Some((&first, rest)) if self.kind(first) == NodeKind::Paragraph && self.list(first, "ids").is_empty() => {
+            Some((&first, others)) if self.kind(first) == NodeKind::Paragraph && self.list(first, "ids").is_empty() && self.is_blank(head.end..self.extent(first).start) => {
                 let principal = self.inlines(first, &self.run(first, frame));
-                Ok((principal, self.body(rest, self.extent(first).end..end, frame)?))
+                Ok((principal, self.body(others, all, &[head, rest, self.extent(first)], frame)?))
             }
-            _ => Ok((Vec::new(), self.body(kids, self.inside(kids, end), frame)?)),
+            _ => Ok((Vec::new(), self.body(kids, all, &[head, rest], frame)?)),
         }
     }
 
     fn definition(&self, id: NodeId, frame: Frame) -> Result<DescriptionListItem<'a>, Error> {
-        let extent = self.extent(id);
         let kids = self.kids(id);
         let of = |kind| kids.iter().copied().filter(move |&child| self.kind(child) == kind);
-        let line = of(NodeKind::Term).next().map_or_else(|| self.span(id), |term| self.span(term));
+        let [line, _] = self.markup(id);
         let mut content: Inlines<'a> = of(NodeKind::Term).flat_map(|term| self.inlines(term, &self.run(term, frame))).collect();
         let classifiers: Vec<NodeId> = of(NodeKind::Classifier).collect();
         let written = self.slice(line.clone());
@@ -384,25 +345,25 @@ impl<'a> Reader<'a, '_> {
         let ids = [id].into_iter().chain(of(NodeKind::Term)).flat_map(|named| self.list(named, "ids"));
         term.set_anchors(ids.map(|name| self.anchor(name, line.clone())));
         let body: Vec<NodeId> = of(NodeKind::Definition).flat_map(|definition| self.kids(definition)).collect();
-        self.described(term, &body, extent, frame)
+        self.described(id, term, &body, frame)
     }
 
-    fn described(&self, term: DescriptionListTerm<'a>, body: &[NodeId], extent: Range<usize>, frame: Frame) -> Result<DescriptionListItem<'a>, Error> {
-        let at = self.at(self.trimmed(extent.clone()));
-        let (principal, blocks) = self.item(body, extent.end, frame)?;
+    fn described(&self, id: NodeId, term: DescriptionListTerm<'a>, body: &[NodeId], frame: Frame) -> Result<DescriptionListItem<'a>, Error> {
+        let at = self.whole(id);
+        let (principal, blocks) = self.item(id, body, frame)?;
         let definition = DescriptionListDefinition::new((!principal.is_empty()).then_some(principal), blocks, at.clone());
         Ok(DescriptionListItem::new(vec![term], Some(definition), at))
     }
 
     /// A footnote acdc's model does not hold: its label as a term, where it is written.
-    fn footnote(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Block<'a>, Error> {
+    fn footnote(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
         let (labels, body): (Vec<_>, Vec<_>) = self.kids(id).into_iter().partition(|&child| self.kind(child) == NodeKind::Label);
         let label: String = labels.iter().map(|&label| self.text_of(label)).collect();
-        let place = self.trimmed(extent.clone());
+        let place = self.trimmed(self.extent(id));
         let mut term = DescriptionListTerm::new(vec![self.label(&format!("[{label}]"), place.clone())], "::", self.at(place.clone()));
         term.set_anchors(self.list(id, "ids").iter().map(|name| self.anchor(name, place.clone())));
-        let item = self.described(term, &body, extent, frame)?;
-        Ok(Block::DescriptionList(DescriptionList::new(vec![item], self.at(place))))
+        let item = self.described(id, term, &body, frame)?;
+        Ok(Block::DescriptionList(DescriptionList::new(vec![item], self.at(place))).into())
     }
 
     /// A literal block's text; none with line numbers, which are not written.
@@ -430,29 +391,28 @@ impl<'a> Reader<'a, '_> {
         Some((content, metadata))
     }
 
-    fn quote(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Block<'a>, Error> {
+    fn quote(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
         let (by, kids): (Vec<_>, Vec<_>) = self.kids(id).into_iter().partition(|&child| self.kind(child) == NodeKind::Attribution);
-        let end = by.first().map_or(extent.end, |&by| self.line_start(self.span(by).start));
         let mut metadata = self.metadata(id);
         metadata.attribution = by.first().map(|&by| Attribution::new(self.inlines(by, &self.run(by, frame))));
-        let blocks = self.body(&kids, self.inside(&kids, end), frame)?;
-        self.delimited(DelimitedBlockType::DelimitedQuote(blocks), "____", self.trimmed(extent), metadata)
+        let blocks = self.body(&kids, self.extent(id), &self.markup(id), frame)?;
+        Ok(self.delimited(DelimitedBlockType::DelimitedQuote(blocks), "____", self.trimmed(self.extent(id)), metadata)?.into())
     }
 
-    fn image(&self, id: NodeId, to: Option<&'a str>) -> Result<Block<'a>, Error> {
+    fn image(&self, id: NodeId, to: Option<&'a str>) -> Result<Read<'a>, Error> {
         let source = Source::Name(self.text.keep(self.word(id, "uri").unwrap_or_default()));
         let mut image = Image::new(source, self.at(self.trimmed(self.span(id))));
-        image.set_alt(self.alt(id));
+        image.set_alt(self.alt(id, &Run::default()));
         let mut attributes = ElementAttributes::default();
         if let Some(to) = to {
             attributes.set("link".into(), AttributeValue::String(to.into()));
         }
         let mut metadata = self.metadata(id).with_attributes(attributes)?;
         metadata.caption = Some(Caption::Unnumbered);
-        Ok(Block::Image(image.with_metadata(metadata)?))
+        Ok(Block::Image(image.with_metadata(metadata)?).into())
     }
 
-    fn table(&self, id: NodeId, at: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
+    fn table(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
         let kids = self.kids(id);
         let outer = self.lost.replace(false);
         let referred = self.referred.borrow().clone();
@@ -470,25 +430,48 @@ impl<'a> Reader<'a, '_> {
             }
             rows.extend(read);
         }
-        if self.lost.replace(outer) {
+        if self.lost.replace(outer) || self.hides_directive(id) {
             *self.referred.borrow_mut() = referred;
             return Ok(Read::Source);
         }
         let mut metadata = self.metadata(id);
         metadata.caption = Some(Caption::Unnumbered);
-        let table = Table::new(rows, self.at(at.clone())).with_header(header);
-        let mut block = DelimitedBlock::new(DelimitedBlockType::DelimitedTable(Box::new(table)), "|===", self.at(at)).with_metadata(metadata)?;
+        let table = Table::new(rows, self.whole(id)).with_header(header);
+        let mut block = DelimitedBlock::new(DelimitedBlockType::DelimitedTable(Box::new(table)), "|===", self.whole(id)).with_metadata(metadata)?;
         if let Some(&title) = kids.iter().find(|&&child| self.kind(child) == NodeKind::Title) {
             block.set_title(Title::new(self.inlines(title, &Run::default())));
         }
         Ok(Block::DelimitedBlock(block).into())
     }
 
+    /// Whether a cell of the table `id` holds explicit markup that no block of it accounts for.
+    fn hides_directive(&self, id: NodeId) -> bool {
+        let (all, [head, _]) = (self.extent(id), self.markup(id));
+        let body = head.end.max(all.start)..all.end;
+        self.slice(body.clone()).match_indices(".. ").map(|(at, _)| body.start + at).any(|at| {
+            let opens = self.slice(body.start..at).ends_with([' ', '|', '\n']);
+            opens && !self.accounts_for(id, at)
+        })
+    }
+
+    /// Whether `byte` is own markup of a block inside `id`, or in one that holds no blocks.
+    fn accounts_for(&self, id: NodeId, byte: usize) -> bool {
+        self.tree.children(id).any(|child| {
+            let kind = self.kind(child);
+            if matches!(kind, NodeKind::Tgroup | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
+                return self.accounts_for(child, byte);
+            }
+            // A column's place is all of the table.
+            let within = kind != NodeKind::Colspec && self.extent(child).contains(&byte);
+            within && (!places::ends_with_its_blocks(kind) || self.markup(child).iter().any(|own| own.contains(&byte)) || self.accounts_for(child, byte))
+        })
+    }
+
     fn row(&self, id: NodeId, stubs: &[bool], frame: Frame) -> Result<TableRow<'a>, Error> {
         let span = |entry, name| self.number(entry, name).and_then(|more| usize::try_from(more).ok()).unwrap_or_default() + 1;
         let read = |(column, entry): (usize, NodeId)| {
             let kids = self.kids(entry);
-            let mut cell = TableCell::new(self.body(&kids, 0..0, Frame { cell: true, ..frame })?);
+            let mut cell = TableCell::new(self.body(&kids, 0..0, &[], Frame { cell: true, ..frame })?);
             cell.set_colspan(span(entry, "morecols"));
             cell.set_rowspan(span(entry, "morerows"));
             if stubs.get(column) == Some(&true) {
