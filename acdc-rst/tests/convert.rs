@@ -193,6 +193,7 @@ const EDGES: &[(&str, &str)] = &[
     (".. note:: a\n   :class: k\n\n   b\n", "..note:::class:k"),
     (".. note::\n   :class: k\n\n   :strong:`b` c\n", "..note:::class:k:strong:``"),
     (".. pull-quote::\n\n   b\n\n   -- Me\n", "..pull-quote::--"),
+    (":nosuch:`t`\n  d\n", ""),
     (".. a comment\n   more\n\n.. _t:\n\nx\n", "..acommentmore.._t:"),
     ("a |s| b\n\n.. |s| replace:: sub *it*\n", "..|s|replace::sub*it*"),
     ("|i| |i|\n\n.. |i| image:: i.png\n", "..|i|image::i.png"),
