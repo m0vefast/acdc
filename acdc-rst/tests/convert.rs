@@ -135,6 +135,98 @@ const UNKNOWN: &[&str] = &[
     "+---+---------------+\n| a | .. nosuch:: q |\n|   |               |\n|   | | line        |\n+---+---------------+\n",
 ];
 
+/// The markup of each construct: its written characters no drawn text covers, blanks left out, read
+/// off the rST by hand. A kind of `KINDS` must be here; a source of `UNKNOWN` is drawn whole unless
+/// it is.
+const MARKUP: &[(&str, &str)] = &[
+    ("paragraph", ""),
+    ("wrapped paragraph in an item", "*"),
+    ("sections", "===---====="),
+    ("document title", "======"),
+    ("document title and subtitle", "===---"),
+    ("emphasis", "**"),
+    ("strong", "****"),
+    ("literal", "````"),
+    ("standard roles", ":strong:````:emphasis:"),
+    ("embedded link", "`<http://b.c>`_"),
+    ("bare link", ""),
+    ("named link", "``__.._ab:http://q.r.._c:http://s.t"),
+    ("link to a section", "_==="),
+    ("link to a label", "_.._here:"),
+    ("inline target", "_````_"),
+    ("bullet list", "*-*"),
+    ("numbered list", "3.4."),
+    ("definition list", "**"),
+    ("literal block", ":"),
+    ("literal block after a bare marker", "::"),
+    ("quoted literal block", ":"),
+    ("code directive", "..code::python"),
+    ("parsed literal", "..parsed-literal::**"),
+    ("block quote", "**--"),
+    ("epigraph", "..epigraph::"),
+    ("image", "..image::a.png:alt:"),
+    ("image that links", "..image::a.png:target:http://b.c"),
+    ("note", "..note::*"),
+    ("warning", "..warning::"),
+    ("tip", "..tip::"),
+    ("important", "..important::"),
+    ("caution", "..caution::"),
+    ("simple table", "====================**=========="),
+    ("grid table", "+---+---------+||||||+---+---------+|:|||||||+---+---------+"),
+    ("footnotes", "[1]_[#]_[1]_..[1]**..[#][1]_"),
+    ("footnotes the text does not refer to", ".._.."),
+    ("footnotes acdc's own model does not hold", "__....*"),
+    ("* a\n\n  .. nosuch:: x\n\n     y\n\n* .. nosuch:: z\n", "**"),
+    (".. math::\n\n   a^2\n\n\\ :math:`b_1` and `cited`\n", "\\"),
+];
+
+/// Constructs whose own markup and content are hard to tell apart, with their markup.
+const EDGES: &[(&str, &str)] = &[
+    (".. class:: big\n\ntext\n", ""),
+    (".. class:: big\n", ""),
+    (".. role:: red\n", ""),
+    (".. table:: Cap *t*\n\n   === ===\n   a   b\n   === ===\n", "..table::**============"),
+    (".. table::\n   :class: x\n\n   === ===\n   a   b\n   === ===\n", "..table:::class:x============"),
+    (".. table:: Cap\n   :class: x\n\n   === ===\n   a   b\n   === ===\n", "..table:::class:x============"),
+    (".. csv-table:: Cap\n\n   a,b\n", "..csv-table::,"),
+    (".. [7] a\n.. [7] dup\n\nx [7]_\n", "...."),
+    (".. note:: a\n   :class: k\n\n   b\n", "..note:::class:k"),
+    (".. note::\n   :class: k\n\n   :strong:`b` c\n", "..note:::class:k:strong:``"),
+    (".. pull-quote::\n\n   b\n\n   -- Me\n", "..pull-quote::--"),
+    (".. a comment\n   more\n\n.. _t:\n\nx\n", "..acommentmore.._t:"),
+    ("a |s| b\n\n.. |s| replace:: sub *it*\n", "..|s|replace::sub*it*"),
+    ("|i| |i|\n\n.. |i| image:: i.png\n", "..|i|image::i.png"),
+    ("a\n\n   b\n\n   -- Me\n\n   c\n\n   -- You\n      two\n\n   d\n", "----"),
+    (".. epigraph::\n\n   b\n\n   -- Me\n\n   c\n", "..epigraph::--"),
+    ("a p_ b\n\n.. _p: http://q.r\n\n.. target-notes::\n", ".._p:http://q.r"),
+    (NOTES_OF_LATER_LINKS, "--.._p:http://q.r"),
+    // What a cell does not draw cannot be told from its neighbours: the table is drawn as source.
+    ("+----+---+\n| `a | c |\n| b` | d |\n+----+---+\n", ""),
+    ("+--------------+---+\n| .. class:: k | c |\n|              |   |\n| a            |   |\n+--------------+---+\n", ""),
+    ("+--------------+---+\n| * .. role:: k| c |\n+--------------+---+\n", ""),
+    ("+--------------+---+\n| .. a comment | c |\n+--------------+---+\n", "+--------------+---+|..acomment||+--------------+---+"),
+];
+
+const NOTES_OF_LATER_LINKS: &str = "B\n-\n\n.. target-notes::\n\nC\n-\n\na p_ b\n\n.. _p: http://q.r\n";
+
+/// Kinds rST allows at the edge of the page only: indented, their titles are errors and all of the
+/// construct is drawn, as source, but for the markup given here.
+const TITLED: &[(&str, &str)] =
+    &[("sections", ""), ("document title", ""), ("document title and subtitle", ""), ("link to a section", ""), (NOTES_OF_LATER_LINKS, ".._p:http://q.r")];
+
+/// Containers: what opens one, the indentation of its body, its own markup, and what follows it.
+const CONTAINERS: &[(&str, &str, usize, &str, &str)] = &[
+    ("top level", "", 0, "", "end\n"),
+    ("bullet item", "* ", 2, "*", "end\n"),
+    ("numbered item", "1. ", 3, "1.", "end\n"),
+    ("definition", "term\n   ", 3, "", "end\n"),
+    ("block quote", "pre\n\n   ", 3, "", "end\n"),
+    ("note", ".. note::\n\n   ", 3, "..note::", "end\n"),
+    // Its label is drawn where it is written.
+    ("footnote body", ".. [9]\n   ", 3, "..", "see [9]_\n"),
+    ("section", "pre\n\nSec\n===\n\n", 0, "===", "end\n"),
+];
+
 fn samples() -> impl Iterator<Item = &'static str> {
     KINDS.iter().map(|&(_, source, _)| source).chain(WRITTEN.iter().copied()).chain(UNKNOWN.iter().copied())
 }
@@ -332,6 +424,68 @@ fn unknown_markup_shows_its_source() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{} of {} rows\n{}", wrong.len(), UNKNOWN.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// The written characters no drawn text covers, and those two cover, blanks left out.
+fn coverage(source: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let page = page(source)?;
+    let positions = SourcePositions::new(source);
+    let mut found = Vec::new();
+    texts(&page, &mut found);
+    let mut covered = vec![0; source.len()];
+    for (text, [start, end]) in found {
+        let at = positions.span(start, end).unwrap_or_default();
+        // Text written elsewhere or nowhere (a substitution's, a note rstx makes) stands at the
+        // reference it is drawn for, beside the reference's own text.
+        let spelled = source.get(at.clone()).is_some_and(|written| written == text || written.contains('\\'));
+        for times in covered.get_mut(at).into_iter().flatten() {
+            *times = if spelled { *times + 1 } else { (*times).max(1) };
+        }
+    }
+    let written = |wanted: fn(i32) -> bool| source.char_indices().filter(|&(at, c)| !c.is_whitespace() && covered.get(at).copied().is_some_and(wanted)).map(|(_, c)| c).collect();
+    Ok((written(|times| times == 0), written(|times| times > 1)))
+}
+
+/// Each construct first in each container and after a paragraph of it: what is written there is
+/// drawn once, or is markup by the tables above, which know nothing of the crate.
+#[test]
+fn a_container_shows_each_thing_written_in_it_once() -> TestResult {
+    let of = |table: &[(&str, &'static str)], key: &str| table.iter().find(|(name, _)| *name == key).map(|&(_, markup)| markup);
+    let mut constructs = Vec::new();
+    for (kind, source, _) in KINDS {
+        constructs.push((*source, of(MARKUP, kind).ok_or(*kind)?, of(TITLED, kind)));
+    }
+    constructs.extend(UNKNOWN.iter().map(|&source| (source, of(MARKUP, source).unwrap_or_default(), None)));
+    constructs.extend(EDGES.iter().map(|&(source, markup)| (source, markup, of(TITLED, source))));
+    let (mut rows, mut wrong) = (0, Vec::new());
+    for (container, open, indent, own, after) in CONTAINERS {
+        for (construct, markup, titled) in &constructs {
+            let markup = titled.filter(|_| *indent > 0).unwrap_or(markup);
+            for before in ["", "zq\n\n"] {
+                rows += 1;
+                let body = format!("{before}{construct}");
+                let mut source = (*open).to_owned();
+                for (index, line) in body.split_inclusive('\n').enumerate() {
+                    let blanks = if index == 0 || line == "\n" { 0 } else { *indent };
+                    source.push_str(&" ".repeat(blanks));
+                    source.push_str(line);
+                }
+                source.push('\n');
+                source.push_str(after);
+                let (undrawn, twice) = coverage(&source)?;
+                let mut expected = vec![format!("{own}{markup}")];
+                if *container == "footnote body" {
+                    // Its label and reference are drawn, or, as acdc's own note, both are markup.
+                    expected = vec![format!("{own}{markup}_"), format!("..[9]{markup}[9]_")];
+                }
+                if !expected.contains(&undrawn) || !twice.is_empty() {
+                    wrong.push(format!("{container}: {source:?}\n  undrawn  {undrawn:?}\n  expected {expected:?}\n  twice    {twice:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {rows} combinations\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
 
