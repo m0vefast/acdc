@@ -133,6 +133,7 @@ impl<'a> Reader<'a, '_> {
             NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
             // Messages stand beside the markup they are about; a generated number is not written.
             NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
+            _ if self.included(&self.span(id)).is_some() => return self.nodes(&self.text_of(id), None, place, run),
             _ => return self.written(self.span(id), run),
         };
         vec![node]
@@ -298,8 +299,8 @@ impl<'a> Reader<'a, '_> {
     pub(crate) fn nodes(&self, text: &str, pieces: Option<Vec<Piece>>, whole: Range<usize>, run: &Run) -> Inlines<'a> {
         let pieces = match (&run.stands, pieces) {
             (Some(stands), _) => vec![Piece { text: 0..text.len(), at: stands.clone() }],
-            (None, Some(pieces)) => pieces,
-            (None, None) => vec![Piece { text: 0..text.len(), at: whole }],
+            (None, Some(pieces)) if self.included(&whole).is_none() => pieces,
+            (None, _) => vec![Piece { text: 0..text.len(), at: whole }],
         };
         let mut joined: Vec<Piece> = Vec::new();
         let spelled = |piece: &Piece| text.get(piece.text.clone()) == Some(self.slice(piece.at.clone()));

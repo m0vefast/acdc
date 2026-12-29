@@ -1,6 +1,7 @@
 //! reStructuredText read into acdc's document tree.
 
 mod blocks;
+mod includes;
 mod inlines;
 mod places;
 mod reach;
@@ -13,6 +14,8 @@ use std::path::Path;
 use acdc_parser::{Anchor, Location, ParseResult, Position, TreeText};
 use rstx::{AttrValue, NodeId, NodeKind};
 
+pub use crate::includes::ReadFile;
+use crate::includes::{Files, Include};
 use crate::places::Places;
 pub use crate::reach::{Mark, Reach};
 
@@ -36,23 +39,52 @@ pub enum Error {
 ///
 /// Input rstx refuses.
 pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
-    parse_with_reach(source, file).map(|(parsed, _)| parsed)
+    parse_with_reach(source, file, None).map(|(parsed, _)| parsed)
 }
 
-/// [`parse`], and how far each place of `source` reaches.
+/// [`parse`] with the files `read` gives `include`, which without it shows its source; and how far
+/// each place of `source` reaches.
 ///
 /// # Errors
 ///
 /// Those of [`parse`].
-pub fn parse_with_reach(source: &str, file: Option<&Path>) -> Result<(ParseResult, Reach), Error> {
-    let tree = rstx::parse(source, &options())?;
-    let mut reach = Reach::default();
+pub fn parse_with_reach(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<(ParseResult, Reach), Error> {
+    let tree = tree(source, file, read)?;
+    let (mut reach, mut includes) = (Reach::default(), Vec::new());
     let parsed = ParseResult::from_tree(source, file, |source, text| {
-        let reader = Reader::new(source, text, &tree);
+        let reader = Reader::new(source, text, &tree, read.is_some());
         reach = reader.reach();
+        includes = reader.include_directives();
         reader.document()
     })?;
-    Ok((parsed, reach))
+    Ok((parsed.with_include_directives(includes), reach))
+}
+
+/// Ask `read` for every file [`parse_with_reach`] would, and make nothing of them.
+///
+/// # Errors
+///
+/// Those of [`parse`].
+pub fn ask_for_files(source: &str, file: Option<&Path>, read: ReadFile<'_>) -> Result<(), Error> {
+    let name = b"include";
+    if source.as_bytes().windows(name.len()).any(|bytes| bytes.eq_ignore_ascii_case(name)) {
+        tree(source, file, Some(read))?;
+    }
+    Ok(())
+}
+
+fn tree(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<rstx::Document, rstx::InputError> {
+    let mut options = options();
+    let files = read.map(Files);
+    let mut host = rstx::Host::default();
+    if let Some(files) = &files {
+        options.file_insertion_enabled = true;
+        host.files = Some(files);
+    }
+    if let Some(file) = file {
+        options.source_name = file.to_string_lossy().into_owned();
+    }
+    rstx::parse_with(source, &options, &host)
 }
 
 /// How every document is read. Nothing in a file says whether it is Sphinx's, so all are read with
@@ -93,6 +125,7 @@ struct Reader<'a, 'd> {
     lines: Vec<Line>,
     /// The line last asked for: the next one asked for is most often the same or the one after.
     last_line: Cell<usize>,
+    includes: Vec<Include>,
     places: Places,
     /// Where the notes `target-notes` makes stand, and all they hold: after the directive. rstx
     /// gives them the place of the link each is about.
@@ -108,7 +141,8 @@ struct Reader<'a, 'd> {
 }
 
 impl<'a, 'd> Reader<'a, 'd> {
-    fn new(source: &'a str, text: TreeText<'a>, tree: &'d rstx::Document) -> Self {
+    /// `includes`: whether files were read.
+    fn new(source: &'a str, text: TreeText<'a>, tree: &'d rstx::Document, includes: bool) -> Self {
         let mut lines = Vec::new();
         let (mut start, mut read) = (0, 0);
         for line in source.split_inclusive('\n') {
@@ -127,6 +161,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             tree,
             lines,
             last_line: Cell::default(),
+            includes: Vec::new(),
             places: Places::default(),
             made: HashMap::new(),
             substitutions: Vec::new(),
@@ -134,17 +169,20 @@ impl<'a, 'd> Reader<'a, 'd> {
             referred: RefCell::default(),
             lost: Cell::default(),
         };
-        reader.survey();
+        reader.survey(includes);
         reader
     }
 
-    /// Read what is asked of the whole tree: places, substitutions, footnotes.
-    fn survey(&mut self) {
+    /// Read what is asked of the whole tree: includes, places, substitutions, footnotes.
+    fn survey(&mut self, includes: bool) {
         let mut order = vec![self.tree.root()];
         let mut next = 0;
         while let Some(&id) = order.get(next) {
             order.extend(self.tree.children(id));
             next += 1;
+        }
+        if includes {
+            self.includes = self.find_includes(&order);
         }
         self.places = self.places(&order);
         self.made = self.made(&order);
@@ -313,11 +351,17 @@ impl<'a, 'd> Reader<'a, 'd> {
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(at.start);
         (location.absolute_end, location.end) = self.place(last);
+        if let Some(place) = self.include_place(&at) {
+            (location.start, location.end) = (place.clone(), place);
+        }
         location
     }
 
     /// The empty place at `byte`, which acdc ends at the character before it.
     fn empty_at(&self, byte: usize) -> Location {
+        if self.included(&(byte..byte)).is_some() {
+            return self.at(byte..byte);
+        }
         let before = self.slice(0..byte).char_indices().next_back().map_or(byte, |(at, _)| at);
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(byte);

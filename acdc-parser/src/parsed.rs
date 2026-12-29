@@ -267,7 +267,8 @@ impl ParseResult {
         })
     }
 
-    pub(crate) fn with_include_directives(mut self, include_directives: Vec<IncludeDirective>) -> Self {
+    /// The result of a text whose include directives are `include_directives`, in source order.
+    pub fn with_include_directives(mut self,include_directives: Vec<IncludeDirective>) -> Self {
         self.include_directives = include_directives;
         self
     }

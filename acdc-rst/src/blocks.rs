@@ -93,6 +93,15 @@ impl<'a> Reader<'a, '_> {
         if frame.cell {
             return self.cell_body(kids, frame);
         }
+        if !region.is_empty() && self.included(&region).is_some() {
+            let mut out = Vec::new();
+            for &child in kids.iter().filter(|&&child| !self.is_messages(child)) {
+                if let Read::Drawn(block) = self.block(child, self.extent(child), frame)? {
+                    out.push(*block);
+                }
+            }
+            return Ok(out);
+        }
         let mut order: Vec<_> = apart.iter().filter(|at| !at.is_empty()).map(|at| (at.clone(), None)).collect();
         order.extend(kids.iter().filter(|&&child| !self.is_messages(child)).map(|&child| (self.extent(child), Some(child))));
         order.sort_by_key(|(at, _)| at.start);
@@ -200,7 +209,14 @@ impl<'a> Reader<'a, '_> {
         }
         let run = Run { verbatim: true, ..Run::default() };
         let nodes = self.nodes(&text, Some(pieces), at.clone(), &run);
-        self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", at.clone(), self.named(ids, at))
+        let mut block = self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", at.clone(), self.named(ids, at.clone()))?;
+        let opening = self.trimmed(at.clone()).start;
+        if let Some(include) = self.includes.iter().find(|include| include.at.start == opening)
+            && let Some(reason) = &include.refused
+        {
+            self.give_reason(&mut block, reason, include.target.start);
+        }
+        Ok(block)
     }
 
     /// Whether `id` is the section docutils itself adds for messages about references.
@@ -211,6 +227,13 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn block(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
+        match self.read(id, extent, frame)? {
+            Read::Source if self.included(&self.span(id)).is_some() => Ok(self.included_source(id)?.map_or(Read::Silent, Into::into)),
+            read => Ok(read),
+        }
+    }
+
+    fn read(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
         // Nested blocks go through here: what is built is built in the functions it calls, so that
         // its frame stays small.
         #[expect(clippy::wildcard_enum_match_arm, reason = "every other kind shows its source")]
@@ -263,7 +286,12 @@ impl<'a> Reader<'a, '_> {
         let kids = self.kids(id);
         let of = |kind| kids.iter().copied().filter(move |&child| self.kind(child) == kind);
         let [head, _] = self.markup(id);
-        let written = self.nodes(self.slice(head.clone()), Some(vec![Piece::new(0..head.len(), head.clone())]), head.clone(), &Run::default());
+        let written = if self.included(&self.span(id)).is_some() {
+            let signatures: Vec<String> = of(NodeKind::DescSignature).map(|named| self.signature(named)).collect();
+            self.nodes(&signatures.join("\n"), None, head.clone(), &Run::default())
+        } else {
+            self.nodes(self.slice(head.clone()), Some(vec![Piece::new(0..head.len(), head.clone())]), head.clone(), &Run::default())
+        };
         let words = Monospace::new(written, FormattingForm::Unconstrained, self.at(head.clone()));
         let mut term = DescriptionListTerm::new(vec![InlineNode::MonospaceText(words)], "::", self.at(head.clone()));
         term.set_anchors(of(NodeKind::DescSignature).flat_map(|named| self.list(named, "ids")).map(|name| self.anchor(name, head.clone())));
@@ -350,14 +378,14 @@ impl<'a> Reader<'a, '_> {
         self.named(self.list(id, "ids"), start..start + marker)
     }
 
-    fn named(&self, ids: &[String], at: Range<usize>) -> BlockMetadata<'a> {
+    pub(crate) fn named(&self, ids: &[String], at: Range<usize>) -> BlockMetadata<'a> {
         let mut anchors = ids.iter().map(|id| self.anchor(id, at.clone()));
         let mut metadata = BlockMetadata::new().with_id(anchors.next());
         metadata.anchors = anchors.collect();
         metadata
     }
 
-    fn delimited(&self, inner: DelimitedBlockType<'a>, delimiter: &'a str, at: Range<usize>, metadata: BlockMetadata<'a>) -> Result<Block<'a>, Error> {
+    pub(crate) fn delimited(&self, inner: DelimitedBlockType<'a>, delimiter: &'a str, at: Range<usize>, metadata: BlockMetadata<'a>) -> Result<Block<'a>, Error> {
         Ok(Block::DelimitedBlock(DelimitedBlock::new(inner, delimiter, self.at(at)).with_metadata(metadata)?))
     }
 
@@ -370,7 +398,9 @@ impl<'a> Reader<'a, '_> {
         heading.extend(self.anchors(more, &place));
         let deeper = Frame { section: (frame.section + 1).min(5), ..frame };
         let blocks = self.body(&kids, extent.clone(), &[], deeper)?;
-        let mut section = Section::new(Title::new(heading), frame.section, blocks, self.at(self.trimmed(extent)));
+        // An included heading's section may go on in this document: it stands on the directive.
+        let all = if self.included(&place).is_some() { place.clone() } else { self.trimmed(extent) };
+        let mut section = Section::new(Title::new(heading), frame.section, blocks, self.at(all));
         section.set_heading_location(self.at(place.clone()));
         Ok(Block::Section(section.with_metadata(self.named(own, place))?).into())
     }
@@ -455,7 +485,13 @@ impl<'a> Reader<'a, '_> {
         };
         let mut metadata = self.metadata(id);
         // Sphinx names one for every block: `default` where the document names none.
-        if let Some(language) = self.word(id, "language").filter(|&language| !matches!(language, "default" | "none")) {
+        let named = self.word(id, "language").filter(|&language| !matches!(language, "default" | "none"));
+        // The one an `include` reads its file as.
+        let read_as = || match self.list(id, "classes") {
+            [code, language, ..] if code == "code" => Some(language.as_str()),
+            _ => None,
+        };
+        if let Some(language) = named.or_else(read_as) {
             metadata = metadata.with_style(Some("source"));
             metadata.attributes.set("language".into(), AttributeValue::String(language.to_owned().into()));
         }

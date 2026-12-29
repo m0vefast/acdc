@@ -82,7 +82,9 @@ impl Reader<'_, '_> {
         let parent = self.tree.get(id).and_then(rstx::Node::parent).map_or(NodeKind::Generic, |parent| self.kind(parent));
         let numbered = matches!(parent, NodeKind::Label | NodeKind::FootnoteReference | NodeKind::CitationReference);
         // A table's own parts are made of nothing but its text.
-        if kind == NodeKind::Text && !numbered || matches!(kind, NodeKind::Document | NodeKind::Tgroup | NodeKind::Colspec | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
+        let span = self.span(id);
+        let included = self.included(&span).is_some();
+        if kind == NodeKind::Text && !numbered && !included || matches!(kind, NodeKind::Document | NodeKind::Tgroup | NodeKind::Colspec | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
             return;
         }
         let mut what = DefaultHasher::new();
@@ -110,7 +112,10 @@ impl Reader<'_, '_> {
                 }
             }
         }
-        let span = self.span(id);
+        if included && let Some(node) = self.tree.get(id) {
+            // Its text is none of this one's.
+            format!("{:?}", node.attrs()).hash(&mut what);
+        }
         if matches!(kind, NodeKind::SubstitutionDefinition | NodeKind::Footnote) {
             reach.carried.push(self.extent(id));
         }

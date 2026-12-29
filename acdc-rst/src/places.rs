@@ -82,6 +82,11 @@ impl Reader<'_, '_> {
         let mut places = Places(Vec::new());
         places.0.resize_with(self.tree.len(), || None);
         for &id in order {
+            let at = self.span(id);
+            if self.included(&at).is_some() {
+                places.insert(id, Place { head: at.start..at.start, rest: at.end..at.end, all: at });
+                continue;
+            }
             let parent = self.tree.get(id).and_then(rstx::Node::parent).and_then(|parent| places.get(parent));
             let head = self.head(id, parent.map_or(0, |parent: &Place| parent.head.end));
             // A message stands for the source it quotes.

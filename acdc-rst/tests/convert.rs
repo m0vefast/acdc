@@ -693,6 +693,182 @@ fn every_cell_and_heading_stands_where_it_is_written() -> TestResult {
     Ok(())
 }
 
+/// The files `doc/main.rst` can include.
+const FILES: &[(&str, &str)] = &[
+    ("doc/part.rst", "Part *one*.\n\n* item\n"),
+    ("doc/long.rst", "Long\n====\n\nMany words, far more of them than the page that includes this file holds itself, 中 😀 and on.\n\n.. include:: sub/deep.rst\n"),
+    ("doc/sub/deep.rst", "Deep.\n\n.. include:: ../lines.txt\n   :start-line: 3\n"),
+    ("doc/lines.txt", "zero\none\ntwo\n\nthree\n\nSTOP four\n"),
+    ("doc/code.py", "x = 1\n  y\n"),
+    ("doc/defs.rst", ".. [#n] A *noted* thing.\n.. _site: http://a.b\n.. |it| replace:: some words\n"),
+    ("doc/noted.rst", "Said [1]_ here_.\n\n.. [1] Below.\n\n.. _here: http://c.d\n"),
+    ("doc/table.rst", "== ==\na  b\n== ==\nc  |s|\n== ==\n\n.. |s| replace:: sub\n"),
+    ("doc/ring.rst", "Ring.\n\n.. include:: ring2.rst\n"),
+    ("doc/ring2.rst", "Back.\n\n.. include:: ring.rst\n"),
+    ("doc/undrawn.rst", "Before.\n\n.. unknown:: thing\n\n   body\n\n:field: said\n\n.. function:: f(x)\n\n   Does.\n\nA :math:`x+y` end.\n"),
+    ("doc/broken.rst", "Before.\n\n.. include:: gone.rst\n"),
+    ("doc/quiet.rst", ".. a comment\n"),
+];
+
+/// A document at `doc/main.rst` and the outline of it with what it includes.
+const INCLUDES: &[(&str, &str, &str)] = &[
+    ("text", "a\n\n.. include:: part.rst\n\nb\n", r#"paragraph("a") paragraph("Part " emphasis("one") ".") unordered(listItem("item")) paragraph("b")"#),
+    ("in an item", "* a\n\n  .. include:: part.rst\n\n* b\n", r#"unordered(listItem("a" paragraph("Part " emphasis("one") ".") unordered(listItem("item"))) listItem("b"))"#),
+    ("twice", ".. include:: part.rst\n\n.. include:: part.rst\n   :end-before: *\n", r#"paragraph("Part " emphasis("one") ".") unordered(listItem("item")) paragraph("Part")"#),
+    (
+        "a section and one inside it",
+        "a\n\n.. include:: long.rst\n\nb\n",
+        r#"paragraph("a") section1#long("Long" paragraph("Many words, far more of them than the page that includes this file holds itself, 中 😀 and on.") paragraph("Deep.") paragraph("three") paragraph("STOP four") paragraph("b"))"#,
+    ),
+    ("some lines", ".. include:: lines.txt\n   :start-line: 1\n   :end-before: STOP\n", r#"paragraph("one\ntwo") paragraph("three")"#),
+    ("literal", "a\n\n.. include:: code.py\n   :literal:\n", r#"paragraph("a") listing("x = 1\n  y\n")"#),
+    ("code", ".. include:: code.py\n   :code: python\n\nb\n", r#"listing[python]("x = 1\n  y") paragraph("b")"#),
+    (
+        "a note, a target and a substitution defined there",
+        "a [#n]_ site_ |it|.\n\n.. include:: defs.rst\n",
+        r#"paragraph("a " footnote1("A " emphasis("noted") " thing.") " " link[http://a.b]("site") " some words.")"#,
+    ),
+    ("a note and a target used there", ".. include:: noted.rst\n", r#"paragraph("Said " footnote1("Below.") " " link[http://c.d]("here") ".")"#),
+    ("table", ".. include:: table.rst\n\nb\n", r#"table(header(cell(paragraph("a")) cell(paragraph("b"))) row(cell(paragraph("c")) cell(paragraph("sub")))) paragraph("b")"#),
+    (
+        "a missing file",
+        "a\n\n.. include:: gone.rst\n\nb\n",
+        r#"paragraph("a") literal("Problems with \"include\" directive path:\nCannot be read: doc/gone.rst." ".. include:: gone.rst") paragraph("b")"#,
+    ),
+    (
+        "a missing file in an included one",
+        ".. include:: broken.rst\n",
+        r#"paragraph("Before.") literal("Problems with \"include\" directive path:\nCannot be read: doc/gone.rst." ".. include:: gone.rst")"#,
+    ),
+    (
+        "itself",
+        ".. include:: main.rst\n",
+        r#"literal("circular inclusion in \"include\" directive:\ndoc/main.rst\n> doc/main.rst" ".. include:: main.rst")"#,
+    ),
+    (
+        "a ring",
+        ".. include:: ring.rst\n",
+        r#"paragraph("Ring.") paragraph("Back.") literal("circular inclusion in \"include\" directive:\ndoc/ring.rst\n> doc/ring2.rst\n> doc/ring.rst\n> doc/main.rst" ".. include:: ring.rst")"#,
+    ),
+    (
+        "what is not drawn shows its text",
+        ".. include:: undrawn.rst\n",
+        r#"paragraph("Before.") literal(".. unknown:: thing\n\n   body") literal("field\nsaid") dlist(term[f](code("f(x)")) def("Does.")) paragraph("A x+y end.")"#,
+    ),
+    (
+        "first in a quote",
+        "a\n\n  .. include:: gone.rst\n\nb\n\n  .. include:: part.rst\n     :end-before: *\n",
+        r#"paragraph("a") quote(literal("Problems with \"include\" directive path:\nCannot be read: doc/gone.rst." ".. include:: gone.rst")) paragraph("b") quote(paragraph("Part"))"#,
+    ),
+    ("nothing drawn", "a\n\n.. include:: quiet.rst\n\nb\n", r#"paragraph("a") paragraph("b")"#),
+    // The directive as text, not read.
+    ("shown", "::\n\n  .. include:: part.rst\n", r#"listing(".. include:: part.rst")"#),
+    ("shown deeper than the rest", "::\n\n    .. include:: part.rst\n  b\n", r#"listing("  .. include:: part.rst\nb")"#),
+];
+
+fn including(source: &str) -> Result<acdc_parser::ParseResult, Box<dyn std::error::Error>> {
+    let read = |path: &str| if path == "doc/main.rst" { Some(source.to_owned()) } else { FILES.iter().find(|(name, _)| *name == path).map(|(_, text)| (*text).to_owned()) };
+    Ok(acdc_rst::parse_with_reach(source, Some(std::path::Path::new("doc/main.rst")), Some(&read))?.0)
+}
+
+#[test]
+fn an_include_is_drawn_where_it_is_written() -> TestResult {
+    let mut wrong = Vec::new();
+    for (kind, source, expected) in INCLUDES {
+        let drawn = page_outline(&serde_json::to_value(including(source)?.document())?);
+        if drawn != *expected {
+            wrong.push(format!("{kind}\n  expected {expected}\n  drawn    {drawn}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} rows\n{}", wrong.len(), INCLUDES.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// Whatever an include brings in stands on its directive in the main file, and every other text on
+/// its own letters there.
+#[test]
+fn included_text_stands_on_its_directive() -> TestResult {
+    let mut wrong = Vec::new();
+    let mut included = 0;
+    for (kind, source, _) in INCLUDES {
+        let parsed = including(source)?;
+        let directives: Vec<u32> = source.lines().zip(1..).filter(|(line, _)| line.contains(".. include::")).map(|(_, n)| n).collect();
+        let positions = SourcePositions::new(source);
+        for inline in parsed.document().content_occurrences().flat_map(|field| field.content().inlines()) {
+            let at = inline.location();
+            if [at.absolute_start(), at.absolute_end()].iter().any(|&byte| byte >= source.len() || !source.is_char_boundary(byte)) {
+                wrong.push(format!("{kind}: {}..{} is no place of the main file", at.absolute_start(), at.absolute_end()));
+            }
+            if at.start().include_line() != at.end().include_line() {
+                wrong.push(format!("{kind}: a text from {:?} to {:?}", at.start(), at.end()));
+            }
+            for place in [at.start(), at.end()] {
+                match place.include_line() {
+                    Some(line) if directives.contains(&line) && place.include_chain().is_some() => included += 1,
+                    None if place.include_chain().is_none() => {
+                        let byte = positions.byte(usize::try_from(place.line())?, usize::try_from(place.column())?);
+                        if byte.is_none() {
+                            wrong.push(format!("{kind}: line {} column {} is not in the main file", place.line(), place.column()));
+                        }
+                    }
+                    line => wrong.push(format!("{kind}: include line {line:?}")),
+                }
+            }
+        }
+        let page = serde_json::to_value(parsed.document())?;
+        // The page tells a block's title from its text by where each starts.
+        for block in page["blocks"].as_array().into_iter().flatten() {
+            let start = |field: &str| block[field][0]["location"][0].clone();
+            if start("title").is_object() && start("title").get("file").is_none() && start("title") == start("inlines") {
+                wrong.push(format!("{kind}: a title and its text both start at {}", start("title")));
+            }
+        }
+        let mut found = Vec::new();
+        texts(&page, &mut found);
+        for word in ["a", "b", ".. include:: gone.rst", ".. include:: main.rst", ".. include:: part.rst"] {
+            let own = found.iter().find(|(text, _)| *text == word).filter(|_| source.contains(&format!("\n{word}\n")) || source.starts_with(&format!("{word}\n")));
+            if let Some((_, [start, end])) = own
+                && positions.span(*start, *end).and_then(|at| source.get(at)) != Some(word)
+                && kind != &"table"
+            {
+                wrong.push(format!("{kind}: {word:?} stands at {start:?} to {end:?}"));
+            }
+        }
+        let told: Vec<(usize, &str)> = parsed.include_directives().iter().map(|directive| (directive.line, directive.target.as_str())).collect();
+        let written: Vec<(usize, &str)> = source.lines().zip(1..).filter(|_| !kind.starts_with("shown")).filter_map(|(line, n)| Some((n, line.split_once(".. include:: ")?.1))).collect();
+        if told != written {
+            wrong.push(format!("{kind}: directives {told:?}, written {written:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+    assert!(included > 60, "fixture control: {included} places");
+    Ok(())
+}
+
+/// Only `include` reads files, and it asks for each by its path from the main file's.
+#[test]
+fn every_file_an_include_needs_is_asked_for() -> TestResult {
+    let rows: &[(&str, &[&str])] = &[
+        (".. include:: long.rst\n", &["doc/long.rst", "doc/sub/deep.rst", "doc/lines.txt"]),
+        (".. Include:: ../up.rst\n\n.. include:: /abs/x.rst\n\n.. include:: <isonum.txt>\n", &["up.rst", "/abs/x.rst"]),
+        (".. csv-table::\n   :file: a.csv\n\n.. raw:: html\n   :file: a.html\n\n.. literalinclude:: a.py\n", &[]),
+        ("none\n", &[]),
+    ];
+    for (source, expected) in rows {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |path: &str| {
+            asked.borrow_mut().push(path.to_owned());
+            FILES.iter().find(|(name, _)| *name == path).map(|(_, text)| (*text).to_owned())
+        };
+        let file = std::path::Path::new("doc/main.rst");
+        let _ = acdc_rst::parse_with_reach(source, Some(file), Some(&read))?;
+        assert_eq!(asked.take(), *expected, "{source}");
+        acdc_rst::ask_for_files(source, Some(file), &read)?;
+        assert_eq!(asked.take(), *expected, "{source}");
+    }
+    Ok(())
+}
+
 #[test]
 fn half_written_text_never_fails() {
     let nested = |line: fn(usize) -> String| (0..200).map(line).collect::<String>();

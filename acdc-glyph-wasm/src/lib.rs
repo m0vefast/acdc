@@ -1003,9 +1003,9 @@ pub(crate) fn parse_text(source: &str, file: Option<&str>, options: &Options<'_>
 }
 
 /// `parse_text` of reStructuredText, and how far each place of it reaches.
-pub(crate) fn parse_rst(source: &str, file: Option<&str>) -> Result<(acdc_parser::ParseResult, acdc_rst::Reach), acdc_rst::Error> {
+pub(crate) fn parse_rst(source: &str, file: Option<&str>, files: Option<acdc_rst::ReadFile<'_>>) -> Result<(acdc_parser::ParseResult, acdc_rst::Reach), acdc_rst::Error> {
     PARSES.with(|n| n.set(n.get().wrapping_add(1)));
-    acdc_rst::parse_with_reach(source, file.map(Path::new))
+    acdc_rst::parse_with_reach(source, file.map(Path::new), files)
 }
 
 /// How many parses this module has made since it loaded (D337: one per keystroke, none for lint).
@@ -1435,15 +1435,33 @@ pub fn compose_document(
     if let Some(callback) = resolver {
         builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
     }
-    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::AsciiDoc, source, file: file.as_deref(), doc_key, base_tick, tick }, builder)
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::AsciiDoc, source, file: file.as_deref(), files: None, doc_key, base_tick, tick }, builder)
 }
 
 /// `compose_document` of reStructuredText: the same answer. Nothing of it is read as `AsciiDoc`,
-/// and `lint_document` has no findings for it.
+/// and `lint_document` has no findings for it. Without `resolver` an `include` shows its source.
 #[wasm_bindgen]
-pub fn compose_rst_document(source: &str, file: Option<String>, doc_key: &str, base_tick: Option<u32>, tick: u32) -> Result<JsValue, JsValue> {
+pub fn compose_rst_document(source: &str, file: Option<String>, resolver: Option<js_sys::Function>, doc_key: &str, base_tick: Option<u32>, tick: u32) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
-    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), doc_key, base_tick, tick }, options_builder(None))
+    let read = resolver.map(js_file);
+    let files = read.as_ref().map(|read| read as acdc_rst::ReadFile<'_>);
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), files, doc_key, base_tick, tick }, options_builder(None))
+}
+
+/// What `resolver` gives for a path: a file's text, or null.
+fn js_file(resolver: js_sys::Function) -> impl Fn(&str) -> Option<String> {
+    move |path| resolver.call1(&JsValue::NULL, &JsValue::from_str(path)).ok()?.as_string()
+}
+
+/// `include_directives` of reStructuredText: calls `resolver` for each file a compose reads.
+/// Returns `{ ok: true }` or `{ ok: false, error }`.
+#[wasm_bindgen]
+pub fn rst_include_files(source: &str, file: &str, resolver: js_sys::Function) -> Result<JsValue, JsValue> {
+    ensure_panic_hook();
+    match acdc_rst::ask_for_files(source, Some(Path::new(file)), &js_file(resolver)) {
+        Ok(()) => to_js(&serde_json::json!({ "ok": true })),
+        Err(e) => err_envelope(e),
+    }
 }
 
 /// What `compose_document` answers for `input`.
