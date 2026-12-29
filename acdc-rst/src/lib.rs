@@ -357,7 +357,8 @@ impl<'a, 'd> Reader<'a, 'd> {
         location
     }
 
-    /// The empty place at `byte`, which acdc ends at the character before it.
+    /// The empty place at `byte`, which acdc ends at the character before it. Its line and column
+    /// stay on `byte`'s line: the one before can change while the block holding `byte` does not.
     fn empty_at(&self, byte: usize) -> Location {
         if self.included(&(byte..byte)).is_some() {
             return self.at(byte..byte);
@@ -366,6 +367,9 @@ impl<'a, 'd> Reader<'a, 'd> {
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(byte);
         (location.absolute_end, location.end) = self.place(before);
+        if byte == self.line_start(byte) {
+            location.end = location.start.clone();
+        }
         location
     }
 }

@@ -639,6 +639,7 @@ const PLACES: &[(&str, &str, &str)] = &[
         "===  ===  ===\nA         C\n===  ===  ===\n1    2\n中   x\n===  ===  ===\n",
         "2:1-2:1 2:6 2:11-2:11 4:1-4:1 4:6-4:6 4:7 5:1-5:1 5:5-5:5 5:6",
     ),
+    ("simple with an empty row", "x\n\n===  ===\n\n===  ===\na    b\n===  ===\n", "3:1 3:1 6:1-6:1 6:6-6:6"),
     ("simple, a cell of two columns", "===  ===  ===\na         b\n--------  ---\n1         2\n===  ===  ===\n", "2:1-2:1 2:11-2:11 4:1-4:1 4:6 4:11-4:11"),
     (
         "list-table",
@@ -674,6 +675,10 @@ fn every_cell_and_heading_stands_where_it_is_written() -> TestResult {
             for node in parsed.document().descendants() {
                 if let StructuralRef::TableCell(cell) = node {
                     let at = place(cell.location());
+                    // Typing on the line above a table leaves the table as it was.
+                    if cell.location().end().line() < cell.location().start().line() {
+                        wrong.push(format!("{name}: the cell at {at} ends on the line before it"));
+                    }
                     if Some(place(cell.spec_location()).as_str()) != at.split('-').next() {
                         wrong.push(format!("{name}: the cell at {at} opens at {}", place(cell.spec_location())));
                     }
