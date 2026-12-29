@@ -54,7 +54,7 @@ impl<'a> Reader<'a, '_> {
         let document = self.page()?;
         let referred = self.referred.take();
         let held = self.notes.len();
-        self.notes.retain(|_, (number, _)| referred.contains(number));
+        self.notes.retain(|_, (number, _)| referred.contains_key(number));
         // The page knows a note by the reference that carries its text: one without is drawn where
         // it is written.
         if self.notes.len() < held { self.page() } else { Ok(document) }
@@ -78,7 +78,9 @@ impl<'a> Reader<'a, '_> {
         let mut notes: Vec<(u32, NodeId)> = self.notes.values().copied().collect();
         notes.sort_unstable();
         notes.dedup();
-        document.set_footnotes(notes.into_iter().map(|(number, id)| FootnoteDefinition::new(self.note_text(id), number, self.at(self.trimmed(self.extent(id))))));
+        // A note is registered where the reference that carries its text stands, as AsciiDoc's are.
+        let referred = self.referred.borrow();
+        document.set_footnotes(notes.into_iter().filter_map(|(number, id)| Some(FootnoteDefinition::new(self.note_text(id), number, self.at(referred.get(&number)?.clone())))));
         document.set_location(self.at(self.trimmed(start..self.source.len())));
         Ok(document)
     }

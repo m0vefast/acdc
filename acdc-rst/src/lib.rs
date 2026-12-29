@@ -89,8 +89,8 @@ struct Reader<'a, 'd> {
     substitutions: Vec<Range<usize>>,
     /// The footnotes acdc's own model holds, by id.
     notes: HashMap<&'d str, (u32, NodeId)>,
-    /// Those a reference drawn so far carries the text of.
-    referred: RefCell<HashSet<u32>>,
+    /// Those a reference drawn so far carries the text of, with where that reference stands.
+    referred: RefCell<HashMap<u32, Range<usize>>>,
     /// A table cell holds something the page would not show.
     lost: Cell<bool>,
 }

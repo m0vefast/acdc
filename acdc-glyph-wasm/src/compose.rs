@@ -55,8 +55,8 @@ pub struct NearSpan {
 /// One entry of the footnotes list, in number order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
-    /// Unchanged since the base frame: the page reuses that frame's entry `from`, whose
-    /// body now starts at UTF-16 offset `start`.
+    /// Unchanged since the base frame: the page reuses that frame's entry `from`, called now at
+    /// UTF-16 offset `start`. Its text moves with the call; an rST one, by the edit.
     Kept { from: usize, start: usize },
     /// `html` is the body's marked HTML; `start..end`, where the note stands (UTF-16).
     Changed { number: u32, id: Option<String>, html: String, start: usize, end: usize },
@@ -165,6 +165,8 @@ struct Frame {
     text: std::rc::Rc<str>,
     units: std::rc::Rc<Vec<Seen>>,
     notes: Vec<String>,
+    /// Where each note's text stands, when apart from its call (`RawNote::apart`).
+    notes_apart: Vec<Option<(usize, usize)>>,
     rows: std::rc::Rc<Vec<PageRow>>,
     /// The text's lines and UTF-16 length.
     lines: usize,
@@ -472,7 +474,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         (Ok(scope), Ok(window), Some(base)) => {
             let local = crate::Annotations::within(&parsed, input.source, &positions, &scope)?;
             clock.lap("annotations");
-            let mut context = Context { annotations: &local, places: Places { source: input.source, positions: &positions }, document: document_key(&local), attributes: (0, 0), keyed: 0 };
+            let mut context = Context { syntax: input.syntax, annotations: &local, places: Places { source: input.source, positions: &positions }, document: document_key(&local), attributes: (0, 0), keyed: 0 };
             near = near_build(base, window, &marked, &mut blocks, &html, &mut context)?;
             keys_made = context.keyed;
             clock.lap("build");
@@ -500,7 +502,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             whole
         }
     };
-    let mut context = Context { annotations: &annotations, places, document: document_key(&annotations), attributes: (0, 0), keyed: 0 };
+    let mut context = Context { syntax: input.syntax, annotations: &annotations, places, document: document_key(&annotations), attributes: (0, 0), keyed: 0 };
     let mut drawn = 0;
     let mut draw = |unit: RawUnit, index: usize| -> Result<Unit, String> {
         drawn += 1;
@@ -614,9 +616,18 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     };
     annotations.annotate_document_ending(&mut document, parsed.document(), body_end.clone())?;
     clock.lap("drawn");
-    let notes = footnote_entries(&html, &parsed, &positions)?;
+    let notes = footnote_entries(&html, input.syntax, &parsed, &positions)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
-    let notes_from = base.as_ref().map(|base| align(&base.notes, &note_keys));
+    // As a unit is (`moved_alike`): the whole text on one side of the edit, in its column.
+    let note_moved = |was: Option<(usize, usize)>, now: Option<(usize, usize)>| {
+        was.map(|(first, last)| (move16(first), move16(last))) == now
+            && was.zip(edit16).is_none_or(|((first, last), e)| last <= e.at || first >= e.old_end && (first > sideways16 || sideways16 == e.old_end))
+    };
+    let notes_from = base.as_ref().map(|base| {
+        let from = align(&base.notes, &note_keys);
+        from.into_iter().zip(&notes).map(|(from, note)| from.filter(|&k| note_moved(base.notes_apart[k], note.apart))).collect::<Vec<_>>()
+    });
+    let notes_apart = notes.iter().map(|note| note.apart).collect();
     let footnotes: Vec<Note> = notes
         .into_iter()
         .enumerate()
@@ -636,6 +647,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             text: text.clone(),
             units: std::rc::Rc::new(seen),
             notes: note_keys,
+            notes_apart,
             rows,
             lines,
             length,
@@ -699,11 +711,13 @@ struct RawNote {
     key: String,
     start: usize,
     end: usize,
+    /// The first and last place of a text written apart from its call, as rST's are (UTF-16).
+    apart: Option<(usize, usize)>,
 }
 
 /// The footnotes list as the export draws it (`<!--F number s e-->` … `<!--/F-->`), each entry
 /// with the id the document registered for its number.
-fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>) -> Result<Vec<RawNote>, String> {
+fn footnote_entries(html: &str, syntax: Syntax, parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>) ->Result<Vec<RawNote>, String> {
     let ids: std::collections::HashMap<u32, Option<String>> = parsed.document().footnotes().map(|note| (note.number(), note.id().map(str::to_string))).collect();
     // The list stands after the body: its first entry is the first `F` marker of the page.
     let html = &html[html.find("<!--F ").unwrap_or(html.len())..];
@@ -719,14 +733,19 @@ fn footnote_entries(html: &str, parsed: &acdc_parser::ParseResult, positions: &a
                 if entry.chain.is_none() {
                     (start, end) = (utf16_of(start, positions), utf16_of(end, positions));
                 }
-                notes.push(RawNote {
-                    number,
-                    id: ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?,
-                    html: utf16_markers(&html[entry.at.end..comment.at.start], positions),
-                    key: relative_key(&html[entry.at.start..comment.at.end]),
-                    start,
-                    end,
-                });
+                let text = utf16_markers(&html[entry.at.end..comment.at.start], positions);
+                let (key, apart) = match syntax {
+                    Syntax::AsciiDoc => (relative_key(&html[entry.at.start..comment.at.end]), None),
+                    // Of the text alone: words typed between it and its call change neither.
+                    Syntax::Rst => {
+                        let places = || comments(&text).filter_map(|c| c.numbers);
+                        let span = places().map(|(s, _)| s).min().zip(places().map(|(_, e)| e).max());
+                        let mut key = format!("{}\0", end - start);
+                        let _ = write_from(&text, span.map_or(0, |(first, _)| first), &mut key);
+                        (key, span)
+                    }
+                };
+                notes.push(RawNote { number, id: ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?, html: text, key, start, end, apart });
             }
             _ => {}
         }
@@ -975,6 +994,16 @@ fn tree_places(tree: &Value, positions: &acdc_parser::SourcePositions<'_>) -> Ve
     out
 }
 
+/// The texts of the footnotes called in `tree`: rST writes them apart from their calls.
+fn note_texts<'t>(tree: &'t Value, out: &mut Vec<&'t Value>) {
+    match tree {
+        Value::Array(items) => items.iter().for_each(|item| note_texts(item, out)),
+        Value::Object(map) if map.get("name").and_then(Value::as_str) == Some("footnote") => out.extend(map.get("inlines")),
+        Value::Object(map) => map.values().for_each(|value| note_texts(value, out)),
+        _ => {}
+    }
+}
+
 fn line_col(position: &Value) -> Option<(usize, usize)> {
     if position.get("file").is_some() {
         return None;
@@ -1107,6 +1136,7 @@ impl RawUnit {
 
 /// What every unit's key reads beside the unit itself.
 struct Context<'a> {
+    syntax: Syntax,
     annotations: &'a crate::Annotations<'a>,
     places: Places<'a>,
     /// The document without its blocks: its header and the attributes it sets.
@@ -1133,6 +1163,9 @@ impl Context<'_> {
         let mut drawn_from = Vec::new();
         for node in values {
             self.annotations.provenance_places(node, &mut drawn_from);
+            if self.syntax == Syntax::Rst {
+                note_texts(node, &mut drawn_from);
+            }
         }
         // What `written` covers is counted in UTF-16 already.
         let numbers = |c: &Comment<'_>| c.numbers.map(|(s, e)| if c.at.start < written { (s, e) } else { (utf16_of(s, positions), utf16_of(e, positions)) });
@@ -2068,6 +2101,12 @@ fn write_relative(html: &str, out: &mut impl std::fmt::Write) -> std::fmt::Resul
         .find(|c| matches!(c.tag, "B" | "L" | "F") && (!container(c) || c.kind == "Section"))
         .and_then(|c| c.numbers)
         .map_or(0, |(s, _)| s);
+    write_from(html, base, out)
+}
+
+/// `html` with its main-file marker positions counted from `base`.
+fn write_from(html: &str, base: usize, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+    let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
     let mut last = 0;
     for c in comments(html) {
         out.write_str(&html[last..c.at.start])?;
@@ -3305,7 +3344,7 @@ mod tests {
         let options = builder().build().map_err(|e| e.to_string())?;
         let parsed = acdc_parser::parse("x", &options).map_err(|e| e.to_string())?;
         let annotations = crate::Annotations::of(&parsed, "x", &positions)?;
-        let context = Context { annotations: &annotations, places: Places { source: "x", positions: &positions }, document: (0, 0), attributes: (0, 0), keyed: 0 };
+        let context = Context { syntax: Syntax::AsciiDoc, annotations: &annotations, places: Places { source: "x", positions: &positions }, document: (0, 0), attributes: (0, 0), keyed: 0 };
         let mut walk = Walk { places: &context.places, from: 0, to: usize::MAX, path: Vec::new(), out: Vec::new(), unplaced: false };
         let empty = acdc_parser::parse("", &options).map_err(|e| e.to_string())?;
         let mut none = Tree::new(empty.document());
@@ -3698,8 +3737,11 @@ mod tests {
             Unit::Kept { index, from, start } => {
                 let edit = composed.edit.ok_or("a unit kept without an edit")?;
                 let mut unit = shown.get(*from).cloned().ok_or_else(|| format!("unit {index} kept from {from} past {}", shown.len()))?;
-                unit.html = html_after_edit(&unit.html, edit);
-                tree_after_edit(&mut unit.tree, edit);
+                // The page moves a unit that stands elsewhere now, and one it is told reaches past the edit.
+                if start.is_some_and(|at| unit.start != Some(at) || at >= edit.new_end) || composed.reaching.contains(index) {
+                    unit.html = html_after_edit(&unit.html, edit);
+                    tree_after_edit(&mut unit.tree, edit);
+                }
                 unit.start = *start;
                 Ok(unit)
             }
@@ -3910,14 +3952,14 @@ mod tests {
             self.units = page_units(&self.units, &typed)?;
             self.units.iter_mut().for_each(PageUnit::leave_section_end);
             self.rows = applied_rows(&self.rows, &typed.rows, self.base)?;
-            self.notes = full_notes(&self.notes, &Self::notes_from_their_start(&typed))?;
+            self.notes = self.notes_after(&typed)?;
             self.base = Some(tick);
             let mut fresh_units = page_units(&[], &fresh)?;
             fresh_units.iter_mut().for_each(PageUnit::leave_section_end);
             let parts = [
                 ("units", self.units == fresh_units),
                 ("rows", self.rows == fresh.rows.rows),
-                ("notes", self.notes == full_notes(&[], &Self::notes_from_their_start(&fresh))?),
+                ("notes", self.notes == Self { asciidoc: self.asciidoc, ..Self::default() }.notes_after(&fresh)?),
                 ("document", typed.document == fresh.document),
                 ("header", typed.header == fresh.header),
                 ("lists", typed.lists == fresh.lists),
@@ -3935,8 +3977,21 @@ mod tests {
             Err(format!("{differ:?} {:?} {:?} {:?}, {} units for {}\n  unit {apart:?}\n  rows {row:?}", typed.whole_because, typed.near, typed.edit, self.units.len(), fresh_units.len()))
         }
 
+        /// The notes after `composed`, as the page moves them (asciidoc.ts `notesOf`): an rST
+        /// note's text stands apart from its call, and each place in it moves by the edit.
+        fn notes_after(&self, composed: &Composed) -> Result<Vec<(u32, Option<String>, String, usize, usize)>, String> {
+            if self.asciidoc {
+                return full_notes(&self.notes, &Self::notes_from_their_start(composed));
+            }
+            let mut shown = self.notes.clone();
+            if let Some(edit) = composed.edit {
+                shown.iter_mut().for_each(|(_, _, html, _, _)| *html = html_after_edit(html, edit));
+            }
+            full_notes(&shown, composed)
+        }
+
         /// `composed`, the places in each note counted from the note's start, with which the page
-        /// moves all of them (asciidoc.ts `notesOf`).
+        /// moves all of an `AsciiDoc` one.
         fn notes_from_their_start(composed: &Composed) -> Composed {
             let mut composed = composed.clone();
             for note in &mut composed.footnotes {

@@ -146,7 +146,10 @@ impl<'a> Reader<'a, '_> {
             out.push(link(self.text.keep(&format!("#{to}")), vec![self.label(&label, place)], at));
             return out;
         };
-        let first = !run.note && self.referred.borrow_mut().insert(number);
+        let first = !run.note && !self.referred.borrow().contains_key(&number);
+        if first {
+            self.referred.borrow_mut().insert(number, place);
+        }
         let footnote = if first { Footnote::new(self.note_text(note), number, at) } else { Footnote::reference(None, number, at) };
         vec![InlineNode::Macro(InlineMacro::Footnote(footnote))]
     }
