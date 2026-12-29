@@ -194,7 +194,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// Whether `id` is the section docutils itself adds for messages about references.
-    fn is_messages(&self, id: NodeId) -> bool {
+    pub(crate) fn is_messages(&self, id: NodeId) -> bool {
         self.kind(id) == NodeKind::Section
             && self.list(id, "classes").iter().any(|class| class == "system-messages")
             && self.tree.children(id).any(|title| self.kind(title) == NodeKind::Title && self.span(title) == self.span(self.tree.root()))
@@ -237,7 +237,7 @@ impl<'a> Reader<'a, '_> {
 
     fn bullets(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
         let list = UnorderedList::new(self.items(id, "*", frame)?, "*", self.whole(id));
-        Ok(Block::UnorderedList(list.with_metadata(self.metadata(id))?).into())
+        Ok(Block::UnorderedList(list.with_metadata(self.list_metadata(id))?).into())
     }
 
     fn numbered(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
@@ -246,14 +246,14 @@ impl<'a> Reader<'a, '_> {
             attributes.set("start".into(), AttributeValue::String(start.to_string().into()));
         }
         let style = self.word(id, "enumtype").map(|style| self.text.keep(style));
-        let metadata = self.metadata(id).with_style(style).with_attributes(attributes)?;
+        let metadata = self.list_metadata(id).with_style(style).with_attributes(attributes)?;
         let list = OrderedList::new(self.items(id, ".", frame)?, ".", self.whole(id));
         Ok(Block::OrderedList(list.with_metadata(metadata)?).into())
     }
 
     fn definitions(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
         let items = self.kids(id).into_iter().map(|item| self.definition(item, frame)).collect::<Result<_, _>>()?;
-        Ok(Block::DescriptionList(DescriptionList::new(items, self.whole(id)).with_metadata(self.metadata(id))?).into())
+        Ok(Block::DescriptionList(DescriptionList::new(items, self.whole(id)).with_metadata(self.list_metadata(id))?).into())
     }
 
     fn literal(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
@@ -283,6 +283,14 @@ impl<'a> Reader<'a, '_> {
 
     fn metadata(&self, id: NodeId) -> BlockMetadata<'a> {
         self.named(self.list(id, "ids"), self.span(id))
+    }
+
+    /// A list's, which every item of it carries: placed at its first marker, where no text of an
+    /// item moves it.
+    fn list_metadata(&self, id: NodeId) -> BlockMetadata<'a> {
+        let start = self.span(id).start;
+        let marker = self.slice(start..self.source.len()).chars().next().map_or(0, char::len_utf8);
+        self.named(self.list(id, "ids"), start..start + marker)
     }
 
     fn named(&self, ids: &[String], at: Range<usize>) -> BlockMetadata<'a> {

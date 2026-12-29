@@ -3,6 +3,7 @@
 mod blocks;
 mod inlines;
 mod places;
+mod reach;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,8 @@ use std::path::Path;
 use acdc_parser::{Anchor, Location, ParseResult, Position, TreeText};
 use rstx::{AttrValue, NodeId, NodeKind};
 
-use crate::places::Place;
+use crate::places::Places;
+pub use crate::reach::{Mark, Reach};
 
 /// Text this crate does not read.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +36,15 @@ pub enum Error {
 ///
 /// Input rstx refuses.
 pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
+    parse_with_reach(source, file).map(|(parsed, _)| parsed)
+}
+
+/// [`parse`], and how far each place of `source` reaches.
+///
+/// # Errors
+///
+/// Those of [`parse`].
+pub fn parse_with_reach(source: &str, file: Option<&Path>) -> Result<(ParseResult, Reach), Error> {
     let mut options = rstx::ParseOptions::default();
     options.dialect = rstx::Dialect::Docutils;
     options.file_insertion_enabled = false;
@@ -46,7 +57,13 @@ pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
     // A field list at the start stays where it is written.
     options.docinfo_xform = false;
     let tree = rstx::parse(source, &options)?;
-    ParseResult::from_tree(source, file, |source, text| Reader::new(source, text, &tree).document())
+    let mut reach = Reach::default();
+    let parsed = ParseResult::from_tree(source, file, |source, text| {
+        let reader = Reader::new(source, text, &tree);
+        reach = reader.reach();
+        reader.document()
+    })?;
+    Ok((parsed, reach))
 }
 
 /// A line of the source, as acdc counts it.
@@ -57,6 +74,8 @@ struct Line {
     read: usize,
     /// Its bytes without those.
     len: usize,
+    /// Each of them is a character.
+    ascii: bool,
 }
 
 struct Reader<'a, 'd> {
@@ -64,7 +83,9 @@ struct Reader<'a, 'd> {
     text: TreeText<'a>,
     tree: &'d rstx::Document,
     lines: Vec<Line>,
-    places: HashMap<NodeId, Place>,
+    /// The line last asked for: the next one asked for is most often the same or the one after.
+    last_line: Cell<usize>,
+    places: Places,
     substitutions: Vec<Range<usize>>,
     /// The footnotes acdc's own model holds, by id.
     notes: HashMap<&'d str, (u32, NodeId)>,
@@ -79,20 +100,22 @@ impl<'a, 'd> Reader<'a, 'd> {
         let mut lines = Vec::new();
         let (mut start, mut read) = (0, 0);
         for line in source.split_inclusive('\n') {
-            let len = line.trim_end_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r', '\0']).len();
-            lines.push(Line { start, read, len });
+            let kept = line.trim_end_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r', '\0']);
+            let len = kept.len();
+            lines.push(Line { start, read, len, ascii: kept.is_ascii() });
             start += line.len();
             read += len + 1;
         }
         if source.is_empty() || source.ends_with('\n') {
-            lines.push(Line { start, read, len: 0 });
+            lines.push(Line { start, read, len: 0, ascii: true });
         }
         let mut reader = Self {
             source,
             text,
             tree,
             lines,
-            places: HashMap::new(),
+            last_line: Cell::default(),
+            places: Places::default(),
             substitutions: Vec::new(),
             notes: HashMap::new(),
             referred: RefCell::default(),
@@ -122,6 +145,12 @@ impl<'a, 'd> Reader<'a, 'd> {
                 self.notes.extend(self.list(id, "ids").iter().map(|name| (name.as_str(), (number, id))));
             }
         }
+        // Without those nothing refers to, which `document` would draw the whole page to find.
+        let bodies: HashSet<NodeId> = self.notes.values().map(|&(_, id)| id).collect();
+        let in_a_note = |id: NodeId| std::iter::successors(Some(id), |&id| self.tree.get(id)?.parent()).any(|id| bodies.contains(&id));
+        let referring = order.iter().copied().filter(|&id| self.kind(id) == NodeKind::FootnoteReference && !in_a_note(id));
+        let referred: HashSet<u32> = referring.filter_map(|id| Some(self.notes.get(self.word(id, "refid")?)?.0)).collect();
+        self.notes.retain(|_, (number, _)| referred.contains(number));
     }
 
     /// The number of a footnote acdc's model holds: a numbered one whose body is one paragraph and
@@ -156,12 +185,12 @@ impl<'a, 'd> Reader<'a, 'd> {
 
     /// All the bytes a block is written in.
     fn extent(&self, id: NodeId) -> Range<usize> {
-        self.places.get(&id).map_or_else(|| self.span(id), |place| place.all.clone())
+        self.places.get(id).map_or_else(|| self.span(id), |place| place.all.clone())
     }
 
     /// Those of them that are its own markup.
     fn markup(&self, id: NodeId) -> [Range<usize>; 2] {
-        self.places.get(&id).map_or_default(|place| [place.head.clone(), place.rest.clone()])
+        self.places.get(id).map_or_default(|place| [place.head.clone(), place.rest.clone()])
     }
 
     fn is_blank(&self, at: Range<usize>) -> bool {
@@ -217,7 +246,11 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     fn line_of(&self, byte: usize) -> usize {
-        self.lines.partition_point(|line| line.start <= byte).saturating_sub(1)
+        let last = self.last_line.get();
+        let holds = |&index: &usize| self.lines.get(index).is_some_and(|line| line.start <= byte) && self.lines.get(index + 1).is_none_or(|next| byte < next.start);
+        let index = [last, last + 1].into_iter().find(holds).unwrap_or_else(|| self.lines.partition_point(|line| line.start <= byte).saturating_sub(1));
+        self.last_line.set(index);
+        index
     }
 
     fn line_start(&self, byte: usize) -> usize {
@@ -229,6 +262,9 @@ impl<'a, 'd> Reader<'a, 'd> {
         let index = self.line_of(byte);
         let Some(line) = self.lines.get(index) else { return (0, Position::from_line_col(1, 1)) };
         let within = byte.saturating_sub(line.start).min(line.len);
+        if line.ascii {
+            return (line.read + within, Position::from_line_col(index + 1, within + 1));
+        }
         let before = self.slice(line.start..line.start + within);
         // The first line starts after a byte order mark.
         let before = if index == 0 { before.trim_start_matches('\u{feff}') } else { before };

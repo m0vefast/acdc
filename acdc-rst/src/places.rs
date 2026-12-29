@@ -1,7 +1,7 @@
 //! Where each block is written, and which of those bytes are its own markup. Nothing else decides
 //! where a block's markup ends and its content begins.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use rstx::{NodeId, NodeKind};
@@ -17,6 +17,30 @@ pub(crate) struct Place {
     pub(crate) head: Range<usize>,
     /// Its other markup: a directive's options, the line that says who is quoted.
     pub(crate) rest: Range<usize>,
+}
+
+/// The place of each node, by its number in the tree.
+#[derive(Default)]
+pub(crate) struct Places(Vec<Option<Place>>);
+
+impl Places {
+    fn index(id: NodeId) -> usize {
+        usize::try_from(id.as_u32()).unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn get(&self, id: NodeId) -> Option<&Place> {
+        self.0.get(Self::index(id))?.as_ref()
+    }
+
+    fn get_mut(&mut self, id: NodeId) -> Option<&mut Place> {
+        self.0.get_mut(Self::index(id))?.as_mut()
+    }
+
+    fn insert(&mut self, id: NodeId, place: Place) {
+        if let Some(slot) = self.0.get_mut(Self::index(id)) {
+            *slot = Some(place);
+        }
+    }
 }
 
 /// Whether rstx may end a node of `kind` before the last block it holds.
@@ -54,10 +78,11 @@ fn directive_name(line: &str) -> Option<&str> {
 
 impl Reader<'_, '_> {
     /// The places of the nodes in `order`, which has each node after its parent.
-    pub(crate) fn places(&self, order: &[NodeId]) -> HashMap<NodeId, Place> {
-        let mut places = HashMap::new();
+    pub(crate) fn places(&self, order: &[NodeId]) -> Places {
+        let mut places = Places(Vec::new());
+        places.0.resize_with(self.tree.len(), || None);
         for &id in order {
-            let parent = self.tree.get(id).and_then(rstx::Node::parent).and_then(|parent| places.get(&parent));
+            let parent = self.tree.get(id).and_then(rstx::Node::parent).and_then(|parent| places.get(parent));
             let head = self.head(id, parent.map_or(0, |parent: &Place| parent.head.end));
             // A message stands for the source it quotes.
             let span = self.span(Some(id).filter(|&id| self.kind(id) == NodeKind::SystemMessage).and_then(|id| self.quoted(id)).unwrap_or(id));
@@ -65,16 +90,18 @@ impl Reader<'_, '_> {
         }
         for &id in order.iter().rev() {
             let kind = self.kind(id);
-            let of = |child: NodeId| places.get(&child).map_or_default(|place| place.all.clone());
-            let end = if ends_with_its_blocks(kind) { self.tree.children(id).map(|child| of(child).end).max().unwrap_or_default() } else { 0 };
+            let of = |child: NodeId| places.get(child).map_or_default(|place| place.all.clone());
+            // A message that quotes nothing stands for no text of the block.
+            let written = |&child: &NodeId| self.kind(child) != NodeKind::SystemMessage || self.quoted(child).is_some();
+            let end = if ends_with_its_blocks(kind) { self.tree.children(id).filter(written).map(|child| of(child).end).max().unwrap_or_default() } else { 0 };
             let rest = if kind == NodeKind::BlockQuote {
                 self.tree.children(id).find(|&child| self.kind(child) == NodeKind::Attribution).map(|by| self.line_start(of(by).start)..of(by).end)
             } else if variant(kind).is_some() {
-                places.get(&id).and_then(|place| self.options(place, &self.tree.children(id).map(of).collect::<Vec<_>>()))
+                places.get(id).and_then(|place| self.options(place, &self.tree.children(id).map(of).collect::<Vec<_>>()))
             } else {
                 None
             };
-            if let Some(place) = places.get_mut(&id) {
+            if let Some(place) = places.get_mut(id) {
                 place.all.end = match &rest {
                     // rstx goes on to the end of the quotes that follow.
                     Some(by) if kind == NodeKind::BlockQuote => by.end,
@@ -91,10 +118,10 @@ impl Reader<'_, '_> {
 
     /// The places of the cells of `table`, to all of which rstx gives the table's own: what is
     /// written in one or, for an empty one, the empty range its text would start at.
-    fn place_cells(&self, table: NodeId, places: &mut HashMap<NodeId, Place>) {
+    fn place_cells(&self, table: NodeId, places: &mut Places) {
         let all = self.span(table);
         let written = |entry: NodeId| {
-            let blocks = self.tree.children(entry).filter_map(|child| places.get(&child)).map(|place| place.all.clone());
+            let blocks = self.tree.children(entry).filter_map(|child| places.get(child)).map(|place| place.all.clone());
             let inside = blocks.filter(|at| !at.is_empty() && all.start <= at.start && at.end <= all.end);
             inside.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)).map(|at| self.trimmed(at)).filter(|at| !at.is_empty())
         };
@@ -257,12 +284,19 @@ impl Reader<'_, '_> {
             NodeKind::ListItem => to(Some(written.find(char::is_whitespace).unwrap_or(written.len()))),
             NodeKind::Footnote => to(written.find(']').map(|at| at + 1)),
             NodeKind::DefinitionListItem => self.tree.children(id).find(|&child| self.kind(child) == NodeKind::Term).map_or_else(|| to(None), |term| self.span(term)),
-            NodeKind::LiteralBlock => self.above(span.start, inside, |line| line == "::").unwrap_or_else(|| to(None)),
+            // A `::` right under a paragraph is the paragraph's last line.
+            NodeKind::LiteralBlock => self.above(span.start, inside, |line| line == "::").filter(|head| self.opens_a_block(head.start, inside)).unwrap_or_else(|| to(None)),
             NodeKind::BlockQuote => self.list(id, "classes").first().and_then(|class| self.directive_above(span.start, inside, class)).unwrap_or_else(|| to(None)),
             NodeKind::Table => self.directive_above(span.start, inside, "table").unwrap_or_else(|| to(None)),
             _ if variant(kind).is_some() => to(written.find("::").map(|at| at + 2)),
             _ => to(None),
         }
+    }
+
+    /// Whether the line of `at` has a blank one above it, or is the first from `inside`.
+    fn opens_a_block(&self, at: usize, inside: usize) -> bool {
+        let above = self.line_of(at).checked_sub(1).map(|index| self.line(index));
+        above.is_none_or(|line| self.is_blank(line.start.max(inside).min(line.end)..line.end))
     }
 
     /// The directive `name` whose content starts at `at`, when rstx leaves it out of the block.

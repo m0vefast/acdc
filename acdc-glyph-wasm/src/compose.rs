@@ -15,7 +15,7 @@ use crate::{LintJson, WarningJson};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syntax {
     AsciiDoc,
-    /// reStructuredText, always composed whole.
+    /// reStructuredText.
     Rst,
 }
 
@@ -175,10 +175,7 @@ struct Frame {
     after: (u64, u64),
     /// Every unit has a seat: the next keystroke may compose only what it changed.
     placed: bool,
-    /// What the preprocessor read: each include and conditional directive line, and each counter
-    /// reference.
-    directives: Vec<Mark>,
-    counters: Vec<Mark>,
+    reach: Reach,
     /// The attributes the body ends on (`body_end_attributes`).
     body_end: Value,
 }
@@ -246,6 +243,16 @@ struct Edit {
     new_end: usize,
 }
 
+/// How far into the frame's text `edit` moves what starts there to another column: its line's end
+/// when it moved the line's rest sideways, else its own.
+fn columns_moved(old: &str, new: &str, edit: Edit) -> usize {
+    let column = |text: &str, at: usize| text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at].chars().count();
+    if column(old, edit.old_end) == column(new, edit.new_end) {
+        return edit.old_end;
+    }
+    old[edit.old_end..].find('\n').map_or(old.len(), |n| edit.old_end + n)
+}
+
 /// The bytes two texts do not share at either end.
 fn edit_between(old: &str, new: &str) -> Edit {
     let shared = old.len().min(new.len());
@@ -271,19 +278,64 @@ fn ordered<'s>(seen: impl IntoIterator<Item = &'s Seen>) -> bool {
     })
 }
 
-/// A line or reference the preprocessor acted on: its bytes, and what it did (a conditional's
-/// start taken or not, its end, an include, a counter).
-type Mark = (usize, usize, u8);
+/// The bytes of something read, and what it was read as: for `AsciiDoc` a line or reference the
+/// preprocessor acted on (a conditional's start taken or not, its end, an include, a counter),
+/// for rST a node (`acdc_rst::Reach::nodes`).
+type Mark = acdc_rst::Mark;
 
-/// None of `old` (the frame's) and `new` (this parse's) meets the edit, and every other one is
-/// where the edit moved it: the preprocessor read the text outside the edit as before.
-fn same_outside(old: &[Mark], new: &[Mark], edit: Edit) -> bool {
+/// Every mark that does not meet the edit, `old` (the frame's) and `new` (this parse's), is the
+/// same one, where the edit moved it: the text outside the edit was read as before.
+fn same_beside(old: &[Mark], new: &[Mark], edit: Edit) -> bool {
     let shift = edit.new_end.cast_signed() - edit.old_end.cast_signed();
     let moved = |&(s, e, what): &Mark| if s > edit.old_end { (s.saturating_add_signed(shift), e.saturating_add_signed(shift), what) } else { (s, e, what) };
-    !old.iter().any(|&(s, e, _)| s <= edit.old_end && e >= edit.at)
-        && !new.iter().any(|&(s, e, _)| s <= edit.new_end && e >= edit.at)
-        && old.len() == new.len()
-        && old.iter().map(moved).eq(new.iter().copied())
+    let apart = |end: usize| move |&&(s, e, _): &&Mark| s > end || e < edit.at;
+    old.iter().filter(apart(edit.old_end)).map(moved).eq(new.iter().filter(apart(edit.new_end)).copied())
+}
+
+/// `same_beside`, and none of the marks meets the edit.
+fn same_outside(old: &[Mark], new: &[Mark], edit: Edit) -> bool {
+    !old.iter().any(|&(s, e, _)| s <= edit.old_end && e >= edit.at) && !new.iter().any(|&(s, e, _)| s <= edit.new_end && e >= edit.at) && same_beside(old, new, edit)
+}
+
+/// What of a text another place of it may read, in the terms of its language.
+#[derive(Clone)]
+enum Reach {
+    /// What the preprocessor read: each include and conditional directive line, and each counter
+    /// reference.
+    AsciiDoc { directives: Vec<Mark>, counters: Vec<Mark> },
+    Rst(acdc_rst::Reach),
+}
+
+impl Reach {
+    /// Why `edit`, which made `text` of `was`, may have changed how a block beside it reads:
+    /// `self` is what `was` held, `now` what `text` does.
+    fn past(&self, now: &Self, edit: Edit, was: &str, text: &str) -> Option<&'static str> {
+        match (self, now) {
+            (Self::AsciiDoc { directives, counters }, Self::AsciiDoc { directives: directives_now, counters: counters_now }) => {
+                let breaks = was[edit.at..edit.old_end].contains('\n') || text[edit.at..edit.new_end].contains('\n');
+                if !same_outside(directives, directives_now, edit) {
+                    Some("directives")
+                } else if !same_outside(counters, counters_now, edit) {
+                    Some("counters")
+                } else if fence_near(was, edit.at, edit.old_end, breaks) || fence_near(text, edit.at, edit.new_end, breaks) {
+                    Some("fence")
+                } else {
+                    None
+                }
+            }
+            (Self::Rst(before), Self::Rst(now)) => {
+                let meets = |carried: &[std::ops::Range<usize>], end: usize| carried.iter().any(|at| at.start <= end && at.end >= edit.at);
+                if meets(&before.carried, edit.old_end) || meets(&now.carried, edit.new_end) {
+                    Some("definition drawn elsewhere")
+                } else if !same_beside(&before.nodes, &now.nodes, edit) {
+                    Some("nodes elsewhere")
+                } else {
+                    None
+                }
+            }
+            _ => Some("no frame"),
+        }
+    }
 }
 
 /// Whether a line of `text` from the one holding `at` through the one holding `end` could open
@@ -343,12 +395,12 @@ thread_local! {
 /// A parse or render failure, or HTML markers that do not pair with the tree.
 pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Result<Composed, String> {
     let mut clock = Clock::new();
-    let parsed = match input.syntax {
+    let (parsed, reach) = match input.syntax {
         Syntax::AsciiDoc => {
             let options = parser.clone().build().map_err(|e| e.to_string())?;
-            crate::parse_text(input.source, input.file, &options).map_err(|e| e.to_string())?
+            (crate::parse_text(input.source, input.file, &options).map_err(|e| e.to_string())?, None)
         }
-        Syntax::Rst => crate::parse_rst(input.source, input.file).map_err(|e| e.to_string())?,
+        Syntax::Rst => crate::parse_rst(input.source, input.file).map(|(parsed, reach)| (parsed, Some(Reach::Rst(reach)))).map_err(|e| e.to_string())?,
     };
     clock.lap("parse");
     let positions = acdc_parser::SourcePositions::new(input.source);
@@ -363,19 +415,14 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| utf16_markers(&html[range], &positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
     let length = input.source.encode_utf16().count();
-    let directives = directive_spans(&parsed, &positions, input.source.len());
-    let counters = counter_spans(&parsed, &positions);
+    let reach = reach.unwrap_or_else(|| Reach::AsciiDoc { directives: directive_spans(&parsed, &positions, input.source.len()), counters: counter_spans(&parsed, &positions) });
     clock.lap("marks");
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.syntax, input.doc_key, tick));
     let lines = input.source.split('\n').count();
     let edit = base.as_ref().map(|base| edit_between(&base.text, input.source));
     let edit_line = edit.map_or(0, |edit| u32::try_from(positions.line_of(edit.at)).unwrap_or(u32::MAX));
-    // What an edit may leave alone (`near_window`) is known of AsciiDoc only.
-    let near_base = match input.syntax {
-        Syntax::AsciiDoc => base.as_ref().ok_or("no frame"),
-        Syntax::Rst => Err("rst"),
-    };
+    let near_base = base.as_ref().ok_or("no frame");
     let near_rows = match (near_base, edit) {
         (Ok(base), Some(edit)) if input.file.is_none() => {
             let breaks = |text: &str| u32::try_from(text.bytes().filter(|&b| b == b'\n').count()).unwrap_or(u32::MAX);
@@ -401,7 +448,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     };
     let mut delta = rows_delta(base.as_ref(), &rows, lines, length, edit_line);
     clock.lap("page rows");
-    let parse = Read { directives: &directives, counters: &counters, rows: &delta, lines };
+    let parse = Read { reach: &reach, rows: &delta, lines };
     let window = match (near_base, edit) {
         (Ok(base), Some(edit)) => near_window(base, edit, &marked, &html, &mut blocks, &places, &parse)?,
         (Err(why), _) => Err(why),
@@ -466,12 +513,14 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         EditSpan { at, old_end: at + base.text[edit.at..edit.old_end].encode_utf16().count(), new_end: positions.utf16_at(edit.new_end), lines: lines.cast_signed() - base.lines.cast_signed() }
     });
     let move16 = |at: usize| edit16.map_or(at, |e| if at >= e.old_end { at + e.new_end - e.old_end } else { at });
+    let sideways16 = edit.zip(base.as_ref()).map_or(0, |(edit, base)| positions.utf16_at(edit.at) + base.text[edit.at..columns_moved(&base.text, input.source, edit)].encode_utf16().count());
     // A unit is kept only where the edit moves it: its places, its own and those it draws from
-    // elsewhere, are moved by the edit (D725).
+    // elsewhere, are moved by the edit (D725), and it keeps its column.
     let moved_alike = |was: &Seen, now: &Seen| {
         edit16.is_some_and(|e| {
             let untouched = |at: usize| at <= e.at || at >= e.old_end;
             now.start == was.start.map(move16)
+                && was.start.is_none_or(|at| at <= e.at || at >= e.old_end && (at > sideways16 || sideways16 == e.old_end))
                 && was.foreign.iter().all(|&at| untouched(at))
                 && now.foreign.iter().copied().eq(was.foreign.iter().map(|&at| move16(at)))
         })
@@ -593,8 +642,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             document: context.document,
             after,
             placed,
-            directives,
-            counters,
+            reach,
             body_end,
         });
     }
@@ -1086,8 +1134,10 @@ impl Context<'_> {
         for node in values {
             self.annotations.provenance_places(node, &mut drawn_from);
         }
+        // What `written` covers is counted in UTF-16 already.
+        let numbers = |c: &Comment<'_>| c.numbers.map(|(s, e)| if c.at.start < written { (s, e) } else { (utf16_of(s, positions), utf16_of(e, positions)) });
         let foreign = comments(&html)
-            .filter_map(|c| c.numbers)
+            .filter_map(|c| numbers(&c))
             .flat_map(|(s, e)| [s, e])
             .chain(drawn_from.into_iter().flat_map(|node| tree_places(node, &positions)))
             .filter(|n| *n < own.start || *n > own.end)
@@ -1095,7 +1145,7 @@ impl Context<'_> {
         let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
         let marks = comments(&html)
             .filter(|c| c.chain.is_none() && !container(c))
-            .filter_map(|c| c.numbers)
+            .filter_map(|c| numbers(&c))
             .fold(None, |span: Option<(usize, usize)>, (s, e)| Some(span.map_or((s.min(e), s.max(e)), |(a, b)| (a.min(s).min(e), b.max(s).max(e)))));
         RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, reach, foreign, marks }, html, written, tree }
     }
@@ -1761,8 +1811,7 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
 
 /// What this parse read beside its tree, against which the frame's is compared.
 struct Read<'r> {
-    directives: &'r [Mark],
-    counters: &'r [Mark],
+    reach: &'r Reach,
     /// The block table as the change of the frame's.
     rows: &'r RowsDelta,
     lines: usize,
@@ -1819,7 +1868,8 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     let old = &base.units;
     // A unit whose reach the edit meets, its own blanks after it included (D724).
     let mut a = old.partition_point(|u| u.reach < edit.at);
-    let b = old.partition_point(|u| u.seat.range.0 <= edit.old_end);
+    let sideways = columns_moved(&base.text, places.source, edit);
+    let b = old.partition_point(|u| u.seat.range.0 <= sideways);
     // The heading right before the edit reads the block after it: made again with it. An edit in
     // the reach of a heading past its own lines is right after it the same way.
     let past_own = old.get(a).is_some_and(|u| u.heading && u.seat.range.1 < edit.at);
@@ -1843,17 +1893,8 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         Some("document header")
     } else if a > b {
         Some("between units")
-    } else if !same_outside(&base.directives, parse.directives, edit) {
-        Some("directives")
-    } else if !same_outside(&base.counters, parse.counters, edit) {
-        Some("counters")
-    } else if {
-        let breaks = base.text[edit.at..edit.old_end].contains('\n') || places.source[edit.at..edit.new_end].contains('\n');
-        fence_near(&base.text, edit.at, edit.old_end, breaks) || fence_near(places.source, edit.at, edit.new_end, breaks)
-    } {
-        Some("fence")
     } else {
-        None
+        base.reach.past(parse.reach, edit, &base.text, places.source)
     };
     if let Some(why) = refused {
         return Ok(Err(why));
@@ -1988,12 +2029,12 @@ fn scope_of<'d>(document: acdc_parser::ast::DocumentRef<'d>, base: &Frame, windo
 
 /// Each include and conditional directive line of this file the preprocessor read.
 fn directive_spans(parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>, length: usize) -> Vec<Mark> {
-    let line = |(n, what): (usize, u8)| positions.byte(n, 1).map(|start| (start, positions.byte(n + 1, 1).unwrap_or(length), what));
+    let line = |(n, what): (usize, u64)| positions.byte(n, 1).map(|start| (start, positions.byte(n + 1, 1).unwrap_or(length), what));
     let includes = parsed.include_directives().iter().map(|d| (d.line, 0));
     let conditionals = parsed
         .conditionals()
         .filter(|c| c.source_file().is_none())
-        .flat_map(|c| std::iter::once((c.start_line(), 1 + u8::from(c.is_active()))).chain(c.end_line().map(|n| (n, 3))));
+        .flat_map(|c| std::iter::once((c.start_line(), 1 + u64::from(c.is_active()))).chain(c.end_line().map(|n| (n, 3))));
     includes.chain(conditionals).filter_map(line).collect()
 }
 
@@ -3435,7 +3476,7 @@ mod tests {
                 if trimmed.starts_with("//") {
                     continue;
                 }
-                for call in ["acdc_parser::parse(", "acdc_parser::parse_file_text(", "Lintable::lint(", "parse_file_text(source", "acdc_rst::parse("] {
+                for call in ["acdc_parser::parse(", "acdc_parser::parse_file_text(", "Lintable::lint(", "parse_file_text(source", "acdc_rst::parse"] {
                     if line.contains(call) && !in_parse_text {
                         outside.push(format!("{}:{}: {}", path.display(), n + 1, trimmed));
                     }
@@ -3606,6 +3647,18 @@ mod tests {
         start: Option<usize>,
     }
 
+    impl PageUnit {
+        /// The end a heading's marker gives, its section's, moves with any change inside the
+        /// section and is no part of the heading (`write_relative`): written as its start.
+        fn leave_section_end(&mut self) {
+            let Some(open) = comments(&self.html).next().filter(|open| open.tag == "B" && open.kind == "Section") else { return };
+            if let Some((start, _)) = open.numbers {
+                let (at, kind) = (open.at.clone(), open.kind_token());
+                self.html.replace_range(at, &format!("<!--B {kind} {start} {start}-->"));
+            }
+        }
+    }
+
     fn after_edit(at: usize, edit: EditSpan) -> usize {
         if at >= edit.old_end { at + edit.new_end - edit.old_end } else { at }
     }
@@ -3662,12 +3715,47 @@ mod tests {
         })
     }
 
+    /// A letter typed in a paragraph composes that paragraph alone, whatever stands beside it.
+    #[test]
+    fn a_letter_composes_its_paragraph_alone_beside_anything() -> TestResult {
+        let mut whole = Vec::new();
+        let mut typed = |syntax: Syntax, before: &str, after: &str| -> TestResult {
+            for (n, word) in ["Plain words here.", "Plain wordés here."].into_iter().enumerate() {
+                let compose_at = |word: &str, base: Option<u32>, tick: u32| {
+                    let source = format!("{before}{word}\n\n{after}");
+                    compose(&ComposeInput { syntax, source: &source, file: None, doc_key: &format!("beside-{n}"), base_tick: base, tick }, builder())
+                };
+                compose_at("Plain words here.", None, 1)?;
+                if let Some(why) = compose_at(word.replace("here", "herex").as_str(), Some(1), 2)?.whole_because {
+                    whole.push(format!("{syntax:?} {why}: {before:?} {after:?}"));
+                }
+            }
+            Ok(())
+        };
+        for syntax in [Syntax::AsciiDoc, Syntax::Rst] {
+            for far in ["Naïve “words”.\n\n", "中文的一段话，很长很长。\n\n", "Smile 😀 and 😀.\n\n", "ü\n\n* é one\n* é two\n\n"] {
+                typed(syntax, far, "")?;
+                typed(syntax, far, far)?;
+                typed(syntax, "", far)?;
+                typed(syntax, &far.repeat(20), "Last.\n")?;
+            }
+        }
+        for sample in rst_samples()? {
+            typed(Syntax::Rst, "First words.\n\n", &sample)?;
+        }
+        typed(Syntax::Rst, "First words.\n\nCode\nfollows\n::\n\n  code\n\n", "Last ::\n\n  code\n\nWords\n::\n\n  code\n")?;
+        // A `::` with nothing indented below it yet.
+        typed(Syntax::Rst, "First words.\n\n* one::\n* two\n\n", "1. one::\n2. two::\n\nLast::\n\nWords.\n")?;
+        assert!(whole.is_empty(), "{} composed whole:\n{}", whole.len(), whole.join("\n"));
+        Ok(())
+    }
+
     #[test]
     fn rst_compose_keeps_unchanged_units() -> TestResult {
         rst("One *a*.\n\nTwo.\n\nThree ``c``.\n", "rst-kept", None, 1)?;
         let composed = rst("One *a*.\n\nTwo, longer.\n\nThree ``c``.\n", "rst-kept", Some(1), 2)?;
-        assert_eq!(composed.whole_because, Some("rst"));
-        assert!(composed.near.is_none() && !composed.full);
+        assert_eq!(composed.whole_because, None);
+        assert_eq!(composed.near, Some(NearSpan { at: 1, gone: 1, made: 1, shift: 8 }));
         assert_eq!(composed.units[0], Unit::Kept { index: 0, from: 0, start: Some(0) });
         assert!(matches!(&composed.units[1], Unit::Changed { index: 1, html, start: Some(10), .. } if shown_text(html).trim() == "Two, longer."), "{:?}", composed.units[1]);
         assert_eq!(composed.units[2], Unit::Kept { index: 2, from: 2, start: Some(24) });
@@ -3682,46 +3770,335 @@ mod tests {
         let (mut wrong, mut steps, mut kept) = (Vec::new(), 0, 0);
         for (n, sample) in rst_samples()?.iter().enumerate() {
             let key = format!("rst-typed-{n}");
-            let (mut units, mut rows, mut notes, mut base) = (Vec::new(), Vec::new(), Vec::new(), None);
-            for (tick, (end, c)) in sample.char_indices().enumerate() {
+            let mut page = RstPage::default();
+            for (end, c) in sample.char_indices() {
                 let text = &sample[..end + c.len_utf8()];
-                let tick = u32::try_from(tick).map_err(|e| e.to_string())?;
                 steps += 1;
-                let (fresh, typed) = match (rst_caught(text, "", None, 0), rst_caught(text, &key, base, tick)) {
-                    (Ok(fresh), Ok(typed)) => (fresh, typed),
-                    (Err(why), _) | (_, Err(why)) => {
-                        wrong.push(format!("{text:?} refused: {why}"));
+                match page.step(text, &key) {
+                    Ok(typed) => kept += typed.units.iter().filter(|unit| matches!(unit, Unit::Kept { .. })).count(),
+                    Err(why) => {
+                        wrong.push(format!("{text:?}: {why}"));
                         break;
                     }
-                };
-                kept += typed.units.iter().filter(|unit| matches!(unit, Unit::Kept { .. })).count();
-                units = page_units(&units, &typed)?;
-                rows = applied_rows(&rows, &typed.rows, base)?;
-                notes = full_notes(&notes, &typed)?;
-                let fresh_units = page_units(&[], &fresh)?;
-                let entry = |note: &(u32, Option<String>, String, usize, usize)| (note.0, note.1.clone(), relative_key(&note.2), note.3, note.4);
-                let parts = [
-                    ("units", units == fresh_units),
-                    ("rows", rows == fresh.rows.rows),
-                    ("notes", notes.iter().map(entry).collect::<Vec<_>>() == full_notes(&[], &fresh)?.iter().map(entry).collect::<Vec<_>>()),
-                    ("document", typed.document == fresh.document),
-                    ("header", typed.header == fresh.header),
-                    ("lists", typed.lists == fresh.lists),
-                    ("preamble", typed.preamble == fresh.preamble),
-                    ("fields", typed.fields == fresh.fields),
-                    ("why", typed.whole_because == Some("rst")),
-                ];
-                let differ: Vec<&str> = parts.iter().filter(|(_, same)| !same).map(|(part, _)| *part).collect();
-                if !differ.is_empty() {
-                    let unit = units.iter().zip(&fresh_units).find(|(a, b)| a != b);
-                    wrong.push(format!("{text:?}: {differ:?} {:?}\n  typed {:?}\n  fresh {:?}", typed.whole_because, unit.map(|u| u.0), unit.map(|u| u.1)));
-                    break;
                 }
-                base = Some(tick);
             }
         }
         assert!(wrong.is_empty(), "{} samples:\n{}", wrong.len(), wrong.join("\n"));
         assert!(steps > 3000 && kept > 1000, "fixture control: {steps} steps, {kept} units kept");
+        Ok(())
+    }
+
+    /// What the page holds of an rST document, made of what each compose kept and sent.
+    #[derive(Default)]
+    struct RstPage {
+        units: Vec<PageUnit>,
+        rows: Vec<PageRow>,
+        notes: Vec<(u32, Option<String>, String, usize, usize)>,
+        base: Option<u32>,
+    }
+
+    impl RstPage {
+        /// Compose `text` over the page; `Err` when what the page then holds is not, to every
+        /// place in it, what a compose from nothing gives.
+        fn step(&mut self, text: &str, key: &str) -> Result<Composed, String> {
+            let tick = self.base.map_or(0, |base| base + 1);
+            let fresh = rst_caught(text, "", None, 0).map_err(|why| format!("refused: {why}"))?;
+            let typed = rst_caught(text, key, self.base, tick).map_err(|why| format!("typed, refused: {why}"))?;
+            // The page is told of the near units alone: every other is the frame's, moved by `shift`.
+            if let Some(span) = typed.near {
+                for (index, unit) in typed.units.iter().enumerate().filter(|(index, _)| !(span.at..span.at + span.made).contains(index)) {
+                    let (from, by) = if index < span.at { (index, 0) } else { (index - span.made + span.gone, span.shift) };
+                    let start = self.units.get(from).and_then(|unit| unit.start).map(|start| start.saturating_add_signed(by));
+                    if *unit != (Unit::Kept { index, from, start }) {
+                        return Err(format!("unit {index} outside {span:?} is {unit:?}, the page takes the frame's {from} at {start:?}"));
+                    }
+                }
+            }
+            self.units = page_units(&self.units, &typed)?;
+            self.units.iter_mut().for_each(PageUnit::leave_section_end);
+            self.rows = applied_rows(&self.rows, &typed.rows, self.base)?;
+            self.notes = full_notes(&self.notes, &Self::notes_from_their_start(&typed))?;
+            self.base = Some(tick);
+            let mut fresh_units = page_units(&[], &fresh)?;
+            fresh_units.iter_mut().for_each(PageUnit::leave_section_end);
+            let parts = [
+                ("units", self.units == fresh_units),
+                ("rows", self.rows == fresh.rows.rows),
+                ("notes", self.notes == full_notes(&[], &Self::notes_from_their_start(&fresh))?),
+                ("document", typed.document == fresh.document),
+                ("header", typed.header == fresh.header),
+                ("lists", typed.lists == fresh.lists),
+                ("preamble", typed.preamble == fresh.preamble),
+                ("fields", typed.fields == fresh.fields),
+                ("warnings", typed.warnings == fresh.warnings),
+            ];
+            let differ: Vec<&str> = parts.iter().filter(|(_, same)| !same).map(|(part, _)| *part).collect();
+            if differ.is_empty() {
+                return Ok(typed);
+            }
+            let unit = self.units.iter().zip(&fresh_units).enumerate().find(|(_, (a, b))| a != b);
+            let row = self.rows.iter().zip(&fresh.rows.rows).find(|(a, b)| a != b);
+            let apart = unit.map(|(at, (typed, fresh))| (at, Self::apart(&format!("{typed:?}"), &format!("{fresh:?}"))));
+            Err(format!("{differ:?} {:?} {:?} {:?}, {} units for {}\n  unit {apart:?}\n  rows {row:?}", typed.whole_because, typed.near, typed.edit, self.units.len(), fresh_units.len()))
+        }
+
+        /// `composed`, the places in each note counted from the note's start, with which the page
+        /// moves all of them (asciidoc.ts `notesOf`).
+        fn notes_from_their_start(composed: &Composed) -> Composed {
+            let mut composed = composed.clone();
+            for note in &mut composed.footnotes {
+                if let Note::Changed { html, start, end, .. } = note {
+                    *html = relative_key(&format!("<!--F 1 {start} {end}-->{html}"));
+                }
+            }
+            composed
+        }
+
+        /// Both texts from a little before they part.
+        fn apart(typed: &str, fresh: &str) -> [String; 2] {
+            let at = typed.chars().zip(fresh.chars()).take_while(|(a, b)| a == b).count().saturating_sub(150);
+            [typed, fresh].map(|text| text.chars().skip(at).take(400).collect())
+        }
+    }
+
+    const RST_EDITS: [&str; 21] = [
+        "letter",
+        "letter anywhere",
+        "replaced character",
+        "title underline",
+        "link target",
+        "address in a link",
+        "substitution",
+        "footnote",
+        "auto-numbered footnote",
+        "anonymous link",
+        "role",
+        "default role",
+        "indentation",
+        "double colon",
+        "table border",
+        "directive",
+        "comment",
+        "deleted line",
+        "blank line",
+        "Return",
+        "section",
+    ];
+
+    /// A random edit of an rST text of the kind asked for, and the kind made: a letter goes anywhere
+    /// in a text with no plain paragraph.
+    fn rst_edit(text: &str, kind: &'static str, rng: &mut Lcg) -> (String, &'static str) {
+        let lines: Vec<std::ops::Range<usize>> = line_starts(text).into_iter().map(|start| start..text[start..].find('\n').map_or(text.len(), |n| start + n)).collect();
+        let choice = rng.next(4);
+        let mut out = text.to_string();
+        let same = |line: &str| line.len() >= 3 && line.bytes().all(|b| b == line.as_bytes()[0]) && line.as_bytes()[0].is_ascii_punctuation();
+        // Words alone, in a paragraph at the margin.
+        let plain = |k: usize| {
+            let line = &text[lines[k].clone()];
+            let beside = |k: Option<usize>| k.and_then(|k| lines.get(k)).is_none_or(|at| !same(text[at.clone()].trim_end()) && !text[at.clone()].starts_with([' ', '\t']));
+            line.len() > 20 && line.starts_with(|c: char| c.is_ascii_alphabetic()) && line.bytes().all(|b| b.is_ascii_alphanumeric() || b" ,.'".contains(&b)) && beside(k.checked_sub(1)) && beside(Some(k + 1))
+        };
+        let pick = |rng: &mut Lcg, wanted: &dyn Fn(usize) -> bool| {
+            let found: Vec<usize> = (0..lines.len()).filter(|&k| wanted(k)).collect();
+            found.get(rng.next(found.len())).map(|&k| lines[k].clone())
+        };
+        let any = pick(rng, &|_| true).unwrap_or(0..0);
+        let written = pick(rng, &|k| !text[lines[k].clone()].trim().is_empty()).unwrap_or(any.clone());
+        let words = pick(rng, &plain);
+        let kind = if kind == "letter" && words.is_none() { "letter anywhere" } else { kind };
+        // A definition of the document's own is edited, or taken out, or one is written, or a use of it.
+        let define = |rng: &mut Lcg, out: &mut String, starts: &str, definition: &str, using: &str| {
+            let own = pick(rng, &|k| text[lines[k].clone()].trim_start().starts_with(starts));
+            match (choice, own) {
+                (0, Some(own)) => out.insert(own.end, 'y'),
+                (1, Some(own)) => out.replace_range(own, ""),
+                (2, _) => out.insert_str(any.start, &format!("\n{definition}\n\n")),
+                _ => out.insert_str(words.clone().unwrap_or(written.clone()).end, using),
+            }
+        };
+        match kind {
+            "letter" => {
+                let at = words.clone().map_or(written.end, |words| words.start + 1 + rng.next(words.len()));
+                out.insert(at, 'y');
+            }
+            "letter anywhere" => out.insert(text.floor_char_boundary(rng.next(text.len() + 1)), 'y'),
+            "replaced character" => {
+                let at = text.floor_char_boundary(rng.next(text.len()));
+                out.replace_range(at..at + text[at..].chars().next().map_or(0, char::len_utf8), "x");
+            }
+            "title underline" => match pick(rng, &|k| same(text[lines[k].clone()].trim_end())) {
+                Some(line) if choice == 0 => out.replace_range(line.clone(), &["=", "-", "~", "^"][rng.next(4)].repeat(line.len())),
+                Some(line) if choice == 1 => out.replace_range(line.start..=line.start, ""),
+                Some(line) if choice == 2 => out.replace_range(line, ""),
+                Some(line) => out.insert_str(line.start, &text[line.start..=line.start]),
+                None => out.insert_str(written.end, "\n====="),
+            },
+            "link target" => define(rng, &mut out, ".. _", ".. _glyph: http://glyph.app/a", " glyph_ and `glyph`_"),
+            "address in a link" => match text.match_indices("<http").map(|(at, _)| at).nth(rng.next(text.matches("<http").count())) {
+                Some(at) => out.insert(at + 5, 'y'),
+                None => out.insert_str(written.end, " `here <http://glyph.app>`_"),
+            },
+            "substitution" => define(rng, &mut out, ".. |", ".. |glyph| replace:: some *words*", " |glyph| end"),
+            "footnote" => define(rng, &mut out, ".. [", ".. [1] A note.", " [1]_"),
+            "auto-numbered footnote" => define(rng, &mut out, ".. [#", ".. [#] An automatic note.", " [#]_"),
+            "anonymous link" => define(rng, &mut out, "__ ", "__ http://glyph.app/b", " word__"),
+            "role" => define(rng, &mut out, ".. role::", ".. role:: glyph", " :glyph:`r`"),
+            "default role" => define(rng, &mut out, ".. default-role::", ".. default-role:: strong", " `d`"),
+            "indentation" => {
+                let blanks = text[written.clone()].len() - text[written.clone()].trim_start_matches(' ').len();
+                let by = 1 + rng.next(4);
+                if choice < 2 {
+                    out.insert_str(written.start, &" ".repeat(by));
+                } else {
+                    out.replace_range(written.start..written.start + blanks.min(by), "");
+                }
+            }
+            "double colon" => match pick(rng, &|k| text[lines[k].clone()].ends_with("::")) {
+                Some(line) if choice < 2 => out.replace_range(line.end - 1 - choice..line.end, ""),
+                _ => out.insert_str(written.end, "::"),
+            },
+            "table border" => match pick(rng, &|k| ["+-", "+=", "== ", "=== "].iter().any(|border| text[lines[k].clone()].trim_start().starts_with(border))) {
+                Some(line) if choice < 2 => out.replace_range(line.start..=line.start, ""),
+                Some(line) if choice == 2 => out.insert(line.end, '-'),
+                Some(line) => out.replace_range(line, ""),
+                None => out.insert_str(any.start, "\n=====  =====\na      b\n=====  =====\n\n"),
+            },
+            "directive" => out.insert_str(written.start, [".. note::\n", ".. class:: glyph\n\n", ".. sectnum::\n\n", ".. contents::\n\n", ".. code:: python\n\n", ".. image:: a.png\n", ".. note:: "][rng.next(7)]),
+            "comment" => match pick(rng, &|k| text[lines[k].clone()].starts_with(".. ")) {
+                Some(line) if choice < 2 => out.replace_range(line.start..line.start + 3, ""),
+                _ => out.insert_str(written.start, ["..\n", ".. "][rng.next(2)]),
+            },
+            "deleted line" => out.replace_range(any.start..(any.end + 1).min(text.len()), ""),
+            "blank line" => out.insert(any.start, '\n'),
+            "Return" => out.insert(text.floor_char_boundary(rng.next(text.len() + 1)), '\n'),
+            _ => out.insert_str(any.start, &format!("\nGlyph\n{}\n\n", ["=", "-", "~"][rng.next(3)].repeat(5))),
+        }
+        (out, kind)
+    }
+
+    /// `steps` random edits of each of `docs`, the page equal to a fresh one after each. Told by
+    /// kind: how many composed only what they changed, and why the others did not.
+    fn rst_edited(docs: &[(String, String)], seed: u64, steps: usize) -> TestResult {
+        let mut wrong = Vec::new();
+        let mut told: std::collections::BTreeMap<(&str, &str), usize> = std::collections::BTreeMap::new();
+        for (n, (name, original)) in docs.iter().enumerate() {
+            let key = format!("rst-edited-{seed}-{n}");
+            let mut rng = Lcg(seed.wrapping_mul(1_000_003).wrapping_add(n as u64 + 1));
+            let (mut page, mut text) = (RstPage::default(), original.clone());
+            page.step(&text, &key).map_err(|why| format!("{name}: {why}"))?;
+            for step in 0..steps {
+                let was = std::mem::take(&mut text);
+                let kind;
+                // The first is a letter typed in the file as it is.
+                let asked = if step == 0 { "letter" } else { RST_EDITS[rng.next(RST_EDITS.len())] };
+                (text, kind) = rst_edit(&was, asked, &mut rng);
+                match page.step(&text, &key) {
+                    Ok(typed) => {
+                        if let ("letter", Some(why)) = (kind, typed.whole_because) {
+                            let edit = edit_between(&was, &text);
+                            let around = &text[text.floor_char_boundary(edit.at.saturating_sub(60))..text.ceil_char_boundary((edit.new_end + 60).min(text.len()))];
+                            println!("a letter, whole for {why}: {name} step {step} at {}: {around:?}", edit.at);
+                        }
+                        *told.entry((kind, typed.whole_because.unwrap_or("local"))).or_default() += 1;
+                    }
+                    Err(why) => {
+                        let edit = edit_between(&was, &text);
+                        let around = &was[was.floor_char_boundary(edit.at.saturating_sub(200))..was.ceil_char_boundary((edit.old_end + 200).min(was.len()))];
+                        wrong.push(format!("seed {seed} {name} step {step} {kind} at {}: {:?} -> {:?}: {}\n  in {around:?}", edit.at, &was[edit.at..edit.old_end], &text[edit.at..edit.new_end], why.chars().take(3000).collect::<String>()));
+                        break;
+                    }
+                }
+                // Back to the document it was, once it has little left in common with it.
+                if step % 10 == 9 {
+                    text.clone_from(original);
+                    if let Err(why) = page.step(&text, &key) {
+                        wrong.push(format!("seed {seed} {name} step {step} put back: {}", why.chars().take(3000).collect::<String>()));
+                        break;
+                    }
+                }
+            }
+        }
+        for ((kind, why), count) in &told {
+            println!("{kind:>24} {why:>24} {count}");
+        }
+        let count = |kind: &str, local: bool| told.iter().filter(|((k, why), _)| *k == kind && (!local || *why == "local")).map(|(_, n)| n).sum::<usize>();
+        println!("seed {seed}: {} documents, {} steps", docs.len(), told.values().sum::<usize>());
+        assert!(wrong.is_empty(), "{} documents:\n{}", wrong.len(), wrong.iter().take(8).cloned().collect::<Vec<_>>().join("\n"));
+        let unmade: Vec<&str> = RST_EDITS.into_iter().filter(|kind| count(kind, false) == 0).collect();
+        assert!(unmade.is_empty(), "fixture control: no edit of {unmade:?}");
+        let (letters, local) = (count("letter", false), count("letter", true));
+        assert!(local * 100 >= letters * 97,"a letter typed in a paragraph composed only its edit {local} times of {letters}");
+        Ok(())
+    }
+
+    /// The samples, several a document, edited at random.
+    #[test]
+    fn rst_random_edits_equal_a_fresh_compose() -> TestResult {
+        let filler = "A paragraph of plain words, typed into.\n\nSecond paragraph of plain words here.\n";
+        let docs: Vec<(String, String)> = rst_samples()?.chunks(6).enumerate().map(|(n, some)| (format!("samples {n}"), format!("{filler}\n{}\n\n{filler}", some.join(&format!("\n\n{filler}\n"))))).collect();
+        rst_edited(&docs, 1, 60)
+    }
+
+    /// Real files edited at random; each seed takes another tenth of them.
+    #[test]
+    #[ignore = "real files: GLYPH_RST_CORPUS=<dir with files.txt> GLYPH_RST_SEED=<n> cargo test --release -p acdc-glyph-wasm --lib rst_random_edits_of_real_files -- --ignored --nocapture"]
+    fn rst_random_edits_of_real_files() -> TestResult {
+        let dir = std::env::var("GLYPH_RST_CORPUS").map_err(|_| "GLYPH_RST_CORPUS is not set: the folder of the rST files and their list, files.txt")?;
+        let seed: u64 = std::env::var("GLYPH_RST_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(1);
+        let list = fs::read_to_string(Path::new(&dir).join("files.txt")).map_err(|e| format!("GLYPH_RST_CORPUS {dir}/files.txt: {e}"))?;
+        let mut docs = Vec::new();
+        for (_, name) in list.lines().enumerate().filter(|(n, _)| *n as u64 % 10 == seed % 10) {
+            let bytes = fs::read(Path::new(&dir).join(name)).map_err(|e| format!("{name}: {e}"))?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if (200..20_000).contains(&text.len()) {
+                docs.push((name.to_string(), text));
+            }
+        }
+        rst_edited(&docs, seed, 40)
+    }
+
+    /// Which edits compose only the units they touch, and which reach another block and make every
+    /// unit again.
+    #[test]
+    fn rst_an_edit_composes_the_whole_only_when_it_reaches_another_block() -> TestResult {
+        let base = "Opening words.\n\nOne\n===\n\nA para with bold **words** here.\n\nSee far_ and |sub| and note [#]_ and anon__ and `role`.\n\nAlso `inline <http://a.b/c>`_ and `apart <http://a.b/d>`__ there.\n\n* first item\n* second item\n\nCode follows::\n\n  code line\n\n+----+----+\n| c1 | c2 |\n+----+----+\n\nTwo\n===\n\n.. _far: http://a.b/far\n\n.. |sub| replace:: filled\n\n.. [#] The note.\n\n__ http://a.b/anon\n\nLast words.\n";
+        // (text, what is typed in its place, composed whole)
+        let cases = [
+            ("A para with", "A parax with", false),
+            ("**words**", "**wordsx**", false),
+            ("See far_", "Seex far_", false),
+            ("http://a.b/c", "http://a.b/cx", false),
+            ("http://a.b/d", "http://a.b/dx", false),
+            ("second item", "second itemx", false),
+            ("* first item\n", "* first item\n* x\n", false),
+            ("code line", "code linex", false),
+            ("c1 ", "c1x", false),
+            ("Last words.", "Last wordsx.", false),
+            ("Last words.", "Last words.\n\nMore.", false),
+            // The words of a named link are its name, which `inline`_ elsewhere would follow.
+            ("`inline ", "`inlinex ", true),
+            ("http://a.b/far", "http://a.b/farx", true),
+            ("filled", "filledx", true),
+            ("The note.", "The notex.", true),
+            ("http://a.b/anon", "http://a.b/anonx", true),
+            ("A para with", "A para__ with", true),
+            ("A para with", "A para [#]_ with", true),
+            ("A para with", ".. default-role:: strong\n\nA para with", true),
+            ("Two\n===", "Two\n---", true),
+            ("One\n===", "Onex\n====", true),
+        ];
+        let mut wrong = Vec::new();
+        for (n, (from, to, whole)) in cases.into_iter().enumerate() {
+            assert_eq!(base.matches(from).count(), 1, "fixture control: {from:?} once");
+            let (key, mut page) = (format!("rst-reach-{n}"), RstPage::default());
+            page.step(base, &key)?;
+            match page.step(&base.replacen(from, to, 1), &key) {
+                Ok(typed) if typed.whole_because.is_some() == whole => {}
+                Ok(typed) => wrong.push(format!("{from:?} -> {to:?}: {:?}", typed.whole_because)),
+                Err(why) => wrong.push(format!("{from:?} -> {to:?}: {why}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         Ok(())
     }
 
@@ -3732,8 +4109,8 @@ mod tests {
             let key = format!("rst-once-{n}");
             for (text, base, tick) in [(sample.clone(), None, 1), (format!("{sample}\n\nx"), Some(1), 2)] {
                 let before = crate::parse_count();
-                let composed = rst(&text, &key, base, tick)?;
-                assert_eq!((crate::parse_count(), composed.whole_because), (before + 1, Some("rst")), "{text:?}");
+                rst(&text, &key, base, tick)?;
+                assert_eq!(crate::parse_count(), before + 1, "{text:?}");
             }
         }
         Ok(())
