@@ -525,14 +525,25 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     });
     let move16 = |at: usize| edit16.map_or(at, |e| if at >= e.old_end { at + e.new_end - e.old_end } else { at });
     let sideways16 = edit.zip(base.as_ref()).map_or(0, |(edit, base)| positions.utf16_at(edit.at) + base.text[edit.at..columns_moved(&base.text, input.source, edit)].encode_utf16().count());
+    // A directive's line moves with the text: one starting at the edit or after it by the lines
+    // the edit added (asciidoc.ts `moveDirectives`).
+    let first_moved = edit.map_or(usize::MAX, |e| positions.line_of(e.at) + usize::from(e.at > 0 && input.source.as_bytes().get(e.at - 1) != Some(&b'\n')));
+    let line_shift = base.as_ref().map_or(0, |base| lines.cast_signed() - base.lines.cast_signed());
+    let line_moved = |line: usize| if line >= first_moved { line.saturating_add_signed(line_shift) } else { line };
     // A unit is kept only where the edit moves it: its places, its own and those it draws from
     // elsewhere, are moved by the edit (D725), and it keeps its column.
     let moved_alike = |was: &Seen, now: &Seen| {
         edit16.is_some_and(|e| {
             let untouched = |at: usize| at <= e.at || at >= e.old_end;
+            // A unit an include began has no start to count its places from: all of it, its own text
+            // too, is on one side of the edit.
+            let one_side = || {
+                let after = was.directives.first().is_some_and(|&line| line >= first_moved);
+                was.directives.iter().all(|&line| (line >= first_moved) == after) && was.marks.is_none_or(|(first, last)| if after { first >= e.old_end } else { last <= e.at })
+            };
             now.start == was.start.map(move16)
-                && now.directives == was.directives
-                && (now.start.is_some() || now.marks == was.marks)
+                && now.directives.iter().copied().eq(was.directives.iter().map(|&line| line_moved(line)))
+                && (now.start.is_some() || now.marks == was.marks.map(|(a, b)| (move16(a), move16(b))) && one_side())
                 && was.start.is_none_or(|at| at <= e.at || at >= e.old_end && (at > sideways16 || sideways16 == e.old_end))
                 && was.foreign.iter().all(|&at| untouched(at))
                 && now.foreign.iter().copied().eq(was.foreign.iter().map(|&at| move16(at)))
@@ -550,7 +561,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             let mut seen = Vec::with_capacity(units.capacity());
             for (index, unit) in old[..near.at].iter().enumerate() {
                 units.push(Unit::Kept { index, from: index, start: unit.start });
-                seen.push(Seen { foreign: unit.foreign.iter().map(|&at| move16(at)).collect(), ..unit.clone() });
+                seen.push(Seen { directives: unit.directives.iter().map(|&line| line_moved(line)).collect(), foreign: unit.foreign.iter().map(|&at| move16(at)).collect(), ..unit.clone() });
             }
             for (k, unit) in near.units.into_iter().enumerate() {
                 let index = near.at + k;
@@ -560,11 +571,8 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
                     _ => draw(unit, index)?,
                 });
             }
-            // The first line that starts at the edit or after it.
-            let first_moved = positions.line_of(near.edit.at) + usize::from(near.edit.at > 0 && input.source.as_bytes().get(near.edit.at - 1) != Some(&b'\n'));
-            let line_shift = lines.cast_signed() - base.lines.cast_signed();
             for (k, unit) in old[near.at + near.gone..].iter().enumerate() {
-                let directives = unit.directives.iter().map(|&line| if line >= first_moved { line.saturating_add_signed(line_shift) } else { line }).collect();
+                let directives = unit.directives.iter().map(|&line| line_moved(line)).collect();
                 let moved = Seen { directives, start: unit.start.map(|s| s.saturating_add_signed(shift16)), foreign: unit.foreign.iter().map(|&at| move16(at)).collect(), marks: unit.marks.map(|(a, b)| (move16(a), move16(b))), ..unit.clone().moved(near.edit) };
                 units.push(Unit::Kept { index: near.at + made + k, from: near.at + near.gone + k, start: moved.start });
                 seen.push(moved);
@@ -1386,7 +1394,7 @@ impl<'a> Digest<'a> {
             _ => {}
         }
         if filled("file") || filled("includeLine") {
-            self.fact(map, &["file", "includeLine"], &[]);
+            self.fact(map, &["file"], &[]);
             self.directives.extend(map.get("includeLine").and_then(Value::as_u64).and_then(|line| usize::try_from(line).ok()));
         }
         // A directive's line is compared apart (`Seen::directives`): what is read after this node, or
@@ -1640,7 +1648,9 @@ impl Walk<'_> {
         let places = self.places;
         let mut include_line = |end: usize| {
             let line = usize::try_from(location()?.get(end)?.get("includeLine")?.as_u64()?).ok()?;
-            Some((places.positions.byte(line, 1)?, places.positions.byte(line + 1, 1).unwrap_or(places.source.len())))
+            let start = places.positions.byte(line, 1)?;
+            let text = places.source.get(start..places.positions.byte(line + 1, 1).unwrap_or(places.source.len()))?;
+            Some((start, start + text.trim_end().len()))
         };
         let own = match node.open.numbers {
             Some((s, e)) => {
@@ -1947,6 +1957,10 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     };
     if !past_own && (heading || (a > 0 && a <= b && joins(&old[a - 1]))) {
         a -= 1;
+        // What one include brought in shares its line.
+        while a > 0 && old[a - 1].seat.range == old[a].seat.range {
+            a -= 1;
+        }
     }
     // A title written above a heading goes down to the block after it (`near_build`): an edit at
     // the heading or under it moves that title's place in the block, made again with it.
@@ -1965,8 +1979,12 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     if let Some(why) = refused {
         return Ok(Err(why));
     }
-    let before = a.checked_sub(1).map(|i| old[i].seat);
-    let after = old.get(b).map(|u| u.seat.moved(edit));
+    // The units on either side, all that share the line of an include.
+    let beside = |unit: Option<&Seen>, units: &mut dyn Iterator<Item = &Seen>| units.take_while(|u| unit.is_some_and(|unit| u.seat.range == unit.seat.range)).map(|u| u.seat).collect::<Vec<_>>();
+    let mut before_all = beside(a.checked_sub(1).map(|i| &old[i]), &mut old[..a].iter().rev());
+    before_all.reverse();
+    let after_all: Vec<Seat> = beside(old.get(b), &mut old[b..].iter()).into_iter().map(|seat| seat.moved(edit)).collect();
+    let (before, after) = (before_all.first().copied(), after_all.first().copied());
     let from = before.map_or(0, |seat| seat.range.0);
     let mut walk = Walk { places, from, to: after.map_or(usize::MAX - 1, |seat| seat.range.0), path: Vec::new(), out: Vec::new(), unplaced: false };
     if !walk.window(marked, blocks)? {
@@ -1974,12 +1992,11 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
     }
     let mut found = walk.out;
     reach_to(&mut found, places.source.len());
-    if let Some(before) = before {
-        if found.first().map(|f| f.seat) != Some(before) {
-            return Ok(Err("unit before moved"));
-        }
-        found.remove(0);
+    let seats = |found: &[Found]| found.iter().map(|f| f.seat).collect::<Vec<_>>();
+    if found.get(..before_all.len()).map(seats).as_ref() != Some(&before_all) {
+        return Ok(Err("unit before moved"));
     }
+    found.drain(..before_all.len());
     let positions = places.positions;
     let line = |byte: usize| u32::try_from(positions.line_of(byte)).unwrap_or(u32::MAX);
     let line_shift = parse.lines.cast_signed() - base.lines.cast_signed();
@@ -1990,7 +2007,9 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         return Ok(Err("rows outside"));
     }
     if let Some(after) = after {
-        let Some(last) = found.pop().filter(|f| f.seat == after) else { return Ok(Err("unit after moved")) };
+        let Some(from) = found.len().checked_sub(after_all.len()).filter(|&from| seats(&found[from..]) == after_all) else { return Ok(Err("unit after moved")) };
+        let last = found.swap_remove(from);
+        found.truncate(from);
         // An item past the first draws its list's head where it stands from its item: an edit
         // between them moves a head with a place in it.
         if let (Part::Item(k), Some((list, _))) = (last.part, after.item)
@@ -2034,8 +2053,7 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     // stand across the edit from it, as a title written above a heading the edit moved (D725).
     let at16 = context.places.positions.utf16_at(edit.at);
     let old_end16 = at16 + base.text[edit.at..edit.old_end].encode_utf16().count();
-    // Nor any after it in a unit without a start, by which the page moves them.
-    let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16 || u.start.is_none()));
+    let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16));
     if across {
         return Ok(Err("marks across the edit"));
     }
@@ -3830,8 +3848,9 @@ mod tests {
                 // The page moves a unit that stands elsewhere now, and one it is told reaches past the edit.
                 if start.is_some_and(|at| unit.start != Some(at) || at >= edit.new_end) || composed.reaching.contains(index) {
                     // Its marks by as much as its start moves (asciidoc.ts `unitHtml`), its places by the edit.
-                    let by = start.zip(unit.start).map_or(0, |(now, was)| now.cast_signed() - was.cast_signed());
-                    unit.html = html_moved(&unit.html, |at| at.saturating_add_signed(by));
+                    // Those of one without a start are all on one side of the edit.
+                    let by = start.zip(unit.start).map(|(now, was)| now.cast_signed() - was.cast_signed());
+                    unit.html = html_moved(&unit.html, |at| by.map_or_else(|| after_edit(at, edit), |by| at.saturating_add_signed(by)));
                     tree_after_edit(&mut unit.tree, edit);
                 }
                 unit.start = *start;
@@ -4052,11 +4071,12 @@ mod tests {
                 }
             }
             self.units = page_units(&self.units, &typed)?;
-            if let (Some(span), Some(edit)) = (typed.near, typed.edit) {
-                // The page moves the directives after the near units by their lines (`moveDirectives`).
+            if let Some(edit) = typed.edit {
+                // The page moves the directives of what it kept by their lines (`moveDirectives`).
                 let before = String::from_utf16_lossy(&text.encode_utf16().take(edit.at).collect::<Vec<_>>());
                 let line = before.matches('\n').count() + if before.is_empty() || before.ends_with('\n') { 1 } else { 2 };
-                self.units.iter_mut().skip(span.at + span.made).for_each(|unit| move_directives(&mut unit.tree, line, edit.lines));
+                let kept = self.units.iter_mut().zip(&typed.units).filter(|(_, unit)| matches!(unit, Unit::Kept { .. }));
+                kept.for_each(|(unit, _)| move_directives(&mut unit.tree, line, edit.lines));
             }
             self.units.iter_mut().for_each(PageUnit::leave_section_end);
             self.rows = applied_rows(&self.rows, &typed.rows, self.base)?;
@@ -4363,6 +4383,51 @@ mod tests {
         println!("{steps} steps, {kept} units kept, {local} composed only the edit");
         assert!(wrong.is_empty(), "{} pages:\n{}", wrong.values().map(|(n, _)| n).sum::<usize>(), wrong.iter().map(|(what, (n, first))| format!("{n} x {what}\n {first}")).collect::<Vec<_>>().join("\n"));
         assert!(steps > 20_000 && kept > steps && local > 1000, "fixture control: {steps} steps, {kept} units kept, {local} composed only the edit");
+        Ok(())
+    }
+
+    /// A book: a page that is mostly includes. A letter and a new paragraph typed right above an
+    /// include, right below one and away from them, and taken out again, change only what was typed.
+    #[test]
+    fn a_key_in_a_book_of_includes_changes_only_what_was_typed() -> TestResult {
+        let (mut wrong, mut steps) = (Vec::new(), 0);
+        for asciidoc in [true, false] {
+            let (kinds, directive): (&[&str], &str) = if asciidoc { (&INCLUDED_ADOC, "include::part.adoc[]") } else { (&INCLUDED_RST, ".. include:: part.rst") };
+            for (k, kind) in kinds.iter().enumerate() {
+                for (s, script) in ["The ", "这份说明文档里的 "].iter().enumerate() {
+                    // What an open block takes in is the rest of the page.
+                    if kind.contains("not closed") {
+                        continue;
+                    }
+                    let chapters: String = (0..6).map(|c| format!("{script}{c} says this.\n\n{directive}\n\n{}", if c % 2 == 0 { "" } else { directive }).trim_end().to_owned() + "\n\n").collect();
+                    let page = format!("{script}first.\n\n{chapters}{script}last.\n");
+                    let mut shown = RstPage { asciidoc, part: Some(format!("{}\n\nAnd more.\n", kind.replace("The ", script))), ..RstPage::default() };
+                    let key = format!("book-{asciidoc}-{k}-{s}");
+                    if shown.step(&page, &key).is_err() {
+                        continue;
+                    }
+                    for (at, typed) in ["first.", "0 says this.", "3 says this.", "4 says this.", "last."].iter().flat_map(|at| ["x", ".\n\nNew"].map(|typed| (at, typed))) {
+                        let end = page.find(at).ok_or("fixture control: no such words")? + at.len() - 1;
+                        for text in [format!("{}{typed}{}", &page[..end], &page[end..]), page.clone()] {
+                            steps += 1;
+                            let what = format!("{kind:?} {typed:?} in {at:?} ({})", if text == page { "taken out" } else { "typed" });
+                            match shown.step(&text, &key) {
+                                Ok(composed) => {
+                                    let changed = composed.units.iter().filter(|unit| matches!(unit, Unit::Changed { .. })).count();
+                                    // The paragraph, the new one, and the headings of the sections that end there.
+                                    if changed > if kind.contains("= The title") { 4 } else { 2 } {
+                                        wrong.push(format!("{changed} of {} units: {what}, whole: {:?}", composed.units.len(), composed.whole_because));
+                                    }
+                                }
+                                Err(why) => wrong.push(format!("{what}: {}", why.chars().take(400).collect::<String>())),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(steps > 2000, "fixture control: {steps} steps");
+        assert!(wrong.is_empty(), "{} of {steps} steps:\n{}", wrong.len(), wrong.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
         Ok(())
     }
 

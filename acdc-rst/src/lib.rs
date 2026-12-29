@@ -345,7 +345,9 @@ impl<'a, 'd> Reader<'a, 'd> {
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(at.start);
         (location.absolute_end, location.end) = self.place(last);
+        // Nor does it say which byte: the directive's own is another file's.
         if let Some(place) = self.include_place(&at) {
+            location = Location::default();
             (location.start, location.end) = (place.clone(), place);
         }
         location
