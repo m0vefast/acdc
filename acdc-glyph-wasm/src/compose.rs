@@ -309,9 +309,9 @@ fn same_outside(old: &[Mark], new: &[Mark], edit: Edit) -> bool {
 /// What of a text another place of it may read, in the terms of its language.
 #[derive(Clone)]
 enum Reach {
-    /// What the preprocessor read: each include and conditional directive line, and each counter
-    /// reference.
-    AsciiDoc { directives: Vec<Mark>, counters: Vec<Mark> },
+    /// What the preprocessor read: each include and conditional directive line, what the includes
+    /// brought in, and each counter reference.
+    AsciiDoc { directives: Vec<Mark>, included: u64, counters: Vec<Mark> },
     Rst(acdc_rst::Reach),
 }
 
@@ -320,10 +320,12 @@ impl Reach {
     /// `self` is what `was` held, `now` what `text` does.
     fn past(&self, now: &Self, edit: Edit, was: &str, text: &str) -> Option<&'static str> {
         match (self, now) {
-            (Self::AsciiDoc { directives, counters }, Self::AsciiDoc { directives: directives_now, counters: counters_now }) => {
+            (Self::AsciiDoc { directives, included, counters }, Self::AsciiDoc { directives: directives_now, included: included_now, counters: counters_now }) => {
                 let breaks = was[edit.at..edit.old_end].contains('\n') || text[edit.at..edit.new_end].contains('\n');
                 if !same_outside(directives, directives_now, edit) {
                     Some("directives")
+                } else if included != included_now {
+                    Some("included content")
                 } else if !same_outside(counters, counters_now, edit) {
                     Some("counters")
                 } else if fence_near(was, edit.at, edit.old_end, breaks) || fence_near(text, edit.at, edit.new_end, breaks) {
@@ -424,7 +426,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     // A header that draws nothing (no title, no contents) is none.
     let header = header.map(|range| utf16_markers(&html[range], &positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
     let length = input.source.encode_utf16().count();
-    let reach = reach.unwrap_or_else(|| Reach::AsciiDoc { directives: directive_spans(&parsed, &positions, input.source.len()), counters: counter_spans(&parsed, &positions) });
+    let reach = reach.unwrap_or_else(|| Reach::AsciiDoc { directives: directive_spans(&parsed, &positions, input.source.len()), included: parsed.included_content(), counters: counter_spans(&parsed, &positions) });
     clock.lap("marks");
     let keyed = !input.doc_key.is_empty();
     let base = input.base_tick.filter(|_| keyed).and_then(|tick| base_frame(input.syntax, input.doc_key, tick));
@@ -1387,7 +1389,9 @@ impl<'a> Digest<'a> {
             self.fact(map, &["file", "includeLine"], &[]);
             self.directives.extend(map.get("includeLine").and_then(Value::as_u64).and_then(|line| usize::try_from(line).ok()));
         }
-        for (field, value) in map {
+        // A directive's line is compared apart (`Seen::directives`): what is read after this node, or
+        // of the whole document, does not depend on it.
+        for (field, value) in map.iter().filter(|(field, _)| *field != "includeLine") {
             field.hash(self);
             if field == "location" && !place_lines {
                 let tracking = std::mem::replace(&mut self.tracking, false);

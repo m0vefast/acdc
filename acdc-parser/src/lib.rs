@@ -606,7 +606,7 @@ fn parse_input(
     // unwraps it.
     let warnings_for_state = Rc::clone(&warnings_handle);
 
-    let source_files = parsed::SourceFiles::new(file_path.clone(), &source_ranges);
+    let source_files = parsed::SourceFiles::new(file_path.clone(), &source_ranges, &owner.source);
     ParseResult::try_new(
         owner,
         warnings_handle,

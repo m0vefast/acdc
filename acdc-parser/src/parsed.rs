@@ -16,6 +16,7 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -32,12 +33,19 @@ use crate::{
 pub(crate) struct SourceFiles {
     primary: Option<PathBuf>,
     included: HashMap<Vec<String>, PathBuf>,
+    /// `ParseResult::included_content`.
+    content: u64,
 }
 
 impl SourceFiles {
-    pub(crate) fn new(primary: Option<PathBuf>, ranges: &[SourceRange]) -> Self {
+    pub(crate) fn new(primary: Option<PathBuf>, ranges: &[SourceRange], source: &str) -> Self {
         let mut included = HashMap::new();
+        let mut content = DefaultHasher::new();
         for range in ranges {
+            if range.include_line.is_some() {
+                let text = source.get(range.start_offset..range.end_offset);
+                (&range.file_chain, range.start_line, range.column_shift, text).hash(&mut content);
+            }
             if !range.file_chain.is_empty()
                 && let Some(file) = &range.file
                 && !included.contains_key(range.file_chain.as_slice())
@@ -45,7 +53,7 @@ impl SourceFiles {
                 included.insert(range.file_chain.clone(), file.clone());
             }
         }
-        Self { primary, included }
+        Self { primary, included, content: content.finish() }
     }
 
     fn location(&self, location: &Location) -> SourceLocation {
@@ -223,7 +231,7 @@ impl ParseResult {
         Self::try_new(
             OwnedInput::new(source.into()),
             Rc::default(),
-            SourceFiles::new(file.map(Path::to_path_buf), &[]),
+            SourceFiles::new(file.map(Path::to_path_buf), &[], ""),
             Vec::new(),
             |owner| build(&owner.source, TreeText(&owner.arena)),
         )
@@ -277,6 +285,13 @@ impl ParseResult {
     #[must_use]
     pub fn include_directives(&self) -> &[IncludeDirective] {
         &self.include_directives
+    }
+
+    /// A hash of what the include directives brought in: each piece's include chain, its line in
+    /// its own file and its text. The lines the directives stand on are no part of it.
+    #[must_use]
+    pub fn included_content(&self) -> u64 {
+        self.source_files.content
     }
 
     /// Read the document through typed handles and iterators.
