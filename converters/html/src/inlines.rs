@@ -350,7 +350,8 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             _ => None,
         };
         if let Some((first, last)) = run {
-            crate::glyph_markers::open_run(self.writer_mut(), first.location(), last.location())?;
+            let field = self.glyph_field;
+            crate::glyph_markers::open_run(self.writer_mut(), first.location(), last.location(), field)?;
         }
         self.glyph_text_depth += 1;
         let result = (|| {

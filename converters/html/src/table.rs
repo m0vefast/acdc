@@ -166,7 +166,7 @@ fn render_cell_blocks<'a, W: Write>(
                 let nodes = para.content().inlines();
                 let run = markers && nodes.len() > 0;
                 if let (true, Some(first), Some(last)) = (run, nodes.clone().next(), nodes.clone().next_back()) {
-                    crate::glyph_markers::open_run(visitor.writer_mut(), first.location(), last.location())?;
+                    crate::glyph_markers::open_run(visitor.writer_mut(), first.location(), last.location(), None)?;
                 }
                 for node in nodes {
                     if let InlineKind::Verbatim(verbatim) = node.kind() {

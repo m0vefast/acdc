@@ -868,8 +868,8 @@ fn align<K: PartialEq>(old: &[K], new: &[K]) -> Vec<Option<usize>> {
 const LIST_KINDS: [&str; 4] = ["UnorderedList", "OrderedList", "DescriptionList", "CalloutList"];
 
 /// One marker comment of the Glyph export: `<!--B Kind/page s e @chain-->` (`page`: the block
-/// table's kind, none on a table cell), `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`,
-/// `<!--H-->` and their closers.
+/// table's kind, none on a table cell), `<!--L s e-->`, `<!--T s e @chain field-->` (`field`:
+/// `RunField`, for the page alone), `<!--I Kind s e-->`, `<!--H-->` and their closers.
 struct Comment<'h> {
     at: std::ops::Range<usize>,
     tag: &'h str,
@@ -3731,15 +3731,23 @@ mod tests {
         }
     }
 
+    /// ` @chain field` as `c` says it, or nothing.
+    fn after_numbers<'h>(html: &'h str, c: &Comment<'_>) -> &'h str {
+        let body = &html[c.at.start..c.at.end - 3];
+        body.find(" @").map_or("", |at| &body[at..])
+    }
+
     /// `html` without the numbers of what an include brought in: the page places it by the tree's
     /// `includeLine`, never by them (adoc-compose.ts reads a marker's `chain` first).
     fn without_included_numbers(html: &str) -> String {
         let (mut out, mut last) = (String::new(), 0);
         for c in comments(html).filter(|c| c.numbers.is_some()) {
-            let Some(chain) = c.chain else { continue };
+            if c.chain.is_none() {
+                continue;
+            }
             out.push_str(&html[last..c.at.start]);
             last = c.at.end;
-            out.push_str(&format!("<!--{} {} @{chain}-->", c.tag, c.kind_token()));
+            out.push_str(&format!("<!--{} {}{}-->", c.tag, c.kind_token(), after_numbers(html, &c)));
         }
         out + &html[last..]
     }
@@ -3755,8 +3763,7 @@ mod tests {
             out.push_str(&html[last..c.at.start]);
             last = c.at.end;
             let kind = if c.kind.is_empty() { String::new() } else { format!(" {}", c.kind_token()) };
-            let chain = c.chain.map_or_default(|chain| format!(" @{chain}"));
-            out.push_str(&format!("<!--{}{kind} {} {}{chain}-->", c.tag, after_edit(s, edit), after_edit(e, edit)));
+            out.push_str(&format!("<!--{}{kind} {} {}{}-->", c.tag, after_edit(s, edit), after_edit(e, edit), after_numbers(html, &c)));
         }
         out + &html[last..]
     }

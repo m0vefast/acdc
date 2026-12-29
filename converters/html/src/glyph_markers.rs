@@ -126,9 +126,47 @@ pub(crate) fn close_item(writer: &mut (impl Write + ?Sized)) -> std::io::Result<
     write!(writer, "<!--/L-->")
 }
 
-pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>) -> std::io::Result<()> {
+/// Which of a node's texts a run draws, when it is not the node's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunField {
+    Title,
+    Subtitle,
+    Caption,
+    Attribution,
+    CiteTitle,
+    /// A description list item's term, counted from 0.
+    Term(usize),
+}
+
+impl RunField {
+    /// One of each.
+    pub const ALL: [Self; 6] = [Self::Title, Self::Subtitle, Self::Caption, Self::Attribution, Self::CiteTitle, Self::Term(0)];
+
+    /// Its name in a marker.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Subtitle => "subtitle",
+            Self::Caption => "caption",
+            Self::Attribution => "attribution",
+            Self::CiteTitle => "citetitle",
+            Self::Term(_) => "term",
+        }
+    }
+}
+
+/// `<!--T s e @chain field-->`: `field` ([`RunField`], a term's as `term/0`) only on a text an
+/// include brought in, whose place does not tell it from the node's others.
+pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>, field: Option<RunField>) -> std::io::Result<()> {
     write!(writer, "<!--T {} {}", first.absolute_start(), last.absolute_end())?;
     write_chain(writer, first)?;
+    if let Some(field) = field.filter(|_| first.start().include_chain().is_some()) {
+        write!(writer, " {}", field.name())?;
+        if let RunField::Term(number) = field {
+            write!(writer, "/{number}")?;
+        }
+    }
     write!(writer, "-->")
 }
 

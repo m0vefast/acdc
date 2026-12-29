@@ -61,7 +61,7 @@ pub use document::{doctitle, head_meta};
 pub use list::ordered_list_class_and_type;
 pub use error::Error;
 use html_visitor::HtmlVisitor;
-pub use glyph_markers::{glyph_block_kind, glyph_inline_kind};
+pub use glyph_markers::{RunField, glyph_block_kind, glyph_inline_kind};
 pub use html_visitor::uses_stem;
 /// The `MathJax` assets acdc emits when `:stem:` is set, exposed so embedded-mode
 /// consumers can reproduce them: the inline configuration `<script>`, its CSP
@@ -422,7 +422,7 @@ pub struct RenderOptions {
     /// node is wrapped in comment markers carrying its source span (`<!--B Kind/page s e-->`,
     /// `page` the block table's kind of a block, none on a table cell,
     /// `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`, then `@a>b` when the content came
-    /// through includes); the header is drawn in embedded mode between `<!--H-->`
+    /// through includes, and after it on a text run its field's name ([`RunField`]); the header is drawn in embedded mode between `<!--H-->`
     /// markers; checklists are interactive; the footnotes list is left out.
     pub glyph_export: bool,
 }
@@ -1193,24 +1193,24 @@ fn write_attribution<'a, W: Write>(
         if let (Some(attr), Some(cite)) = (attribution, citetitle) {
             write!(w, "&#8212; ")?;
             let _ = w;
-            visitor.visit_content(traversal, attr)?;
+            visitor.visit_field(traversal, attr, RunField::Attribution)?;
             let w = visitor.writer_mut();
             writeln!(w, "<br>")?;
             write!(w, "<cite>")?;
             let _ = w;
-            visitor.visit_content(traversal, cite)?;
+            visitor.visit_field(traversal, cite, RunField::CiteTitle)?;
             let w = visitor.writer_mut();
             writeln!(w, "</cite>")?;
         } else if let Some(attr) = attribution {
             write!(w, "&#8212; ")?;
             let _ = w;
-            visitor.visit_content(traversal, attr)?;
+            visitor.visit_field(traversal, attr, RunField::Attribution)?;
             let w = visitor.writer_mut();
             writeln!(w)?;
         } else if let Some(cite) = citetitle {
             write!(w, "<cite>")?;
             let _ = w;
-            visitor.visit_content(traversal, cite)?;
+            visitor.visit_field(traversal, cite, RunField::CiteTitle)?;
             let w = visitor.writer_mut();
             writeln!(w, "</cite>")?;
         }
@@ -1235,21 +1235,21 @@ fn write_semantic_attribution<'a, W: Write>(
         if let (Some(attr), Some(cite)) = (attribution, citetitle) {
             write!(w, "&#8212; ")?;
             let _ = w;
-            visitor.visit_content(traversal, attr)?;
+            visitor.visit_field(traversal, attr, RunField::Attribution)?;
             let w = visitor.writer_mut();
             write!(w, "<br><cite>")?;
             let _ = w;
-            visitor.visit_content(traversal, cite)?;
+            visitor.visit_field(traversal, cite, RunField::CiteTitle)?;
             let w = visitor.writer_mut();
             write!(w, "</cite>")?;
         } else if let Some(attr) = attribution {
             write!(w, "&#8212; ")?;
             let _ = w;
-            visitor.visit_content(traversal, attr)?;
+            visitor.visit_field(traversal, attr, RunField::Attribution)?;
         } else if let Some(cite) = citetitle {
             write!(w, "<cite>")?;
             let _ = w;
-            visitor.visit_content(traversal, cite)?;
+            visitor.visit_field(traversal, cite, RunField::CiteTitle)?;
             let w = visitor.writer_mut();
             write!(w, "</cite>")?;
         }

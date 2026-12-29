@@ -443,7 +443,7 @@ fn visit_horizontal_description_list<'a, W: Write>(
             if index > 0 {
                 writeln!(visitor.writer, "<br>")?;
             }
-            render_description_term(traversal, term, visitor)?;
+            render_description_term(traversal, term, index, visitor)?;
         }
         writeln!(visitor.writer, "</td>\n<td class=\"hdlist2\">")?;
         if let Some(definition) = item.definition() {
@@ -492,13 +492,13 @@ fn visit_standard_description_list<'a, W: Write>(
         if visitor.glyph_markers {
             crate::glyph_markers::open_item(&mut visitor.writer, item.location())?;
         }
-        for term in item.terms() {
+        for (index, term) in item.terms().enumerate() {
             if is_marker_style {
                 write!(visitor.writer, "<dt>")?;
             } else {
                 write!(visitor.writer, "<dt class=\"hdlist1\">")?;
             }
-            render_description_term(traversal, term, visitor)?;
+            render_description_term(traversal, term, index, visitor)?;
             writeln!(visitor.writer, "</dt>")?;
         }
         if let Some(definition) = item.definition() {
@@ -532,9 +532,9 @@ fn visit_qanda_list<'a, W: Write>(
             crate::glyph_markers::open_item(&mut visitor.writer, item.location())?;
         }
         writeln!(visitor.writer, "<li>")?;
-        for term in item.terms() {
+        for (index, term) in item.terms().enumerate() {
             write!(visitor.writer, "<p><em>")?;
-            render_description_term(traversal, term, visitor)?;
+            render_description_term(traversal, term, index, visitor)?;
             writeln!(visitor.writer, "</em></p>")?;
         }
         if let Some(definition) = item.definition() {
@@ -570,6 +570,7 @@ fn render_definition<'a, W: Write>(
 fn render_description_term<'a, W: Write>(
     traversal: &mut TraversalContext<'a>,
     term: DescriptionListTermRef<'a>,
+    index: usize,
     visitor: &mut HtmlVisitor<'a, '_, W>,
 ) -> Result<(), Error> {
     for anchor in term.anchors() {
@@ -577,7 +578,7 @@ fn render_description_term<'a, W: Write>(
         write_element_id(&mut visitor.writer, Some(anchor.element_id()))?;
         write!(visitor.writer, "></a>")?;
     }
-    visitor.visit_content(traversal, term.content())
+    visitor.visit_field(traversal, term.content(), crate::RunField::Term(index))
 }
 
 fn render_description_items_semantic<'a, W: Write>(
@@ -586,9 +587,9 @@ fn render_description_items_semantic<'a, W: Write>(
     visitor: &mut HtmlVisitor<'a, '_, W>,
 ) -> Result<(), Error> {
     for item in list.items() {
-        for term in item.terms() {
+        for (index, term) in item.terms().enumerate() {
             writeln!(visitor.writer, "<dt>")?;
-            render_description_term(traversal, term, visitor)?;
+            render_description_term(traversal, term, index, visitor)?;
             writeln!(visitor.writer, "</dt>")?;
         }
         if let Some(definition) = item.definition() {

@@ -1622,6 +1622,12 @@ pub fn resolve_substitutions(entries: Vec<String>, baseline: &str) -> Result<Vec
         .collect())
 }
 
+/// The names a text run's marker can give its field (`acdc_converters_html::RunField`).
+#[wasm_bindgen]
+pub fn run_field_names() -> Vec<String> {
+    acdc_converters_html::RunField::ALL.iter().map(|field| field.name().to_owned()).collect()
+}
+
 /// An include path as the parser reads it (`acdc_parser::normalize_lexical`): `.` and `..`
 /// collapsed on the text, a leading `/` kept, a leading `..` of a relative path kept.
 #[wasm_bindgen]

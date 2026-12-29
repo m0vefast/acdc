@@ -12,7 +12,7 @@ use std::{
 use acdc_converters_core::Options;
 use acdc_converters_dev::fixtures::parse_fixture;
 use acdc_converters_html::{
-    Converter, HtmlVariant, RenderOptions, glyph_block_kind, glyph_inline_kind,
+    Converter, HtmlVariant, RenderOptions, RunField, glyph_block_kind, glyph_inline_kind,
 };
 use acdc_parser::{
     Options as ParserOptions, ParseResult, SafeMode,
@@ -510,6 +510,103 @@ fn runs_and_inlines_pair() -> Result<(), Error> {
         }
     }
     assert!(bad.is_empty(), "{} failures by role: {by_role:#?}\nfirst: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
+    Ok(())
+}
+
+/// The name a run of `role` carries when an include brought it in; a term's without its number.
+fn field_name(role: ContentRole) -> &'static str {
+    match role {
+        ContentRole::Title => "title",
+        ContentRole::Subtitle => "subtitle",
+        ContentRole::Caption => "caption",
+        ContentRole::Attribution => "attribution",
+        ContentRole::CiteTitle => "citetitle",
+        ContentRole::DescriptionTerm => "term",
+        _ => "",
+    }
+}
+
+/// Every text run in `html`: its span, whether an include brought it in, and what its marker says
+/// after the chain.
+fn run_fields(html: &str) -> Vec<(usize, usize, bool, &str)> {
+    html.split("<!--T ")
+        .skip(1)
+        .filter_map(|rest| {
+            let mut parts = rest.split("-->").next()?.splitn(4, ' ');
+            let (start, end) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            Some((start, end, parts.next().is_some_and(|chain| chain.starts_with('@')), parts.next().unwrap_or("")))
+        })
+        .collect()
+}
+
+// Each file of the corpus, read as the page's own and through an include.
+#[test]
+fn a_run_an_include_brought_in_says_which_field_it_draws() -> Result<(), Error> {
+    let dir = tempfile::tempdir()?;
+    let main = dir.path().join("main.adoc");
+    let options = ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?;
+    let (mut bad, mut seen) = (Vec::new(), BTreeMap::<String, usize>::new());
+    for (path, own) in corpus()? {
+        for (start, end, included, field) in run_fields(&render(own.document(), true)?) {
+            if !included && !field.is_empty() {
+                bad.push(format!("{}: {start} {end} is this file's, and says {field}", path.display()));
+            }
+        }
+        // acdc crashes on an included file longer than the page (`preprocessor/mod.rs`).
+        let pad = "x".repeat(usize::try_from(fs::metadata(&path)?.len())? + 200);
+        for page in [format!("include::{}[]\n\n// {pad}\n", path.display()), format!("Before.\n\ninclude::{}[]\n\n// {pad}\n", path.display())] {
+            fs::write(&main, page)?;
+            let Ok(parsed) = parse_file(&main, &options) else { continue };
+            let html = render(parsed.document(), true)?;
+            let mut drawn: Vec<_> = run_fields(&html).into_iter().filter(|run| run.2).map(|(start, end, _, field)| (start, end, field.split('/').next().unwrap_or("").to_string())).collect();
+            let mut tree: Vec<_> = parsed
+                .document()
+                .content_occurrences()
+                .filter(|field| !not_a_run(field.owner(), field.role()))
+                .filter_map(|field| {
+                    let mut inlines = field.content().inlines();
+                    let first = inlines.next()?;
+                    let last = inlines.last().unwrap_or(first);
+                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), last.location().absolute_end(), field_name(field.role()).to_string()))
+                })
+                .chain(parsed.document().footnotes().filter_map(|note| {
+                    let mut inlines = note.content().inlines();
+                    let first = inlines.next()?;
+                    let last = inlines.last().unwrap_or(first);
+                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), last.location().absolute_end(), String::new()))
+                }))
+                .collect();
+            if parsed.document().attributes().get("noheader").is_some() {
+                continue;
+            }
+            drawn.sort();
+            tree.sort();
+            for (_, _, field) in &drawn {
+                *seen.entry(field.clone()).or_default() += 1;
+            }
+            if drawn != tree {
+                let first = drawn.iter().zip(&tree).find(|(a, b)| a != b);
+                bad.push(format!("{}: {} runs for {} fields, first {first:?}", path.display(), drawn.len(), tree.len()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong of {seen:?}, first: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
+    let names: BTreeSet<&str> = RunField::ALL.into_iter().map(RunField::name).chain([""]).collect();
+    assert_eq!(seen.keys().map(String::as_str).collect::<BTreeSet<_>>(), names, "the corpus draws one of each");
+    Ok(())
+}
+
+#[test]
+fn a_term_says_its_number() -> Result<(), Error> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("main.adoc"), format!("Before.\n\ninclude::part.adoc[]\n\n// {}\n", "x".repeat(300)))?;
+    for style in ["", "[horizontal]\n", "[qanda]\n"] {
+        fs::write(dir.path().join("part.adoc"), format!("{style}Alpha::\nBravo::\n  Charlie\nDelta:: Echo\n"))?;
+        let parsed = parse_file(dir.path().join("main.adoc"), &ParserOptions::builder().with_safe_mode(SafeMode::Unsafe).build()?)?;
+        let html = render(parsed.document(), true)?;
+        let fields: Vec<_> = run_fields(&html).into_iter().filter(|run| run.2).map(|run| run.3).collect();
+        assert_eq!(fields, ["term/0", "term/1", "", "term/0", ""], "{style}");
+    }
     Ok(())
 }
 

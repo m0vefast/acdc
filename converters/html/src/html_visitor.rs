@@ -17,7 +17,7 @@ use acdc_parser::{
     },
 };
 
-use crate::{Converter, Error, HtmlVariant, RenderOptions, STYLESDIR_DEFAULT, docinfo::DocInfo};
+use crate::{Converter, Error, HtmlVariant, RenderOptions, RunField, STYLESDIR_DEFAULT, docinfo::DocInfo};
 
 /// asciidoctor `html5.rb` `generate_manname_section`: a manual page with a purpose draws its
 /// name section after its title, upper case when its first section's title is. A name taken
@@ -305,6 +305,8 @@ pub(crate) struct HtmlVisitor<'a, 'd, W: Write> {
     /// Text runs open around the node being drawn: only the outermost run of
     /// a field and its direct inline nodes carry markers.
     pub(crate) glyph_text_depth: usize,
+    /// The field the next text run draws; none: the node's own text.
+    pub(crate) glyph_field: Option<RunField>,
     /// Resolved docinfo content for injection at head, header, and footer positions.
     docinfo: DocInfo,
     /// A manual page's name section, drawn after its title (`generate_manname_section`).
@@ -338,6 +340,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
 
             glyph_markers,
             glyph_text_depth: 0,
+            glyph_field: None,
             render_options,
             diagnostics,
             current_subs: NORMAL.to_vec(),
@@ -356,11 +359,29 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         traversal: &mut TraversalContext<'a>,
         title: Option<ContentRef<'_>>,
     ) -> Result<(), Error> {
+        self.visit_title_as(traversal, title, RunField::Title)
+    }
+
+    /// `content` drawn as the text `field` of its node.
+    pub(crate) fn visit_field(&mut self, traversal: &mut TraversalContext<'a>, content: ContentRef<'_>, field: RunField) -> Result<(), Error> {
+        let previous = self.glyph_field.replace(field);
+        let result = self.visit_content(traversal, content);
+        self.glyph_field = previous;
+        result
+    }
+
+    /// `field` drawn as a title is.
+    fn visit_title_as(
+        &mut self,
+        traversal: &mut TraversalContext<'a>,
+        title: Option<ContentRef<'_>>,
+        field: RunField,
+    ) -> Result<(), Error> {
         // Titles use normal substitutions, including above a verbatim or subs=none body.
         let previous_subs = std::mem::replace(&mut self.current_subs, NORMAL.to_vec());
         let previous_verbatim = std::mem::replace(&mut self.render_options.inlines_verbatim, false);
         let result = if let Some(title) = title {
-            self.visit_content(traversal, title)
+            self.visit_field(traversal, title, field)
         } else {
             self.visit_inline_refs(traversal, std::iter::empty())
         };
@@ -388,7 +409,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
         write!(self.writer, "{prefix}")?;
         match caption {
             Some(CaptionRef::CustomContent(content)) => {
-                self.visit_title(traversal, Some(content))?;
+                self.visit_title_as(traversal, Some(content), RunField::Caption)?;
             }
             Some(CaptionRef::Custom(text)) => {
                 write!(self.writer, "{}", crate::inlines::escape_pcdata(text))?;
@@ -1130,7 +1151,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
             self.visit_title(traversal, Some(title))?;
             if let Some(subtitle) = header.subtitle() {
                 write!(self.writer, ": ")?;
-                self.visit_title(traversal, Some(subtitle))?;
+                self.visit_title_as(traversal, Some(subtitle), RunField::Subtitle)?;
             }
             // asciidoctor `html5.rb` `convert_document`: `#{node.doctitle} Manual Page`.
             let doctype = traversal.header().get("doctype").and_then(|value| value.as_str().map(str::to_owned));
