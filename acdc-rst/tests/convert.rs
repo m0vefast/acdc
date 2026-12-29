@@ -536,7 +536,8 @@ impl Written {
         let start = self.source.len();
         for c in text.chars() {
             self.source.push(c);
-            (self.column, self.width) = if c == '\n' { (0, 0) } else { (self.column + 1, self.width + rstx::column_width(c.encode_utf8(&mut [0; 4]))) };
+            let blanks = 8 - self.column % 8;
+            (self.column, self.width) = if c == '\n' { (0, 0) } else if c == '\t' { (self.column + blanks, self.width + blanks) } else { (self.column + 1, self.width + rstx::column_width(c.encode_utf8(&mut [0; 4]))) };
         }
         start..self.source.len()
     }
@@ -838,25 +839,42 @@ impl Unlike {
     }
 }
 
-/// Each inline form around `word`: its name, its parts, and what it needs defined.
-fn forms(word: &str) -> Vec<(&'static str, Vec<Part>, Vec<Part>)> {
-    let around = |open: &str, close: &str| vec![mark(open), drawn(word), mark(close)];
-    vec![
-        ("plain words", vec![drawn(word)], vec![]),
-        ("emphasis", around("*", "*"), vec![]),
-        ("strong", around("**", "**"), vec![]),
-        ("literal", around("``", "``"), vec![]),
-        ("known role", around(":code:`", "`"), vec![]),
+/// Each inline form around `word`, or around `word`, a tab and `b`: its name, its parts, and what it
+/// needs defined.
+fn forms(word: &str, tab: bool) -> Vec<(&'static str, Vec<Part>, Vec<Part>)> {
+    let words = if tab { vec![drawn(word), Part::Tab, drawn("b")] } else { vec![drawn(word)] };
+    let written = if tab { format!("{word}\tb") } else { word.to_owned() };
+    // A name is the same with one blank for the tab.
+    let name = written.replace('\t', " ");
+    let around = |open: Part, close: Part| [vec![open], words.clone(), vec![close]].concat();
+    let marked = |open: &str, close: &str| around(mark(open), mark(close));
+    let shown = |open: &str, close: &str| around(drawn(open), drawn(close));
+    let definition = ".. |s| replace:: ";
+    let mut replaced = Written::default();
+    replaced.put(definition);
+    replaced.parts(&words);
+    let replaced: String = replaced.texts.iter().map(|(text, _)| text.as_str()).collect();
+    let mut forms = vec![
+        ("plain words", words.clone(), vec![]),
+        ("emphasis", marked("*", "*"), vec![]),
+        ("strong", marked("**", "**"), vec![]),
+        ("literal", marked("``", "``"), vec![]),
+        ("known role", marked(":code:`", "`"), vec![]),
         // Shown as they are written.
-        ("interpreted text", vec![drawn(&format!("`{word}`"))], vec![]),
-        ("unknown role", vec![drawn(&format!(":nosuch:`{word}`"))], vec![]),
-        ("unclosed mark", vec![drawn(&format!("*{word}"))], vec![]),
-        ("citation reference", vec![drawn("[CIT]_")], vec![drawn(&format!(".. [CIT] {word}"))]),
-        ("reference", around("`", "`_"), vec![mark(&format!(".. _{word}: http://q.r"))]),
-        ("target", around("_`", "`"), vec![]),
-        ("footnote reference", vec![mark("[1]_")], vec![mark(".. [1] "), drawn(word)]),
-        ("substitution", vec![Part::Stands("|s|".to_owned(), word.to_owned())], vec![mark(&format!(".. |s| replace:: {word}"))]),
-    ]
+        ("interpreted text", shown("`", "`"), vec![]),
+        ("unknown role", shown(":nosuch:`", "`"), vec![]),
+        ("unclosed mark", shown("*", ""), vec![]),
+        ("citation reference", vec![drawn("[CIT]_")], vec![drawn(&format!(".. [CIT] {written}"))]),
+        ("reference", marked("`", "`_"), vec![mark(&format!(".. _{name}: http://q.r"))]),
+        ("embedded link", marked("`", " <http://q.r>`_"), vec![]),
+        ("target", marked("_`", "`"), vec![]),
+        ("footnote reference", vec![mark("[1]_")], [vec![mark(".. [1] ")], words.clone()].concat()),
+        ("substitution", vec![Part::Stands("|s|".to_owned(), replaced)], vec![mark(&format!("{definition}{written}"))]),
+    ];
+    if tab {
+        forms.push(("substitution's name", vec![Part::Stands(format!("|{written}|"), "q".to_owned())], vec![mark(&format!(".. |{name}| replace:: q"))]));
+    }
+    forms
 }
 
 /// The lines around an inline form, by where a tab is in them.
@@ -881,7 +899,7 @@ fn every_inline_stands_where_it_is_written() -> TestResult {
     for (kind, page) in inline_pages() {
         unlike.check(&kind, page)?;
     }
-    unlike.judge(3000);
+    unlike.judge(5000);
     Ok(())
 }
 
@@ -898,8 +916,16 @@ fn every_literal_stands_where_it_is_written() -> TestResult {
 fn inline_pages() -> Vec<(String, Written)> {
     let mut pages = Vec::new();
     for word in WORDS {
-        for (form, parts, defined) in forms(word) {
+        let inside = |tab: bool| forms(word, tab).into_iter().map(move |form| (tab, form));
+        for (inside, (form, parts, defined)) in inside(false).chain(inside(true)) {
             for (tab, lines) in tabbed(&parts) {
+                // One inside: alone, and with others around it.
+                let tab = match (inside, tab) {
+                    (false, _) => tab,
+                    (true, "no tab") => "a tab inside",
+                    (true, "a tab on both sides") => "a tab inside and on both sides",
+                    (true, _) => continue,
+                };
                 for holder in HOLDERS.iter().filter(|holder| **holder != "title" || lines.len() == 1) {
                     for tail in [false, true] {
                         let mut lines = lines.clone();
@@ -1255,33 +1281,43 @@ fn directives() -> Vec<rstx::catalog::DirectiveInfo> {
     rstx::catalog::directives(&options, &rstx::Host::default())
 }
 
-/// What docutils, or Sphinx for its own markup, draws of a construct.
+/// What a construct shows: what docutils, or Sphinx for its own markup, draws of it, but for the
+/// markup this crate names as shown as its source.
 #[derive(Clone, Copy)]
 enum Draws {
     /// These words and pictures.
     Words(&'static str),
-    /// A message with the source.
-    Source,
+    /// All of its source, for this reason.
+    Source(&'static str),
     /// Nothing, for this reason.
     Nothing(&'static str),
 }
 use Draws::{Nothing, Source, Words};
 
+const OUT_OF_SCOPE: &str = "`UNKNOWN` names it: out of scope";
+const REFUSED: &str = "docutils refuses it, its message quotes the source";
+const CONDITION: &str = "`KINDS`, section in a directive: its line as it is written, over its body";
+const SIGNATURE: &str = "`KINDS`, object description: the directive as it is written, over its body";
+
 /// Directives, what is written after the `::` of each, and what is drawn of it.
 const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
     (&["attention", "caution", "danger", "error", "hint", "important", "note", "seealso", "tip", "warning"], " bo", Words("bo")),
-    (&["admonition", "sidebar", "topic"], " Ti\n\n   bo", Words("Tibo")),
-    (&["rubric", "centered"], " Ti", Words("Ti")),
-    (&["header", "footer"], " bo", Words("bo")),
+    (&["admonition", "sidebar"], " Ti\n\n   bo", Words("Tibo")),
+    (&["topic"], " Ti\n\n   bo", Source(OUT_OF_SCOPE)),
+    (&["rubric"], " Ti", Words("Ti")),
+    (&["centered"], " Ti", Source(OUT_OF_SCOPE)),
+    (&["header"], " bo", Source(OUT_OF_SCOPE)),
+    (&["footer"], " bo", Words("bo")),
     // Docutils' `class`, which in Sphinx's markup is Python's.
     (&["cssclass", "rst-class"], " big", Nothing("sets the class of the next block")),
     (&["cssclass", "rst-class"], " big\n\n   bo", Words("bo")),
     (&["code", "code-block", "sourcecode"], " python\n\n   bo", Words("bo")),
     (&["code-block", "sourcecode"], " python\n   :caption: Ca\n\n   bo", Words("Cabo")),
-    (&["parsed-literal", "math", "compound", "epigraph", "highlights", "pull-quote", "container"], "\n\n   bo", Words("bo")),
-    (&["line-block"], "\n\n   bo\n   be", Words("bobe")),
+    (&["parsed-literal", "compound", "epigraph", "highlights", "pull-quote", "container"], "\n\n   bo", Words("bo")),
+    (&["math"], "\n\n   bo", Source(OUT_OF_SCOPE)),
+    (&["line-block"], "\n\n   bo\n   be", Source("a line block, which `UNKNOWN` names written with `|`")),
     (&["acks", "hlist"], "\n\n   * bo", Words("bo")),
-    (&["raw"], " html\n\n   <b>bo</b>", Words("<b>bo</b>")),
+    (&["raw"], " html\n\n   <b>bo</b>", Source(OUT_OF_SCOPE)),
     (&["image", "figure"], " i.png", Words("i.png")),
     (&["image", "figure"], " i.png\n   :alt: Al", Words("Ali.png")),
     (&["figure"], " i.png\n\n   Ca", Words("i.pngCa")),
@@ -1289,59 +1325,65 @@ const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
     (&["table"], " Ca\n\n   ==  ==\n   c1  c2\n   ==  ==", Words("Cac1c2")),
     (&["csv-table"], " Ca\n\n   c1,c2", Words("Cac1c2")),
     (&["list-table"], " Ca\n\n   * - c1\n     - c2", Words("Cac1c2")),
-    (&["contents"], " Ti", Words("TiSe")),
+    (&["contents"], " Ti", Source(OUT_OF_SCOPE)),
     (&["include"], " part.rst", Words("Partone.item")),
     (&["literalinclude"], " code.py", Words("x=1y")),
-    (&["toctree"], "\n\n   ch", Words("ch")),
-    (&["glossary"], "\n\n   te\n      bo", Words("tebo")),
+    (&["toctree"], "\n\n   ch", Source(OUT_OF_SCOPE)),
+    (&["glossary"], "\n\n   te\n      bo", Source(OUT_OF_SCOPE)),
     (&["productionlist"], "\n   te: bo", Words("te::=bo")),
-    (&["only"], " html\n\n   bo", Words("bo")),
+    (&["only"], " html\n\n   bo", Source(CONDITION)),
     (&["versionadded", "version-added"], " 1 bo", Words("Addedinversion1:bo")),
     (&["versionchanged", "version-changed"], " 1 bo", Words("Changedinversion1:bo")),
     (&["deprecated", "version-deprecated"], " 1 bo", Words("Deprecatedsinceversion1:bo")),
     (&["versionremoved", "version-removed"], " 1 bo", Words("Removedinversion1:bo")),
-    (&["date"], "", Source),
-    (&["replace"], " bo", Source),
-    (&["unicode"], " 0x41", Source),
+    // In a substitution definition only.
+    (&["date"], "", Source(REFUSED)),
+    (&["replace"], " bo", Source(REFUSED)),
+    (&["unicode"], " 0x41", Source(REFUSED)),
     (&["default-role"], " emphasis", Nothing("names the role of text without one")),
-    (&["role"], " red", Nothing("makes a role")),
+    (&["role"], " red", Source(OUT_OF_SCOPE)),
     (&["title"], " Ti", Nothing("the document's title in its metadata")),
     (&["meta"], "\n   :k: v", Nothing("metadata")),
     (&["sectnum", "section-numbering"], "", Nothing("numbers the titles")),
-    (&["target-notes"], "", Nothing("notes for the links out of the document: there are none")),
+    (&["target-notes"], "", Source("`EDGES` has it drawn as it is written, beside the notes it makes")),
     (&["restructuredtext-test-directive"], "", Nothing("a message of a level that is not shown")),
-    (&["index"], " bo", Nothing("an entry of the index")),
-    (&["highlight"], " c", Nothing("the language of the code that follows")),
+    (&["index"], " bo", Source(OUT_OF_SCOPE)),
+    (&["highlight"], " c", Source(OUT_OF_SCOPE)),
     (&["tabularcolumns"], " |l|", Nothing("the columns of the next table in LaTeX")),
     (&["program"], " p", Nothing("the program the options that follow are of")),
     (&["codeauthor", "moduleauthor", "sectionauthor"], " Me", Nothing("shown with `show_authors` only")),
-    (&["module", "py:module", "js:module", "currentmodule", "py:currentmodule"], " m", Nothing("the module the objects that follow are of")),
+    (&["module", "py:module"], " m", Source(OUT_OF_SCOPE)),
+    (&["js:module", "currentmodule", "py:currentmodule"], " m", Nothing("the module the objects that follow are of")),
     (&["c:namespace", "c:namespace-push", "cpp:namespace", "cpp:namespace-push"], " m", Nothing("the scope of the objects that follow")),
     (&["c:namespace-pop", "cpp:namespace-pop"], "", Nothing("the scope of the objects that follow")),
-    (&["describe", "object", "option", "cmdoption", "envvar", "confval"], " -x\n\n   bo", Words("-xbo")),
-    (&["function", "py:function", "method", "py:method", "js:function", "js:method"], " f(x)\n\n   bo", Words("f(x)bo")),
-    (&["attribute", "py:attribute", "data", "py:data", "js:attribute", "js:data"], " f\n\n   bo", Words("fbo")),
-    (&["decorator", "py:decorator", "decoratormethod", "py:decoratormethod"], " f\n\n   bo", Words("@fbo")),
-    (&["class", "py:class", "js:class"], " f(x)\n\n   bo", Words("classf(x)bo")),
-    (&["exception", "py:exception"], " f\n\n   bo", Words("exceptionfbo")),
-    (&["classmethod", "py:classmethod"], " f(x)\n\n   bo", Words("classmethodf(x)bo")),
-    (&["staticmethod", "py:staticmethod"], " f(x)\n\n   bo", Words("staticf(x)bo")),
-    (&["property", "py:property"], " f\n\n   bo", Words("propertyfbo")),
-    (&["type", "py:type"], " f\n\n   bo", Words("typefbo")),
-    (&["c:function", "c:member", "c:var", "cpp:function", "cpp:member", "cpp:var"], " int f\n\n   bo", Words("intfbo")),
-    (&["c:macro"], " f\n\n   bo", Words("fbo")),
-    (&["c:struct", "cpp:struct"], " f\n\n   bo", Words("structfbo")),
-    (&["c:union", "cpp:union"], " f\n\n   bo", Words("unionfbo")),
-    (&["c:enum", "cpp:enum"], " f\n\n   bo", Words("enumfbo")),
-    (&["cpp:enum-class"], " f\n\n   bo", Words("enumclassfbo")),
-    (&["cpp:enum-struct"], " f\n\n   bo", Words("enumstructfbo")),
-    (&["c:enumerator", "cpp:enumerator"], " f\n\n   bo", Words("enumeratorfbo")),
-    (&["c:type", "cpp:type"], " f\n\n   bo", Words("typefbo")),
-    (&["cpp:class"], " f\n\n   bo", Words("classfbo")),
-    (&["cpp:concept"], " template<typename T> f\n\n   bo", Words("template<typenameT>conceptfbo")),
-    (&["rst:directive"], " f\n\n   bo", Words("..f::bo")),
-    (&["rst:directive:option"], " f\n\n   bo", Words(":f:bo")),
-    (&["rst:role"], " f\n\n   bo", Words(":f:bo")),
+    (&["describe", "object", "option", "cmdoption", "envvar", "confval"], " -x\n\n   bo", Source(SIGNATURE)),
+    (
+        &[
+            "function", "py:function", "method", "py:method", "js:function", "js:method", "class", "py:class", "js:class", "classmethod", "py:classmethod",
+            "staticmethod", "py:staticmethod",
+        ],
+        " f(x)\n\n   bo",
+        Source(SIGNATURE),
+    ),
+    (
+        &[
+            "attribute", "py:attribute", "data", "py:data", "js:attribute", "js:data", "decorator", "py:decorator", "decoratormethod", "py:decoratormethod",
+            "exception", "py:exception", "property", "py:property", "type", "py:type",
+        ],
+        " f\n\n   bo",
+        Source(SIGNATURE),
+    ),
+    (&["c:function", "c:member", "c:var", "cpp:function", "cpp:member", "cpp:var"], " int f\n\n   bo", Source(SIGNATURE)),
+    (
+        &[
+            "c:macro", "c:struct", "cpp:struct", "c:union", "cpp:union", "c:enum", "cpp:enum", "cpp:enum-class", "cpp:enum-struct", "c:enumerator",
+            "cpp:enumerator", "c:type", "cpp:type", "cpp:class",
+        ],
+        " f\n\n   bo",
+        Source(SIGNATURE),
+    ),
+    (&["cpp:concept"], " template<typename T> f\n\n   bo", Source(SIGNATURE)),
+    (&["rst:directive", "rst:directive:option", "rst:role"], " f\n\n   bo", Source(SIGNATURE)),
     // rstx's own, of no document.
     (&["rstx-docstring"], "\n\n   bo", Words("bo")),
 ];
@@ -1350,54 +1392,72 @@ const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
 const FORMS: &[(&str, &str, Draws)] = &[
     ("paragraph", "bo", Words("bo")),
     ("section", "Ti\n--\n\nbo", Words("Tibo")),
-    ("transition", "----", Words("----")),
+    ("transition", "----", Source(OUT_OF_SCOPE)),
     ("bullet list", "* bo\n\n  - be", Words("bobe")),
     ("enumerated list", "1. bo\n2. be", Words("bobe")),
     ("definition list", "te : ki\n   bo", Words("te:kibo")),
-    ("field list", ":fi: bo", Words("fibo")),
-    ("option list", "-a  bo", Words("-abo")),
+    ("field list", ":fi: bo", Source(OUT_OF_SCOPE)),
+    ("option list", "-a  bo", Source(OUT_OF_SCOPE)),
     ("literal block", "::\n\n   bo", Words("bo")),
     ("quoted literal block", "::\n\n> bo", Words(">bo")),
-    ("line block", "| bo\n|   be", Words("bobe")),
+    ("line block", "| bo\n|   be", Source(OUT_OF_SCOPE)),
     ("block quote", "   bo\n\n   -- Me", Words("boMe")),
-    ("doctest block", ">>> bo\nbe", Words(">>>bobe")),
+    ("doctest block", ">>> bo\nbe", Source(OUT_OF_SCOPE)),
     ("grid table", "+----+----+\n| c1 | c2 |\n+----+----+", Words("c1c2")),
     ("simple table", "==  ==\nc1  c2\n==  ==", Words("c1c2")),
-    ("malformed table", "==  ==\nc1  c2\n==  =", Source),
+    ("malformed table", "==  ==\nc1  c2\n==  =", Source(REFUSED)),
     ("footnote", ".. [1] bo", Words("[1]bo")),
-    ("citation", ".. [CIT] bo", Words("[CIT]bo")),
+    ("citation", ".. [CIT] bo", Source(OUT_OF_SCOPE)),
     ("target", ".. _bo: http://q.r", Nothing("an address")),
     ("internal target", ".. _bo:", Nothing("a name")),
     ("anonymous target", "__ http://q.r", Nothing("an address")),
     ("substitution definition", ".. |bo| replace:: be", Nothing("text for the references to it")),
     ("comment", ".. bo be", Nothing("a comment")),
     ("empty comment", "..", Nothing("a comment")),
-    ("unknown directive", ".. nosuch:: bo\n\n   be", Source),
-    ("unknown directive without content", ".. nosuch::", Source),
-    ("directive without its argument", ".. image::", Source),
-    ("directive with an unknown option", ".. image:: i.png\n   :bad: 1", Source),
-    ("directive without its content", ".. note::", Source),
+    ("unknown directive", ".. nosuch:: bo\n\n   be", Source(REFUSED)),
+    ("unknown directive without content", ".. nosuch::", Source(REFUSED)),
+    ("directive without its argument", ".. image::", Source(REFUSED)),
+    ("directive with an unknown option", ".. image:: i.png\n   :bad: 1", Source(REFUSED)),
+    ("directive without its content", ".. note::", Source(REFUSED)),
 ];
 
-/// Blocks that hold blocks: what is before the content, its indentation, and the words they add.
-const HOLDING: &[(&str, &str, usize, &str)] = &[
-    ("container", ".. container:: k\n\n   ", 3, ""),
-    ("compound", ".. compound::\n\n   ", 3, ""),
-    ("admonition", ".. admonition:: Ti\n\n   ", 3, "Ti"),
-    ("topic", ".. topic:: Ti\n\n   ", 3, "Ti"),
-    ("sidebar", ".. sidebar:: Ti\n\n   ", 3, "Ti"),
-    ("class", ".. rst-class:: k\n\n   ", 3, ""),
-    ("only", ".. only:: html\n\n   ", 3, ""),
-    ("note", ".. note::\n\n   ", 3, ""),
-    ("item", "* ", 2, ""),
-    ("quote", "   ", 3, ""),
-    ("field", ":fi: bo\n\n     ", 5, "fibo"),
-    ("definition", "te\n   ", 3, "te"),
-    ("figure's legend", ".. figure:: f.png\n\n   Ca\n\n   ", 3, "f.pngCa"),
+/// What a block that holds blocks shows of its own.
+#[derive(Clone, Copy)]
+enum Holds {
+    /// These words, before what it holds.
+    Own(&'static str),
+    /// Its first line as it is written, before what it holds, for this reason.
+    Head(&'static str),
+    /// All of it as it is written, what it holds too, for this reason.
+    All(&'static str),
+}
+use Holds::{All, Head, Own};
+
+/// Blocks that hold blocks: what is before the content, its indentation, and what they show.
+const HOLDING: &[(&str, &str, usize, Holds)] = &[
+    ("container", ".. container:: k\n\n   ", 3, Own("")),
+    ("compound", ".. compound::\n\n   ", 3, Own("")),
+    ("admonition", ".. admonition:: Ti\n\n   ", 3, Own("Ti")),
+    ("topic", ".. topic:: Ti\n\n   ", 3, All(OUT_OF_SCOPE)),
+    ("sidebar", ".. sidebar:: Ti\n\n   ", 3, Own("Ti")),
+    ("class", ".. rst-class:: k\n\n   ", 3, Own("")),
+    ("only", ".. only:: html\n\n   ", 3, Head(CONDITION)),
+    ("note", ".. note::\n\n   ", 3, Own("")),
+    ("item", "* ", 2, Own("")),
+    ("quote", "   ", 3, Own("")),
+    ("field", ":fi: bo\n\n     ", 5, All(OUT_OF_SCOPE)),
+    ("definition", "te\n   ", 3, Own("te")),
+    ("figure's legend", ".. figure:: f.png\n\n   Ca\n\n   ", 3, Own("f.pngCa")),
 ];
 
-/// Docutils takes a `topic` or a `sidebar` in none of these.
-const IN_THEM: &[&str] = &["image", "figure", "raw", "toctree", "math", "line-block", "csv-table"];
+const IN_THEM: &[&str] = &["image", "figure", "raw", "toctree", "math", "line-block", "csv-table", "topic", "sidebar"];
+
+/// Blocks docutils does not take in these holders: "may not be used within topics or body
+/// elements", "within a sidebar element".
+const NOT_IN: &[(&str, &[&str])] = &[
+    ("topic", &["container", "compound", "admonition", "topic", "note", "item", "quote", "field", "definition"]),
+    ("sidebar", &["container", "compound", "admonition", "topic", "sidebar", "note", "item", "quote", "field", "definition"]),
+];
 
 /// The words and pictures of a page in the order it draws them, blanks left out.
 fn visible(node: &Value, out: &mut String) {
@@ -1447,21 +1507,41 @@ fn shown_by(part: &str) -> Result<[String; 3], Box<dyn std::error::Error>> {
     Ok([direct, included, deep])
 }
 
-/// A block is shown drawn or as its source, never as nothing, wherever it is written.
+/// A block shows one thing, wherever it is written.
 #[test]
 fn what_is_shown_is_shown_from_an_included_file_too() -> TestResult {
     let written = |name: &str, rest: &str| format!(".. {name}::{rest}");
-    // A row: its name, what holds it and that one's own words, the construct, what is drawn of it.
-    let mut rows: Vec<(String, &str, &str, String, Draws)> = Vec::new();
+    let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let answer = |draws: Draws, source: &str| match draws {
+        Words(words) => (words.to_owned(), ""),
+        Source(why) => (bare(source), why),
+        Nothing(why) => (String::new(), why),
+    };
+    // A row: its name, its source, the one text it shows and why.
+    let mut rows: Vec<(String, String, String, &str)> = Vec::new();
     for &(names, rest, draws) in DIRECTIVES {
-        rows.extend(names.iter().map(|name| (format!("{name}{rest:?}"), "", "", written(name, rest), draws)));
+        for name in names {
+            let source = written(name, rest);
+            let (shown, why) = answer(draws, &source);
+            rows.push((format!("{name}{rest:?}"), source, shown, why));
+        }
     }
-    rows.extend(FORMS.iter().map(|&(name, source, draws)| (name.to_owned(), "", "", source.to_owned(), draws)));
-    for (holder, open, indent, own) in HOLDING {
+    for &(name, source, draws) in FORMS {
+        let (shown, why) = answer(draws, source);
+        rows.push((name.to_owned(), source.to_owned(), shown, why));
+    }
+    for &(holder, open, indent, holds) in HOLDING {
         for name in IN_THEM {
+            let refused = NOT_IN.iter().any(|(block, holders)| block == name && holders.contains(&holder));
             for &(_, rest, draws) in DIRECTIVES.iter().filter(|(names, ..)| names.contains(name)) {
                 let body = written(name, rest).replace("\n   ", &format!("\n{}", " ".repeat(indent + 3)));
-                rows.push((format!("{name}{rest:?} in {holder}"), open, own, body, draws));
+                let (inner, why) = answer(if refused { Source(REFUSED) } else { draws }, &body);
+                let (shown, why) = match holds {
+                    Own(own) => (format!("{own}{inner}"), why),
+                    Head(head) => (format!("{}{inner}", bare(open)), if why.is_empty() { head } else { why }),
+                    All(all) => (format!("{}{}", bare(open), bare(&body)), all),
+                };
+                rows.push((format!("{name}{rest:?} in {holder}"), format!("{open}{body}"), shown, why));
             }
         }
     }
@@ -1470,19 +1550,10 @@ fn what_is_shown_is_shown_from_an_included_file_too() -> TestResult {
     assert_eq!(known.iter().filter(|name| !covered.contains(name.as_str())).collect::<Vec<_>>(), Vec::<&String>::new(), "no row");
     assert_eq!(covered.iter().filter(|name| !known.iter().any(|known| known == *name)).collect::<Vec<_>>(), Vec::<&&str>::new(), "not known");
     let (mut wrong, count) = (Vec::new(), rows.len());
-    for (name, open, own, body, draws) in rows {
-        let texts = shown_by(&format!("{open}{body}"))?;
-        let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let (words, why) = match draws {
-            Words(words) => (words.to_owned(), ""),
-            Source => (bare(&body), ""),
-            Nothing(why) => (String::new(), why),
-        };
-        // What holds it and the construct, each as its words or as its source.
-        let shown: Vec<String> = [own.to_owned(), bare(open)].iter().flat_map(|own| [words.clone(), bare(&body)].map(|body| format!("{own}{body}"))).collect();
-        for (place, text) in ["written directly", "in an included file", "in a file that one includes"].iter().zip(texts) {
-            if !shown.contains(&text) {
-                wrong.push(format!("{name}, {place}\n  expected {:?} {why}\n  shown    {text:?}", format!("{own}{words}")));
+    for (name, source, expected, why) in rows {
+        for (place, text) in ["written directly", "in an included file", "in a file that one includes"].iter().zip(shown_by(&source)?) {
+            if text != expected {
+                wrong.push(format!("{name}, {place}\n  expected {expected:?} {why}\n  shown    {text:?}"));
             }
         }
     }
