@@ -422,7 +422,7 @@ pub struct RenderOptions {
     /// node is wrapped in comment markers carrying its source span (`<!--B Kind/page s e-->`,
     /// `page` the block table's kind of a block, none on a table cell,
     /// `<!--L s e-->`, `<!--T s e-->`, `<!--I Kind s e-->`, then `@a>b` when the content came
-    /// through includes, and after it on a text run its field's name ([`RunField`]); the header is drawn in embedded mode between `<!--H-->`
+    /// through includes, and last on every text run its field's name ([`RunField`]); the header is drawn in embedded mode between `<!--H-->`
     /// markers; checklists are interactive; the footnotes list is left out.
     pub glyph_export: bool,
 }

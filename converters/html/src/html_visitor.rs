@@ -305,8 +305,8 @@ pub(crate) struct HtmlVisitor<'a, 'd, W: Write> {
     /// Text runs open around the node being drawn: only the outermost run of
     /// a field and its direct inline nodes carry markers.
     pub(crate) glyph_text_depth: usize,
-    /// The field the next text run draws; none: the node's own text.
-    pub(crate) glyph_field: Option<RunField>,
+    /// The field the next text run draws.
+    pub(crate) glyph_field: RunField,
     /// Resolved docinfo content for injection at head, header, and footer positions.
     docinfo: DocInfo,
     /// A manual page's name section, drawn after its title (`generate_manname_section`).
@@ -340,7 +340,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
 
             glyph_markers,
             glyph_text_depth: 0,
-            glyph_field: None,
+            glyph_field: RunField::Inlines,
             render_options,
             diagnostics,
             current_subs: NORMAL.to_vec(),
@@ -364,7 +364,7 @@ impl<'a, 'd, W: Write> HtmlVisitor<'a, 'd, W> {
 
     /// `content` drawn as the text `field` of its node.
     pub(crate) fn visit_field(&mut self, traversal: &mut TraversalContext<'a>, content: ContentRef<'_>, field: RunField) -> Result<(), Error> {
-        let previous = self.glyph_field.replace(field);
+        let previous = std::mem::replace(&mut self.glyph_field, field);
         let result = self.visit_content(traversal, content);
         self.glyph_field = previous;
         result

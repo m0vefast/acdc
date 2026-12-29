@@ -141,9 +141,15 @@ pub(crate) fn close_item(writer: &mut (impl Write + ?Sized)) -> std::io::Result<
     write!(writer, "<!--/L-->")
 }
 
-/// Which of a node's texts a run draws, when it is not the node's own.
+/// Which of a node's texts a run draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunField {
+    /// A paragraph's, a verbatim block's or a footnote's text.
+    Inlines,
+    /// A list item's text.
+    Principal,
+    /// The text of a description list item's definition.
+    Definition,
     Title,
     Subtitle,
     Caption,
@@ -155,12 +161,16 @@ pub enum RunField {
 
 impl RunField {
     /// One of each.
-    pub const ALL: [Self; 6] = [Self::Title, Self::Subtitle, Self::Caption, Self::Attribution, Self::CiteTitle, Self::Term(0)];
+    pub const ALL: [Self; 9] =
+        [Self::Inlines, Self::Principal, Self::Definition, Self::Title, Self::Subtitle, Self::Caption, Self::Attribution, Self::CiteTitle, Self::Term(0)];
 
     /// Its name in a marker.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Inlines => "inlines",
+            Self::Principal => "principal",
+            Self::Definition => "definition",
             Self::Title => "title",
             Self::Subtitle => "subtitle",
             Self::Caption => "caption",
@@ -171,16 +181,14 @@ impl RunField {
     }
 }
 
-/// `<!--T s e @chain field-->`: `field` ([`RunField`], a term's as `term/0`) only on a text an
-/// include brought in, whose place does not tell it from the node's others.
-pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>, field: Option<RunField>) -> std::io::Result<()> {
+/// `<!--T s e @chain field-->`: `field` ([`RunField`], a term's as `term/0`) is the one answer to
+/// which text of its node the run draws.
+pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>, field: RunField) -> std::io::Result<()> {
     write!(writer, "<!--T ")?;
     write_place(writer, first, last)?;
-    if let Some(field) = field.filter(|_| first.start().include_chain().is_some()) {
-        write!(writer, " {}", field.name())?;
-        if let RunField::Term(number) = field {
-            write!(writer, "/{number}")?;
-        }
+    write!(writer, " {}", field.name())?;
+    if let RunField::Term(number) = field {
+        write!(writer, "/{number}")?;
     }
     write!(writer, "-->")
 }

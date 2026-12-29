@@ -9,7 +9,7 @@ use acdc_parser::{
     },
 };
 
-use crate::{Error, HtmlVariant, HtmlVisitor, build_class, write_element_id};
+use crate::{Error, HtmlVariant, HtmlVisitor, RunField, build_class, write_element_id};
 
 /// Check if any list item has a checkbox
 fn has_checklist_items<'doc>(mut items: impl Iterator<Item = ListItemRef<'doc>>) -> bool {
@@ -220,7 +220,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                     "<td><i class=\"conum\" data-value=\"{num}\"></i><b>{num}</b></td>"
                 )?;
                 write!(self.writer, "<td>")?;
-                self.visit_content(traversal, item_data.principal())?;
+                self.visit_field(traversal, item_data.principal(), RunField::Principal)?;
                 for block in item_data.blocks() {
                     traversal.visit_block(self, block)?;
                 }
@@ -241,7 +241,7 @@ impl<'a, W: Write> HtmlVisitor<'a, '_, W> {
                 }
                 write!(self.writer, "<li>")?;
                 write!(self.writer, "<p>")?;
-                self.visit_content(traversal, item_data.principal())?;
+                self.visit_field(traversal, item_data.principal(), RunField::Principal)?;
                 write!(self.writer, "</p>")?;
                 for block in item_data.blocks() {
                     traversal.visit_block(self, block)?;
@@ -293,7 +293,7 @@ fn visit_callout_list_semantic<'a, W: Write>(
         let writer = visitor.writer_mut();
         write!(writer, "<li>")?;
         let _ = writer;
-        visitor.visit_content(traversal, item_data.principal())?;
+        visitor.visit_field(traversal, item_data.principal(), RunField::Principal)?;
         for block in item_data.blocks() {
             traversal.visit_block(visitor, block)?;
         }
@@ -357,7 +357,7 @@ fn render_list_item_content<'a, W: Write>(
         }
         render_checked_status(data.checked().as_ref(), writer, semantic, interactive)?;
         let _ = writer;
-        visitor.visit_content(traversal, data.principal())?;
+        visitor.visit_field(traversal, data.principal(), RunField::Principal)?;
         let writer = visitor.writer_mut();
         if wrap_li_in_p {
             writeln!(writer, "</p>")?;
@@ -558,7 +558,7 @@ fn render_definition<'a, W: Write>(
 ) -> Result<(), Error> {
     if let Some(principal) = definition.principal() {
         write!(visitor.writer, "<p>")?;
-        visitor.visit_content(traversal, principal)?;
+        visitor.visit_field(traversal, principal, RunField::Definition)?;
         writeln!(visitor.writer, "</p>")?;
     }
     for block in definition.blocks() {
@@ -578,7 +578,7 @@ fn render_description_term<'a, W: Write>(
         write_element_id(&mut visitor.writer, Some(anchor.element_id()))?;
         write!(visitor.writer, "></a>")?;
     }
-    visitor.visit_field(traversal, term.content(), crate::RunField::Term(index))
+    visitor.visit_field(traversal, term.content(), RunField::Term(index))
 }
 
 fn render_description_items_semantic<'a, W: Write>(
@@ -596,10 +596,10 @@ fn render_description_items_semantic<'a, W: Write>(
             writeln!(visitor.writer, "<dd>")?;
             if let Some(principal) = definition.principal() {
                 if definition.blocks().next().is_none() {
-                    visitor.visit_content(traversal, principal)?;
+                    visitor.visit_field(traversal, principal, RunField::Definition)?;
                 } else {
                     write!(visitor.writer, "<p>")?;
-                    visitor.visit_content(traversal, principal)?;
+                    visitor.visit_field(traversal, principal, RunField::Definition)?;
                     writeln!(visitor.writer, "</p>")?;
                 }
             }

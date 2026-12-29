@@ -828,7 +828,8 @@ fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> St
         out.push_str(&html[last..c.at.start]);
         last = c.at.end;
         if c.kind.is_empty() {
-            out.push_str(&format!("<!--{} {} {}-->", c.tag, at(s), at(e)));
+            let (space, field) = c.field_parts();
+            out.push_str(&format!("<!--{} {} {}{space}{field}-->", c.tag, at(s), at(e)));
         } else {
             out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind_token(), at(s), at(e)));
         }
@@ -883,8 +884,8 @@ fn align<K: PartialEq>(old: &[K], new: &[K]) -> Vec<Option<usize>> {
 const LIST_KINDS: [&str; 4] = ["UnorderedList", "OrderedList", "DescriptionList", "CalloutList"];
 
 /// One marker comment of the Glyph export: `<!--B Kind/page s e @chain-->` (`page`: the block
-/// table's kind, none on a table cell), `<!--L s e-->`, `<!--T s e @chain field-->` (`field`:
-/// `RunField`, for the page alone), `<!--I Kind s e-->`, `<!--H-->` and their closers.
+/// table's kind, none on a table cell), `<!--L s e-->`, `<!--T s e @chain field-->`,
+/// `<!--I Kind s e-->`, `<!--H-->` and their closers.
 struct Comment<'h> {
     at: std::ops::Range<usize>,
     tag: &'h str,
@@ -893,6 +894,8 @@ struct Comment<'h> {
     /// Its place in this file: none for what an include brought in, whose numbers count another.
     numbers: Option<(usize, usize)>,
     chain: Option<&'h str>,
+    /// The field a text run draws (`RunField`): for the page alone, handed on as written.
+    field: Option<&'h str>,
 }
 
 impl Comment<'_> {
@@ -906,6 +909,11 @@ impl<'h> Comment<'h> {
     /// `kind_token` in its three parts, written in a row.
     fn kind_parts(&self) -> (&'h str, &'static str, &'h str) {
         self.page.map_or((self.kind, "", ""), |page| (self.kind, "/", page))
+    }
+
+    /// ` field`, or nothing, in two parts written in a row.
+    fn field_parts(&self) -> (&'static str, &'h str) {
+        self.field.map_or(("", ""), |field| (" ", field))
     }
 }
 
@@ -929,8 +937,10 @@ fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
                 (Some(Ok(s)), Some(Ok(e))) => Some((s, e)),
                 _ => None,
             };
-            let chain = parts.next().and_then(|c| c.strip_prefix('@'));
-            return Some(Comment { at: open..close, tag, kind, page, numbers: numbers.filter(|_| chain.is_none()), chain });
+            let next = parts.next();
+            let chain = next.and_then(|c| c.strip_prefix('@'));
+            let field = if chain.is_some() { parts.next() } else { next };
+            return Some(Comment { at: open..close, tag, kind, page, numbers: numbers.filter(|_| chain.is_none()), chain, field });
         }
     })
 }
@@ -2171,8 +2181,8 @@ fn write_from(html: &str, base: usize, out: &mut impl std::fmt::Write) -> std::f
                 write!(out, "<!--{} {k}{slash}{page}-->", c.tag)?;
             }
             (Some((s, e)), None, false) => {
-                let (k, slash, page) = c.kind_parts();
-                write!(out, "<!--{} {k}{slash}{page} {} {}-->", c.tag, s.wrapping_sub(base), e.wrapping_sub(base))?;
+                let ((k, slash, page), (space, field)) = (c.kind_parts(), c.field_parts());
+                write!(out, "<!--{} {k}{slash}{page} {} {}{space}{field}-->", c.tag, s.wrapping_sub(base), e.wrapping_sub(base))?;
             }
             _ => out.write_str(&html[c.at.clone()])?,
         }
@@ -3776,7 +3786,7 @@ mod tests {
     /// ` @chain field` as `c` says it, or nothing.
     fn after_numbers<'h>(html: &'h str, c: &Comment<'_>) -> &'h str {
         let body = &html[c.at.start..c.at.end - 3];
-        body.find(" @").map_or("", |at| &body[at..])
+        body.find(" @").or_else(|| c.field.map(|field| body.len() - field.len() - 1)).map_or("", |at| &body[at..])
     }
 
     /// `html` without the numbers of what an include brought in: the page places it by the tree's
