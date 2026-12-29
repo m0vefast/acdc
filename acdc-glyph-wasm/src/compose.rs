@@ -3709,7 +3709,11 @@ mod tests {
 
     /// `compose` of rST, a panic told as a refusal.
     fn rst_caught(source: &str, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
-        std::panic::catch_unwind(|| rst(source, key, base, tick)).unwrap_or_else(|panic| {
+        caught(rst, source, key, base, tick)
+    }
+
+    fn caught(compose: fn(&str, &str, Option<u32>, u32) -> Result<Composed, String>, source: &str, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
+        std::panic::catch_unwind(|| compose(source, key, base, tick)).unwrap_or_else(|panic| {
             let said = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()));
             Err(format!("panicked: {}", said.unwrap_or_default()))
         })
@@ -3747,6 +3751,92 @@ mod tests {
         // A `::` with nothing indented below it yet.
         typed(Syntax::Rst, "First words.\n\n* one::\n* two\n\n", "1. one::\n2. two::\n\nLast::\n\nWords.\n")?;
         assert!(whole.is_empty(), "{} composed whole:\n{}", whole.len(), whole.join("\n"));
+        Ok(())
+    }
+
+    /// A letter typed at each of `at` in `text`, of `AsciiDoc`, and taken out again: where the page
+    /// is then not what a compose from nothing gives, and how many letters composed only the edit.
+    fn asciidoc_typed(text: &str, at: &[usize], key: &str) -> Result<(Vec<(usize, String)>, usize), String> {
+        let new_page = || RstPage { asciidoc: true, ..RstPage::default() };
+        let (mut wrong, mut local) = (Vec::new(), 0);
+        let mut page = new_page();
+        page.step(text, key)?;
+        for &at in at {
+            let mut typed = text.to_string();
+            typed.insert(at, 'x');
+            let done = page.step(&typed, key).and_then(|typed| {
+                local += usize::from(typed.whole_because.is_none());
+                page.step(text, key)
+            });
+            if let Err(why) = done {
+                wrong.push((at, why));
+                page = new_page();
+                page.step(text, key)?;
+            }
+        }
+        Ok((wrong, local))
+    }
+
+    /// `text` and the same text in letters of more than one byte, places and structure alike:
+    /// typing is wrong nowhere it is not wrong in the plain text too, and composes only the edit
+    /// as often. How many letters were typed, and how many composed only the edit.
+    fn other_scripts_type_as_plain(name: &str, text: &str, every: usize) -> Result<(usize, usize), String> {
+        // Lines of words alone: names, macros and attributes stay as they are.
+        let words = |line: &str| line.len() > 20 && line.chars().all(|c| c.is_ascii_alphabetic() || " ,.".contains(c));
+        let other: String = text.split_inclusive('\n').map(|line| if words(line.trim_end()) { line.replace('e', "é").replace('o', "中") } else { line.to_string() }).collect();
+        let places = |text: &str| text.char_indices().step_by(every).map(|(at, _)| at).collect::<Vec<_>>();
+        let (at_plain, at_other) = (places(text), places(&other));
+        let (plain_wrong, plain_local) = asciidoc_typed(text, &at_plain, &format!("plain-{name}"))?;
+        let (wrong, local) = asciidoc_typed(&other, &at_other, &format!("other-{name}"))?;
+        let nth = |places: &[usize], at: usize| places.iter().position(|&place| place == at);
+        let known: Vec<_> = plain_wrong.iter().map(|(at, _)| nth(&at_plain, *at)).collect();
+        let new: Vec<String> = wrong.iter().filter(|(at, _)| !known.contains(&nth(&at_other, *at))).map(|(at, why)| format!("at {at}: {}", why.chars().take(900).collect::<String>())).collect();
+        if new.is_empty() && local == plain_local {
+            return Ok((at_other.len(), local));
+        }
+        Err(format!("{name}: of {} letters {local} composed only the edit, {plain_local} in the plain text; wrong here alone: {}", at_other.len(), new.join("\n")))
+    }
+
+    #[test]
+    fn asciidoc_in_other_scripts_is_typed_in_as_in_plain_letters() -> TestResult {
+        let doc = "= The document title here\n:name: value\n\nOpening words of some length here.\n\n.A title\nA titled paragraph with *bold* text.\n\n== One\n\nMore words of the first section, no more.\n\n* first item of the list\n* second item\n** below the second one\n\nterm:: what it means in other words\n\n[[here]]\n.Table\n|===\n|one |two words\n\n|three |four\n|===\n\n=== Below\n\nSee <<here>> and http://a.b/c[the pages].footnote:[A note.]\n\n----\ncode here\n----\n\n== Two\n\nThe last words of the document, over and out.\n";
+        let (typed, local) = other_scripts_type_as_plain("one of each", doc, 1)?;
+        assert!(local * 2 > typed, "fixture control: {local} of {typed} composed only the edit");
+        Ok(())
+    }
+
+    /// Real files, a letter at forty places of each.
+    #[test]
+    #[ignore = "real files: GLYPH_ADOC_CORPUS=<dir> cargo test --release -p acdc-glyph-wasm --lib asciidoc_real_files -- --ignored --nocapture"]
+    fn asciidoc_real_files_in_other_scripts_are_typed_in_as_in_plain_letters() -> TestResult {
+        let dir = std::env::var("GLYPH_ADOC_CORPUS").map_err(|_| "GLYPH_ADOC_CORPUS is not set: a folder of AsciiDoc files")?;
+        let (mut folders, mut files) = (vec![std::path::PathBuf::from(dir)], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "adoc") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let (mut wrong, mut read, mut typed, mut local) = (Vec::new(), 0, 0, 0);
+        for path in &files {
+            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if !(200..20_000).contains(&text.len()) || !text.is_ascii() || caught(run, &text, "", None, 0).is_err() {
+                continue;
+            }
+            read += 1;
+            match other_scripts_type_as_plain(&path.display().to_string(), &text, text.len() / 40 + 1) {
+                Ok((letters, alone)) => (typed, local) = (typed + letters, local + alone),
+                Err(why) => wrong.push(why),
+            }
+        }
+        println!("{} files, {read} read, {typed} letters, {local} composed only the edit, {} files wrong", files.len(), wrong.len());
+        assert!(wrong.is_empty(), "{}", wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+        assert!(read > 100, "fixture control: {read} files");
         Ok(())
     }
 
@@ -3788,9 +3878,11 @@ mod tests {
         Ok(())
     }
 
-    /// What the page holds of an rST document, made of what each compose kept and sent.
+    /// What the page holds of an rST document, or of an `AsciiDoc` one, made of what each compose
+    /// kept and sent.
     #[derive(Default)]
     struct RstPage {
+        asciidoc: bool,
         units: Vec<PageUnit>,
         rows: Vec<PageRow>,
         notes: Vec<(u32, Option<String>, String, usize, usize)>,
@@ -3802,8 +3894,9 @@ mod tests {
         /// place in it, what a compose from nothing gives.
         fn step(&mut self, text: &str, key: &str) -> Result<Composed, String> {
             let tick = self.base.map_or(0, |base| base + 1);
-            let fresh = rst_caught(text, "", None, 0).map_err(|why| format!("refused: {why}"))?;
-            let typed = rst_caught(text, key, self.base, tick).map_err(|why| format!("typed, refused: {why}"))?;
+            let compose = if self.asciidoc { run } else { rst };
+            let fresh = caught(compose, text, "", None, 0).map_err(|why| format!("refused: {why}"))?;
+            let typed = caught(compose, text, key, self.base, tick).map_err(|why| format!("typed, refused: {why}"))?;
             // The page is told of the near units alone: every other is the frame's, moved by `shift`.
             if let Some(span) = typed.near {
                 for (index, unit) in typed.units.iter().enumerate().filter(|(index, _)| !(span.at..span.at + span.made).contains(index)) {
