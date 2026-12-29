@@ -1,6 +1,7 @@
 //! What the page draws of reStructuredText, and where each text of it is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use acdc_parser::SourcePositions;
 use acdc_parser::ast::{BlockKind, StructuralRef};
@@ -495,6 +496,460 @@ fn every_text_stands_where_it_is_written() -> TestResult {
     Ok(())
 }
 
+/// Part of a line of a document written piece by piece.
+#[derive(Clone)]
+enum Part {
+    /// Drawn as it is written.
+    Text(String),
+    /// Not drawn.
+    Markup(String),
+    /// Drawn as the blanks to the next of docutils' tab stops, eight apart.
+    Tab,
+    /// Written so, drawn as another text.
+    Stands(String, String),
+}
+
+fn drawn(text: &str) -> Part {
+    Part::Text(text.to_owned())
+}
+
+fn mark(text: &str) -> Part {
+    Part::Markup(text.to_owned())
+}
+
+/// A text drawn and the bytes that spell it.
+type Spelled = (String, Range<usize>);
+
+/// A document that knows where each of its texts is, because it wrote it there.
+#[derive(Default)]
+struct Written {
+    source: String,
+    texts: Vec<Spelled>,
+    /// The characters of the line so far, its tabs as blanks: what a tab stop counts.
+    column: usize,
+    /// The columns they take on the page: a table's border counts these.
+    width: usize,
+}
+
+impl Written {
+    fn put(&mut self, text: &str) -> Range<usize> {
+        let start = self.source.len();
+        for c in text.chars() {
+            self.source.push(c);
+            (self.column, self.width) = if c == '\n' { (0, 0) } else { (self.column + 1, self.width + rstx::column_width(c.encode_utf8(&mut [0; 4]))) };
+        }
+        start..self.source.len()
+    }
+
+    fn parts(&mut self, parts: &[Part]) {
+        for part in parts {
+            match part {
+                Part::Markup(text) => drop(self.put(text)),
+                Part::Text(text) => {
+                    let at = self.put(text);
+                    self.texts.push((text.clone(), at));
+                }
+                Part::Stands(written, text) => {
+                    let at = self.put(written);
+                    self.texts.push((text.clone(), at));
+                }
+                Part::Tab => {
+                    let blanks = 8 - self.column % 8;
+                    let start = self.source.len();
+                    self.source.push('\t');
+                    self.column += blanks;
+                    self.width += blanks;
+                    self.texts.push((" ".repeat(blanks), start..start + 1));
+                }
+            }
+        }
+    }
+
+    /// How wide `parts` are after `before` columns.
+    fn measure(before: usize, parts: &[Part]) -> usize {
+        let mut line = Self { column: before, width: before, ..Self::default() };
+        line.parts(parts);
+        line.width - before
+    }
+
+    /// `lines`, each after `indent` blanks but the first, which `open` was written for.
+    fn body(&mut self, indent: usize, lines: &[Vec<Part>]) {
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 && !line.is_empty() {
+                self.put(&" ".repeat(indent));
+            }
+            self.parts(line);
+            self.put("\n");
+        }
+    }
+}
+
+/// Where a run of lines can stand.
+const HOLDERS: &[&str] = &["paragraph", "title", "grid cell", "simple cell", "item", "note", "definition"];
+
+fn held(holder: &str, lines: &[Vec<Part>], defined: &[Vec<Part>]) -> Written {
+    let mut page = Written::default();
+    match holder {
+        "title" => {
+            page.parts(&[drawn("pre")]);
+            page.put("\n\n");
+            let (title, rest) = lines.split_at(1);
+            page.body(0, title);
+            page.put(&"=".repeat(title.iter().map(|line| Written::measure(0, line)).sum()));
+            page.put("\n");
+            page.body(0, rest);
+        }
+        "item" => {
+            page.put("* ");
+            page.body(2, lines);
+        }
+        "note" => {
+            page.put(".. note::\n\n   ");
+            page.body(3, lines);
+        }
+        "definition" => {
+            page.parts(&[drawn("term")]);
+            page.put("\n   ");
+            page.body(3, lines);
+        }
+        "grid cell" => {
+            let wide = lines.iter().map(|line| Written::measure(2, line)).max().unwrap_or_default();
+            let border = format!("+{}+---+\n", "-".repeat(wide + 2));
+            page.put(&border);
+            for (index, line) in lines.iter().enumerate() {
+                page.put("| ");
+                page.parts(line);
+                page.put(&" ".repeat(wide + 2 - page.width));
+                page.put(" | ");
+                page.parts(&[if index == 0 { drawn("r") } else { mark(" ") }]);
+                page.put(" |\n");
+            }
+            page.put(&border);
+        }
+        "simple cell" => {
+            let wide = lines.iter().map(|line| Written::measure(4, line)).max().unwrap_or_default();
+            let border = format!("==  {}\n", "=".repeat(wide));
+            page.put(&border);
+            page.parts(&[drawn("r")]);
+            page.put("   ");
+            page.body(4, lines);
+            page.put(&border);
+        }
+        _ => page.body(0, lines),
+    }
+    for line in defined {
+        page.put("\n");
+        page.parts(line);
+        page.put("\n");
+    }
+    page
+}
+
+/// Texts line by line and as long as the source spells them in one stretch. A line break is no
+/// text of its own: in a cell it stands beside its neighbours'.
+fn stretches(source: &str, texts: Vec<Spelled>) -> Vec<Spelled> {
+    let spells = |(text, at): &Spelled| source.get(at.clone()) == Some(text.as_str());
+    let mut lines = Vec::new();
+    for (text, at) in texts {
+        if !spells(&(text.clone(), at.clone())) {
+            lines.push((text, at));
+            continue;
+        }
+        let mut start = at.start;
+        for line in text.split('\n') {
+            lines.push((line.to_owned(), start..start + line.len()));
+            start += line.len() + 1;
+        }
+    }
+    lines.retain(|(text, _)| !matches!(text.as_str(), "" | "\n"));
+    lines.sort_by_key(|(_, at)| (at.start, at.end));
+    let mut out: Vec<Spelled> = Vec::new();
+    for line in lines {
+        match out.last_mut() {
+            Some(last) if last.1.end == line.1.start && spells(last) && spells(&line) => {
+                last.0.push_str(&line.0);
+                last.1.end = line.1.end;
+            }
+            _ => out.push(line),
+        }
+    }
+    out
+}
+
+fn placed(source: &str, page: &Value) -> Vec<Spelled> {
+    let positions = SourcePositions::new(source);
+    let mut found = Vec::new();
+    texts(page, &mut found);
+    found.into_iter().map(|(text, [start, end])| (text.to_owned(), positions.span(start, end).unwrap_or_default())).collect()
+}
+
+/// Whether `text` at `written` is nobody's writing there: it stands on what it is drawn for.
+fn stands_for(text: &str, written: &str) -> bool {
+    MADE.iter().any(|&(made, on)| made == text && on == written)
+        // A substitution.
+        || written.starts_with('|') && written.ends_with('|')
+        // The number or the sign of a footnote without one.
+        || written.starts_with("[#") || written.starts_with("[*]")
+        // The label of a version.
+        || [".. version", ".. deprecated"].iter().any(|name| written.starts_with(name)) && text.contains(" in version ") | text.contains(" since version ")
+        // The blank before a note of `target-notes`.
+        || text == " " && written.ends_with('_')
+        // Why a file was not read, on the first letter of its path.
+        || ["Problems with \"include\"", "circular inclusion in \"include\""].iter().any(|why| text.starts_with(why)) && written.chars().count() == 1
+}
+
+/// Where siblings of the page are not in the order of the source, where one lies over the next or
+/// out of what holds it, and where the source at a text does not spell it. What an include brought
+/// in and a footnote's text, drawn at its reference, are apart.
+fn misplaced(source: &str, page: &Value) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let positions = SourcePositions::new(source);
+    walk(source, &positions, page, None, &mut wrong);
+    wrong
+}
+
+/// The bytes of `node`; none for what an include brought in.
+fn bytes(positions: &SourcePositions<'_>, node: &Value) -> Option<Range<usize>> {
+    let edge = |n: usize| {
+        let at = node.get("location")?.get(n).filter(|at| at.get("file").is_none())?;
+        let part = |field| at.get(field).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+        Some((part("line")?, part("col")?))
+    };
+    positions.span(edge(0)?, edge(1)?)
+}
+
+/// The text without rST's escapes, and without the blanks a cell or a block is indented by.
+fn unescaped(written: &str) -> String {
+    let mut out = String::new();
+    let mut chars = written.chars();
+    while let Some(c) = chars.next() {
+        out.extend(if c == '\\' { chars.next().filter(|c| !c.is_whitespace()) } else { Some(c) });
+    }
+    out
+}
+
+fn walk(source: &str, positions: &SourcePositions<'_>, node: &Value, inside: Option<&Range<usize>>, wrong: &mut Vec<String>) {
+    let at = bytes(positions, node);
+    if let (Some(text), Some(at)) = (is_text(node), &at) {
+        let written = source.get(at.clone()).unwrap_or_default();
+        let made = stands_for(text, written);
+        let blanks = written == "\t" && text.chars().all(|c| c == ' ') || text == "\n" && written.trim().is_empty();
+        if written != text && !made && !blanks && unescaped(written) != text {
+            wrong.push(format!("{text:?} stands at {written:?}"));
+        }
+        return;
+    }
+    let own = at.as_ref().or(inside);
+    let (Value::Array(_) | Value::Object(_)) = node else { return };
+    let fields: Vec<&Value> = match node {
+        Value::Array(_) => vec![node],
+        // A note's text is written at its definition, and drawn at its reference.
+        Value::Object(_) if word(node, "name") == "footnote" => return,
+        _ => node.as_object().into_iter().flat_map(|fields| fields.iter()).filter(|(field, _)| !matches!(field.as_str(), "location" | "metadata" | "anchors" | "footnotes")).map(|(_, value)| value).collect(),
+    };
+    for field in fields {
+        let Value::Array(kids) = field else {
+            walk(source, positions, field, own, wrong);
+            continue;
+        };
+        let mut before: Option<(Range<usize>, &Value)> = None;
+        for kid in kids {
+            let name = |kid: &Value| is_text(kid).map_or_else(|| word(kid, "name").to_owned(), |text| format!("{text:?}"));
+            if let Some(at) = bytes(positions, kid).filter(|_| word(kid, "name") != "anchor") {
+                // The pieces of one substitution, or a link and the note `target-notes` makes for it,
+                // stand on one place.
+                let shared = source.get(at.clone()).is_some_and(|written| written.starts_with('|') && written.ends_with('|') || written.ends_with('_') && source.contains(".. target-notes::"));
+                if let Some((last_at, last)) = &before
+                    && at.start < last_at.end
+                    && !(shared && at == *last_at)
+                {
+                    wrong.push(format!("{} at {}..{} over {}, which ends at {}", name(kid), at.start, at.end, name(last), last_at.end));
+                }
+                if let Some(own) = own.filter(|own| at.start < own.start || own.end < at.end) {
+                    wrong.push(format!("{} at {}..{} out of {}..{}", name(kid), at.start, at.end, own.start, own.end));
+                }
+                before = Some((at, kid));
+            }
+            walk(source, positions, kid, own, wrong);
+        }
+    }
+}
+
+#[test]
+fn siblings_stand_in_order_inside_what_holds_them() -> TestResult {
+    // Every document this file reads, with what those of its kind are told by.
+    let mut read: Vec<(String, String)> = Vec::new();
+    let written = samples().chain(EDGES.iter().map(|&(source, _)| source)).chain(CUTS.iter().map(|&(source, _)| source));
+    read.extend(written.map(|source| (source.to_owned(), source.to_owned())));
+    for (name, source, _) in PLACES {
+        read.extend([(*source).to_owned(), source.trim_end().to_owned(), source.replace('\n', "\r\n")].map(|source| ((*name).to_owned(), source)));
+    }
+    for source in samples() {
+        read.extend(source.char_indices().map(|(at, _)| (source.to_owned(), source.get(..at).unwrap_or_default().to_owned())));
+        for (_, open, indent, _, after) in CONTAINERS {
+            read.extend(["", "zq\n\n"].map(|before| (source.to_owned(), contained(open, *indent, &format!("{before}{source}"), after))));
+        }
+    }
+    read.extend(DIRECTIVES.iter().flat_map(|(names, rest, _)| names.iter().map(move |name| ((*name).to_owned(), format!("zq\n\n.. {name}::{rest}\n\nzq\n")))));
+    read.extend(FORMS.iter().map(|(name, source, _)| ((*name).to_owned(), format!("zq\n\n{source}\n\nzq\n"))));
+    read.extend(inline_pages().into_iter().map(|(kind, page)| (kind.rsplit(", ").skip(1).collect::<Vec<_>>().join(", "), page.source)));
+    read.extend(literal_pages().into_iter().map(|(kind, page)| (kind.split(", ").take(2).collect::<Vec<_>>().join(", "), page.source)));
+    let mut unlike = Unlike::default();
+    for (kind, source) in read {
+        unlike.add(&kind, &source, &misplaced(&source, &page(&source)?));
+    }
+    for (kind, source, _) in INCLUDES {
+        unlike.add(kind, source, &misplaced(source, &serde_json::to_value(including(source)?.document())?));
+    }
+    unlike.judge(9000);
+    Ok(())
+}
+
+/// Rows drawn otherwise than written, by what they have in common, one of each shown.
+#[derive(Default)]
+struct Unlike {
+    rows: usize,
+    kinds: BTreeMap<String, (usize, String)>,
+}
+
+impl Unlike {
+    fn add(&mut self, kind: &str, source: &str, wrong: &[String]) {
+        self.rows += 1;
+        if !wrong.is_empty() {
+            self.kinds.entry(kind.to_owned()).or_insert_with(|| (0, format!("{source:?}\n    {}", wrong.join("\n    ")))).0 += 1;
+        }
+    }
+
+    fn check(&mut self, kind: &str, page: Written) -> TestResult {
+        let source = page.source;
+        let expected = stretches(&source, page.texts);
+        let found = stretches(&source, placed(&source, &serde_json::to_value(acdc_rst::parse(&source, None)?.document())?));
+        let shown = |texts: &[Spelled], others: &[Spelled]| texts.iter().filter(|text| !others.contains(text)).map(|(text, at)| format!("{text:?}@{}..{}", at.start, at.end)).collect::<Vec<_>>().join(" ");
+        let wrong = if found == expected { Vec::new() } else { vec![format!("written {}", shown(&expected, &found)), format!("drawn   {}", shown(&found, &expected))] };
+        self.add(kind, &source, &wrong);
+        Ok(())
+    }
+
+    fn judge(self, at_least: usize) {
+        assert!(self.rows >= at_least, "fixture control: {} rows", self.rows);
+        let wrong: usize = self.kinds.values().map(|(count, _)| count).sum();
+        let kinds: Vec<String> = self.kinds.iter().map(|(kind, (count, first))| format!("{count} x {kind}\n    {first}")).collect();
+        assert!(wrong == 0, "{wrong} of {} rows, {} kinds\n{}", self.rows, kinds.len(), kinds.join("\n"));
+    }
+}
+
+/// Each inline form around `word`: its name, its parts, and what it needs defined.
+fn forms(word: &str) -> Vec<(&'static str, Vec<Part>, Vec<Part>)> {
+    let around = |open: &str, close: &str| vec![mark(open), drawn(word), mark(close)];
+    vec![
+        ("plain words", vec![drawn(word)], vec![]),
+        ("emphasis", around("*", "*"), vec![]),
+        ("strong", around("**", "**"), vec![]),
+        ("literal", around("``", "``"), vec![]),
+        ("known role", around(":code:`", "`"), vec![]),
+        // Shown as they are written.
+        ("interpreted text", vec![drawn(&format!("`{word}`"))], vec![]),
+        ("unknown role", vec![drawn(&format!(":nosuch:`{word}`"))], vec![]),
+        ("unclosed mark", vec![drawn(&format!("*{word}"))], vec![]),
+        ("citation reference", vec![drawn("[CIT]_")], vec![drawn(&format!(".. [CIT] {word}"))]),
+        ("reference", around("`", "`_"), vec![mark(&format!(".. _{word}: http://q.r"))]),
+        ("target", around("_`", "`"), vec![]),
+        ("footnote reference", vec![mark("[1]_")], vec![mark(".. [1] "), drawn(word)]),
+        ("substitution", vec![Part::Stands("|s|".to_owned(), word.to_owned())], vec![mark(&format!(".. |s| replace:: {word}"))]),
+    ]
+}
+
+/// The lines around an inline form, by where a tab is in them.
+fn tabbed(form: &[Part]) -> Vec<(&'static str, Vec<Vec<Part>>)> {
+    let around = |before: &[Part], after: &[Part]| [before, form, after].concat();
+    vec![
+        ("no tab", vec![around(&[drawn("aa ")], &[drawn(" zz")])]),
+        ("a tab before", vec![around(&[drawn("aa"), Part::Tab], &[drawn(" zz")])]),
+        ("a tab before, a word between", vec![around(&[drawn("aa"), Part::Tab, drawn("bb ")], &[drawn(" zz")])]),
+        ("a tab after", vec![around(&[drawn("aa ")], &[Part::Tab, drawn("zz")])]),
+        ("a tab on both sides", vec![around(&[drawn("aa"), Part::Tab], &[Part::Tab, drawn("zz")])]),
+        ("a tab on the next line", vec![around(&[drawn("aa ")], &[drawn(" zz")]), vec![drawn("mm"), Part::Tab, drawn("nn")]]),
+        ("a tab on the line before", vec![vec![drawn("mm"), Part::Tab, drawn("nn")], around(&[drawn("aa ")], &[drawn(" zz")])]),
+    ]
+}
+
+const WORDS: &[&str] = &["one", "词语", "😀x"];
+
+#[test]
+fn every_inline_stands_where_it_is_written() -> TestResult {
+    let mut unlike = Unlike::default();
+    for (kind, page) in inline_pages() {
+        unlike.check(&kind, page)?;
+    }
+    unlike.judge(3000);
+    Ok(())
+}
+
+#[test]
+fn every_literal_stands_where_it_is_written() -> TestResult {
+    let mut unlike = Unlike::default();
+    for (kind, page) in literal_pages() {
+        unlike.check(&kind, page)?;
+    }
+    unlike.judge(600);
+    Ok(())
+}
+
+fn inline_pages() -> Vec<(String, Written)> {
+    let mut pages = Vec::new();
+    for word in WORDS {
+        for (form, parts, defined) in forms(word) {
+            for (tab, lines) in tabbed(&parts) {
+                for holder in HOLDERS.iter().filter(|holder| **holder != "title" || lines.len() == 1) {
+                    for tail in [false, true] {
+                        let mut lines = lines.clone();
+                        if tail {
+                            lines.extend([vec![], vec![drawn("tail")]]);
+                        }
+                        let defined = if defined.is_empty() { Vec::new() } else { vec![defined.clone()] };
+                        pages.push((format!("{tab}: {form}, {holder}"), held(holder, &lines, &defined)));
+                    }
+                }
+            }
+        }
+    }
+    pages
+}
+
+fn literal_pages() -> Vec<(String, Written)> {
+    let indented = |lines: &[Vec<Part>]| lines.iter().map(|line| if line.is_empty() { Vec::new() } else { [&[mark("   ")], line.as_slice()].concat() }).collect::<Vec<_>>();
+    let mut pages = Vec::new();
+    for word in WORDS {
+        let marked = vec![drawn("a "), mark("*"), drawn(word), mark("*"), drawn(" b")];
+        let bodies = |second: Vec<Part>| {
+            [
+                ("one line", vec![vec![drawn(word)]]),
+                ("two lines", vec![vec![drawn(word)], second.clone()]),
+                ("a blank line and a deeper one", vec![second, vec![], vec![drawn(&format!("  {word}"))], vec![drawn("last")]]),
+            ]
+        };
+        for (form, head, second) in [
+            ("::", vec![drawn("Say:"), mark(":")], vec![drawn("x = 1")]),
+            ("code", vec![mark(".. code:: python")], vec![drawn("x = 1")]),
+            ("code-block", vec![mark(".. code-block:: python")], vec![drawn("x = 1")]),
+            ("parsed-literal", vec![mark(".. parsed-literal::")], marked),
+        ] {
+            for (size, body) in bodies(second) {
+                for holder in HOLDERS.iter().filter(|holder| **holder != "title") {
+                    for tail in [0, 1, 2] {
+                        let mut lines = [vec![head.clone(), vec![]], indented(&body)].concat();
+                        for _ in 0..tail {
+                            lines.extend([vec![], vec![drawn("tail")]]);
+                        }
+                        pages.push((format!("{form}, {holder}, {size}, {tail} after it"), held(holder, &lines, &[])));
+                    }
+                }
+            }
+        }
+    }
+    pages
+}
+
 /// Texts the source does not spell in one stretch, with each piece and its place, read off the
 /// source by hand: an escaped blank is in no piece, a tab is a piece of its own.
 const CUTS: &[(&str, &str)] = &[
@@ -569,6 +1024,18 @@ fn coverage(source: &str) -> Result<(String, String), Box<dyn std::error::Error>
     Ok((written(|times| times == 0), written(|times| times > 1)))
 }
 
+fn contained(open: &str, indent: usize, body: &str, after: &str) -> String {
+    let mut source = open.to_owned();
+    for (index, line) in body.split_inclusive('\n').enumerate() {
+        let blanks = if index == 0 || line == "\n" { 0 } else { indent };
+        source.push_str(&" ".repeat(blanks));
+        source.push_str(line);
+    }
+    source.push('\n');
+    source.push_str(after);
+    source
+}
+
 /// Each construct first in each container and after a paragraph of it: what is written there is
 /// drawn once, or is markup by the tables above, which know nothing of the crate.
 #[test]
@@ -586,15 +1053,7 @@ fn a_container_shows_each_thing_written_in_it_once() -> TestResult {
             let markup = titled.filter(|_| *indent > 0).unwrap_or(markup);
             for before in ["", "zq\n\n"] {
                 rows += 1;
-                let body = format!("{before}{construct}");
-                let mut source = (*open).to_owned();
-                for (index, line) in body.split_inclusive('\n').enumerate() {
-                    let blanks = if index == 0 || line == "\n" { 0 } else { *indent };
-                    source.push_str(&" ".repeat(blanks));
-                    source.push_str(line);
-                }
-                source.push('\n');
-                source.push_str(after);
+                let source = contained(open, *indent, &format!("{before}{construct}"), after);
                 let (undrawn, twice) = coverage(&source)?;
                 let mut expected = vec![format!("{own}{markup}")];
                 if *container == "footnote body" {
@@ -786,6 +1245,248 @@ fn an_include_is_drawn_where_it_is_written() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{} of {} rows\n{}", wrong.len(), INCLUDES.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// Every directive a document can use here, by the reader's own list.
+fn directives() -> Vec<rstx::catalog::DirectiveInfo> {
+    let mut options = rstx::ParseOptions::default();
+    options.dialect = rstx::Dialect::SphinxSubset;
+    rstx::catalog::directives(&options, &rstx::Host::default())
+}
+
+/// What docutils, or Sphinx for its own markup, draws of a construct.
+#[derive(Clone, Copy)]
+enum Draws {
+    /// These words and pictures.
+    Words(&'static str),
+    /// A message with the source.
+    Source,
+    /// Nothing, for this reason.
+    Nothing(&'static str),
+}
+use Draws::{Nothing, Source, Words};
+
+/// Directives, what is written after the `::` of each, and what is drawn of it.
+const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
+    (&["attention", "caution", "danger", "error", "hint", "important", "note", "seealso", "tip", "warning"], " bo", Words("bo")),
+    (&["admonition", "sidebar", "topic"], " Ti\n\n   bo", Words("Tibo")),
+    (&["rubric", "centered"], " Ti", Words("Ti")),
+    (&["header", "footer"], " bo", Words("bo")),
+    // Docutils' `class`, which in Sphinx's markup is Python's.
+    (&["cssclass", "rst-class"], " big", Nothing("sets the class of the next block")),
+    (&["cssclass", "rst-class"], " big\n\n   bo", Words("bo")),
+    (&["code", "code-block", "sourcecode"], " python\n\n   bo", Words("bo")),
+    (&["code-block", "sourcecode"], " python\n   :caption: Ca\n\n   bo", Words("Cabo")),
+    (&["parsed-literal", "math", "compound", "epigraph", "highlights", "pull-quote", "container"], "\n\n   bo", Words("bo")),
+    (&["line-block"], "\n\n   bo\n   be", Words("bobe")),
+    (&["acks", "hlist"], "\n\n   * bo", Words("bo")),
+    (&["raw"], " html\n\n   <b>bo</b>", Words("<b>bo</b>")),
+    (&["image", "figure"], " i.png", Words("i.png")),
+    (&["image", "figure"], " i.png\n   :alt: Al", Words("Ali.png")),
+    (&["figure"], " i.png\n\n   Ca", Words("i.pngCa")),
+    (&["figure"], " i.png\n\n   Ca\n\n   Le", Words("i.pngCaLe")),
+    (&["table"], " Ca\n\n   ==  ==\n   c1  c2\n   ==  ==", Words("Cac1c2")),
+    (&["csv-table"], " Ca\n\n   c1,c2", Words("Cac1c2")),
+    (&["list-table"], " Ca\n\n   * - c1\n     - c2", Words("Cac1c2")),
+    (&["contents"], " Ti", Words("TiSe")),
+    (&["include"], " part.rst", Words("Partone.item")),
+    (&["literalinclude"], " code.py", Words("x=1y")),
+    (&["toctree"], "\n\n   ch", Words("ch")),
+    (&["glossary"], "\n\n   te\n      bo", Words("tebo")),
+    (&["productionlist"], "\n   te: bo", Words("te::=bo")),
+    (&["only"], " html\n\n   bo", Words("bo")),
+    (&["versionadded", "version-added"], " 1 bo", Words("Addedinversion1:bo")),
+    (&["versionchanged", "version-changed"], " 1 bo", Words("Changedinversion1:bo")),
+    (&["deprecated", "version-deprecated"], " 1 bo", Words("Deprecatedsinceversion1:bo")),
+    (&["versionremoved", "version-removed"], " 1 bo", Words("Removedinversion1:bo")),
+    (&["date"], "", Source),
+    (&["replace"], " bo", Source),
+    (&["unicode"], " 0x41", Source),
+    (&["default-role"], " emphasis", Nothing("names the role of text without one")),
+    (&["role"], " red", Nothing("makes a role")),
+    (&["title"], " Ti", Nothing("the document's title in its metadata")),
+    (&["meta"], "\n   :k: v", Nothing("metadata")),
+    (&["sectnum", "section-numbering"], "", Nothing("numbers the titles")),
+    (&["target-notes"], "", Nothing("notes for the links out of the document: there are none")),
+    (&["restructuredtext-test-directive"], "", Nothing("a message of a level that is not shown")),
+    (&["index"], " bo", Nothing("an entry of the index")),
+    (&["highlight"], " c", Nothing("the language of the code that follows")),
+    (&["tabularcolumns"], " |l|", Nothing("the columns of the next table in LaTeX")),
+    (&["program"], " p", Nothing("the program the options that follow are of")),
+    (&["codeauthor", "moduleauthor", "sectionauthor"], " Me", Nothing("shown with `show_authors` only")),
+    (&["module", "py:module", "js:module", "currentmodule", "py:currentmodule"], " m", Nothing("the module the objects that follow are of")),
+    (&["c:namespace", "c:namespace-push", "cpp:namespace", "cpp:namespace-push"], " m", Nothing("the scope of the objects that follow")),
+    (&["c:namespace-pop", "cpp:namespace-pop"], "", Nothing("the scope of the objects that follow")),
+    (&["describe", "object", "option", "cmdoption", "envvar", "confval"], " -x\n\n   bo", Words("-xbo")),
+    (&["function", "py:function", "method", "py:method", "js:function", "js:method"], " f(x)\n\n   bo", Words("f(x)bo")),
+    (&["attribute", "py:attribute", "data", "py:data", "js:attribute", "js:data"], " f\n\n   bo", Words("fbo")),
+    (&["decorator", "py:decorator", "decoratormethod", "py:decoratormethod"], " f\n\n   bo", Words("@fbo")),
+    (&["class", "py:class", "js:class"], " f(x)\n\n   bo", Words("classf(x)bo")),
+    (&["exception", "py:exception"], " f\n\n   bo", Words("exceptionfbo")),
+    (&["classmethod", "py:classmethod"], " f(x)\n\n   bo", Words("classmethodf(x)bo")),
+    (&["staticmethod", "py:staticmethod"], " f(x)\n\n   bo", Words("staticf(x)bo")),
+    (&["property", "py:property"], " f\n\n   bo", Words("propertyfbo")),
+    (&["type", "py:type"], " f\n\n   bo", Words("typefbo")),
+    (&["c:function", "c:member", "c:var", "cpp:function", "cpp:member", "cpp:var"], " int f\n\n   bo", Words("intfbo")),
+    (&["c:macro"], " f\n\n   bo", Words("fbo")),
+    (&["c:struct", "cpp:struct"], " f\n\n   bo", Words("structfbo")),
+    (&["c:union", "cpp:union"], " f\n\n   bo", Words("unionfbo")),
+    (&["c:enum", "cpp:enum"], " f\n\n   bo", Words("enumfbo")),
+    (&["cpp:enum-class"], " f\n\n   bo", Words("enumclassfbo")),
+    (&["cpp:enum-struct"], " f\n\n   bo", Words("enumstructfbo")),
+    (&["c:enumerator", "cpp:enumerator"], " f\n\n   bo", Words("enumeratorfbo")),
+    (&["c:type", "cpp:type"], " f\n\n   bo", Words("typefbo")),
+    (&["cpp:class"], " f\n\n   bo", Words("classfbo")),
+    (&["cpp:concept"], " template<typename T> f\n\n   bo", Words("template<typenameT>conceptfbo")),
+    (&["rst:directive"], " f\n\n   bo", Words("..f::bo")),
+    (&["rst:directive:option"], " f\n\n   bo", Words(":f:bo")),
+    (&["rst:role"], " f\n\n   bo", Words(":f:bo")),
+    // rstx's own, of no document.
+    (&["rstx-docstring"], "\n\n   bo", Words("bo")),
+];
+
+/// The other forms of a block in docutils' reference (docs/ref/rst/restructuredtext.rst).
+const FORMS: &[(&str, &str, Draws)] = &[
+    ("paragraph", "bo", Words("bo")),
+    ("section", "Ti\n--\n\nbo", Words("Tibo")),
+    ("transition", "----", Words("----")),
+    ("bullet list", "* bo\n\n  - be", Words("bobe")),
+    ("enumerated list", "1. bo\n2. be", Words("bobe")),
+    ("definition list", "te : ki\n   bo", Words("te:kibo")),
+    ("field list", ":fi: bo", Words("fibo")),
+    ("option list", "-a  bo", Words("-abo")),
+    ("literal block", "::\n\n   bo", Words("bo")),
+    ("quoted literal block", "::\n\n> bo", Words(">bo")),
+    ("line block", "| bo\n|   be", Words("bobe")),
+    ("block quote", "   bo\n\n   -- Me", Words("boMe")),
+    ("doctest block", ">>> bo\nbe", Words(">>>bobe")),
+    ("grid table", "+----+----+\n| c1 | c2 |\n+----+----+", Words("c1c2")),
+    ("simple table", "==  ==\nc1  c2\n==  ==", Words("c1c2")),
+    ("malformed table", "==  ==\nc1  c2\n==  =", Source),
+    ("footnote", ".. [1] bo", Words("[1]bo")),
+    ("citation", ".. [CIT] bo", Words("[CIT]bo")),
+    ("target", ".. _bo: http://q.r", Nothing("an address")),
+    ("internal target", ".. _bo:", Nothing("a name")),
+    ("anonymous target", "__ http://q.r", Nothing("an address")),
+    ("substitution definition", ".. |bo| replace:: be", Nothing("text for the references to it")),
+    ("comment", ".. bo be", Nothing("a comment")),
+    ("empty comment", "..", Nothing("a comment")),
+    ("unknown directive", ".. nosuch:: bo\n\n   be", Source),
+    ("unknown directive without content", ".. nosuch::", Source),
+    ("directive without its argument", ".. image::", Source),
+    ("directive with an unknown option", ".. image:: i.png\n   :bad: 1", Source),
+    ("directive without its content", ".. note::", Source),
+];
+
+/// Blocks that hold blocks: what is before the content, its indentation, and the words they add.
+const HOLDING: &[(&str, &str, usize, &str)] = &[
+    ("container", ".. container:: k\n\n   ", 3, ""),
+    ("compound", ".. compound::\n\n   ", 3, ""),
+    ("admonition", ".. admonition:: Ti\n\n   ", 3, "Ti"),
+    ("topic", ".. topic:: Ti\n\n   ", 3, "Ti"),
+    ("sidebar", ".. sidebar:: Ti\n\n   ", 3, "Ti"),
+    ("class", ".. rst-class:: k\n\n   ", 3, ""),
+    ("only", ".. only:: html\n\n   ", 3, ""),
+    ("note", ".. note::\n\n   ", 3, ""),
+    ("item", "* ", 2, ""),
+    ("quote", "   ", 3, ""),
+    ("field", ":fi: bo\n\n     ", 5, "fibo"),
+    ("definition", "te\n   ", 3, "te"),
+    ("figure's legend", ".. figure:: f.png\n\n   Ca\n\n   ", 3, "f.pngCa"),
+];
+
+/// Docutils takes a `topic` or a `sidebar` in none of these.
+const IN_THEM: &[&str] = &["image", "figure", "raw", "toctree", "math", "line-block", "csv-table"];
+
+/// The words and pictures of a page in the order it draws them, blanks left out.
+fn visible(node: &Value, out: &mut String) {
+    if let Some(text) = is_text(node) {
+        out.extend(text.chars().filter(|c| !c.is_whitespace()));
+        return;
+    }
+    match node {
+        Value::Array(nodes) => nodes.iter().for_each(|node| visible(node, out)),
+        Value::Object(fields) => {
+            const FIRST: &[&str] = &["title", "terms", "principal"];
+            FIRST.iter().filter_map(|&field| fields.get(field)).for_each(|node| visible(node, out));
+            fields.iter().filter(|(field, _)| !FIRST.contains(&field.as_str())).for_each(|(_, node)| visible(node, out));
+            if word(node, "name") == "image" {
+                out.push_str(node.get("source").map_or_default(|source| word(source, "value")));
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+/// What the page shows of `part`, written in it, in a file it includes, or in one that file does.
+fn shown_by(part: &str) -> Result<[String; 3], Box<dyn std::error::Error>> {
+    let part = format!("{part}\n");
+    let pages = [(part.as_str(), ""), (".. include:: one.rst\n", part.as_str()), (".. include:: one.rst\n", "zq\n\n.. include:: two.rst\n\nzq\n")];
+    let mut out = [const { String::new() }; 3];
+    for ((main, one), out) in pages.into_iter().zip(&mut out) {
+        let main = format!("zq\n\n{main}\nzq\n\nSe\n==\n\nzq\n");
+        let read = |path: &str| {
+            Ok(match path {
+                "doc/main.rst" => Some(main.clone()),
+                "doc/one.rst" => Some(one.to_owned()),
+                "doc/two.rst" => Some(part.clone()),
+                _ => file(path),
+            })
+        };
+        let parsed = acdc_rst::parse_with_reach(&main, Some(std::path::Path::new("doc/main.rst")), Some(&read))?.0;
+        let mut words = String::new();
+        visible(&serde_json::to_value(parsed.document())?, &mut words);
+        let around = words.strip_prefix("zq").and_then(|words| words.strip_suffix("zqSezq"));
+        *out = around.map_or_else(|| format!("(page) {words}"), str::to_owned);
+    }
+    let [direct, included, deep] = out;
+    // A `header` or a `footer` stands before all of its file.
+    let around = deep.strip_prefix("zq").and_then(|words| words.strip_suffix("zq")).or_else(|| deep.strip_suffix("zqzq"));
+    let deep = around.map_or_else(|| format!("(file) {deep}"), str::to_owned);
+    Ok([direct, included, deep])
+}
+
+/// A block is shown drawn or as its source, never as nothing, wherever it is written.
+#[test]
+fn what_is_shown_is_shown_from_an_included_file_too() -> TestResult {
+    let written = |name: &str, rest: &str| format!(".. {name}::{rest}");
+    // A row: its name, what holds it and that one's own words, the construct, what is drawn of it.
+    let mut rows: Vec<(String, &str, &str, String, Draws)> = Vec::new();
+    for &(names, rest, draws) in DIRECTIVES {
+        rows.extend(names.iter().map(|name| (format!("{name}{rest:?}"), "", "", written(name, rest), draws)));
+    }
+    rows.extend(FORMS.iter().map(|&(name, source, draws)| (name.to_owned(), "", "", source.to_owned(), draws)));
+    for (holder, open, indent, own) in HOLDING {
+        for name in IN_THEM {
+            for &(_, rest, draws) in DIRECTIVES.iter().filter(|(names, ..)| names.contains(name)) {
+                let body = written(name, rest).replace("\n   ", &format!("\n{}", " ".repeat(indent + 3)));
+                rows.push((format!("{name}{rest:?} in {holder}"), open, own, body, draws));
+            }
+        }
+    }
+    let covered: BTreeSet<&str> = DIRECTIVES.iter().flat_map(|(names, ..)| names.iter().copied()).collect();
+    let known: Vec<String> = directives().into_iter().map(|info| info.name).collect();
+    assert_eq!(known.iter().filter(|name| !covered.contains(name.as_str())).collect::<Vec<_>>(), Vec::<&String>::new(), "no row");
+    assert_eq!(covered.iter().filter(|name| !known.iter().any(|known| known == *name)).collect::<Vec<_>>(), Vec::<&&str>::new(), "not known");
+    let (mut wrong, count) = (Vec::new(), rows.len());
+    for (name, open, own, body, draws) in rows {
+        let texts = shown_by(&format!("{open}{body}"))?;
+        let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let (words, why) = match draws {
+            Words(words) => (words.to_owned(), ""),
+            Source => (bare(&body), ""),
+            Nothing(why) => (String::new(), why),
+        };
+        // What holds it and the construct, each as its words or as its source.
+        let shown: Vec<String> = [own.to_owned(), bare(open)].iter().flat_map(|own| [words.clone(), bare(&body)].map(|body| format!("{own}{body}"))).collect();
+        for (place, text) in ["written directly", "in an included file", "in a file that one includes"].iter().zip(texts) {
+            if !shown.contains(&text) {
+                wrong.push(format!("{name}, {place}\n  expected {:?} {why}\n  shown    {text:?}", format!("{own}{words}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong in {count} rows\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
 
