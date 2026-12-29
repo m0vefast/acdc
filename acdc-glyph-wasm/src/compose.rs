@@ -3639,7 +3639,7 @@ mod tests {
         let on_disk = Path::new(main).is_absolute();
         let files = if on_disk { Vec::new() } else { rst_table(&["FILES"])? };
         let read = |path: &str| {
-            if on_disk { fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) } else { files.iter().find(|row| row[0] == path).map(|row| row[1].clone()) }
+            Ok(if on_disk { fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) } else { files.iter().find(|row| row[0] == path).map(|row| row[1].clone()) })
         };
         compose(&ComposeInput { syntax: Syntax::Rst, source, file: Some(main), files: Some(&read), doc_key: key, base_tick: base, tick }, builder())
     }

@@ -772,7 +772,7 @@ const INCLUDES: &[(&str, &str, &str)] = &[
 ];
 
 fn including(source: &str) -> Result<acdc_parser::ParseResult, Box<dyn std::error::Error>> {
-    let read = |path: &str| if path == "doc/main.rst" { Some(source.to_owned()) } else { FILES.iter().find(|(name, _)| *name == path).map(|(_, text)| (*text).to_owned()) };
+    let read = |path: &str| Ok(if path == "doc/main.rst" { Some(source.to_owned()) } else { file(path) });
     Ok(acdc_rst::parse_with_reach(source, Some(std::path::Path::new("doc/main.rst")), Some(&read))?.0)
 }
 
@@ -860,18 +860,37 @@ fn every_file_an_include_needs_is_asked_for() -> TestResult {
         ("none\n", &[]),
     ];
     for (source, expected) in rows {
-        let asked = std::cell::RefCell::new(Vec::new());
+        // A file is read once it was asked for: the page is made when no other is needed.
+        let known = std::cell::RefCell::new(Vec::new());
         let read = |path: &str| {
-            asked.borrow_mut().push(path.to_owned());
-            FILES.iter().find(|(name, _)| *name == path).map(|(_, text)| (*text).to_owned())
+            let new = !known.borrow().iter().any(|name| name == path);
+            if new {
+                known.borrow_mut().push(path.to_owned());
+                return Err(acdc_rst::NotRead);
+            }
+            Ok(file(path))
         };
-        let file = std::path::Path::new("doc/main.rst");
-        let _ = acdc_rst::parse_with_reach(source, Some(file), Some(&read))?;
-        assert_eq!(asked.take(), *expected, "{source}");
-        acdc_rst::ask_for_files(source, Some(file), &read)?;
-        assert_eq!(asked.take(), *expected, "{source}");
+        let parse = || acdc_rst::parse_with_reach(source, Some(std::path::Path::new("doc/main.rst")), Some(&read));
+        loop {
+            let before = known.borrow().len();
+            let parsed = parse();
+            if known.borrow().len() == before {
+                assert!(parsed.is_ok(), "{source}");
+                break;
+            }
+            assert!(matches!(parsed, Err(acdc_rst::Error::NotRead(_))), "{source}: made without {:?}", known.borrow());
+        }
+        let mut asked = known.take();
+        asked.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(asked, expected, "{source}");
     }
     Ok(())
+}
+
+fn file(path: &str) -> Option<String> {
+    FILES.iter().find(|(name, _)| *name == path).map(|(_, text)| (*text).to_owned())
 }
 
 #[test]

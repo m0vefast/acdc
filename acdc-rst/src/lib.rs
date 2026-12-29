@@ -14,7 +14,7 @@ use std::path::Path;
 use acdc_parser::{Anchor, Location, ParseResult, Position, TreeText};
 use rstx::{AttrValue, NodeId, NodeKind};
 
-pub use crate::includes::ReadFile;
+pub use crate::includes::{NotRead, ReadFile};
 use crate::includes::{Files, Include};
 use crate::places::Places;
 pub use crate::reach::{Mark, Reach};
@@ -29,6 +29,9 @@ pub enum Error {
     /// acdc's tree refuses an attribute.
     #[error(transparent)]
     Attribute(#[from] acdc_parser::ReservedAttribute),
+    /// It reads on once the file is read.
+    #[error(transparent)]
+    NotRead(#[from] NotRead),
 }
 
 /// Read reStructuredText as acdc's document, placed as the text of `file`.
@@ -47,7 +50,7 @@ pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
 ///
 /// # Errors
 ///
-/// Those of [`parse`].
+/// Those of [`parse`], and [`NotRead`] once `read` was asked for every file that could be told.
 pub fn parse_with_reach(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<(ParseResult, Reach), Error> {
     let tree = tree(source, file, read)?;
     let (mut reach, mut includes) = (Reach::default(), Vec::new());
@@ -60,22 +63,9 @@ pub fn parse_with_reach(source: &str, file: Option<&Path>, read: Option<ReadFile
     Ok((parsed.with_include_directives(includes), reach))
 }
 
-/// Ask `read` for every file [`parse_with_reach`] would, and make nothing of them.
-///
-/// # Errors
-///
-/// Those of [`parse`].
-pub fn ask_for_files(source: &str, file: Option<&Path>, read: ReadFile<'_>) -> Result<(), Error> {
-    let name = b"include";
-    if source.as_bytes().windows(name.len()).any(|bytes| bytes.eq_ignore_ascii_case(name)) {
-        tree(source, file, Some(read))?;
-    }
-    Ok(())
-}
-
-fn tree(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<rstx::Document, rstx::InputError> {
+fn tree(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<rstx::Document, Error> {
     let mut options = options();
-    let files = read.map(Files);
+    let files = read.map(|read| Files { read, waits: Cell::new(false) });
     let mut host = rstx::Host::default();
     if let Some(files) = &files {
         options.file_insertion_enabled = true;
@@ -84,7 +74,11 @@ fn tree(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result
     if let Some(file) = file {
         options.source_name = file.to_string_lossy().into_owned();
     }
-    rstx::parse_with(source, &options, &host)
+    let tree = rstx::parse_with(source, &options, &host)?;
+    if files.as_ref().is_some_and(|files| files.waits.get()) {
+        return Err(NotRead.into());
+    }
+    Ok(tree)
 }
 
 /// How every document is read. Nothing in a file says whether it is Sphinx's, so all are read with

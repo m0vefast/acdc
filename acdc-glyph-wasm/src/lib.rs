@@ -1448,19 +1448,13 @@ pub fn compose_rst_document(source: &str, file: Option<String>, resolver: Option
     compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), files, doc_key, base_tick, tick }, options_builder(None))
 }
 
-/// What `resolver` gives for a path: a file's text, or null.
-fn js_file(resolver: js_sys::Function) -> impl Fn(&str) -> Option<String> {
-    move |path| resolver.call1(&JsValue::NULL, &JsValue::from_str(path)).ok()?.as_string()
-}
-
-/// `include_directives` of reStructuredText: calls `resolver` for each file a compose reads.
-/// Returns `{ ok: true }` or `{ ok: false, error }`.
-#[wasm_bindgen]
-pub fn rst_include_files(source: &str, file: &str, resolver: js_sys::Function) -> Result<JsValue, JsValue> {
-    ensure_panic_hook();
-    match acdc_rst::ask_for_files(source, Some(Path::new(file)), &js_file(resolver)) {
-        Ok(()) => to_js(&serde_json::json!({ "ok": true })),
-        Err(e) => err_envelope(e),
+/// What `resolver` gives for a path: a file's text, null when there is none, or undefined when it
+/// is not read yet, which ends the parse with an error once every such file was asked for.
+fn js_file(resolver: js_sys::Function) -> impl Fn(&str) -> Result<Option<String>, acdc_rst::NotRead> {
+    move |path| match resolver.call1(&JsValue::NULL, &JsValue::from_str(path)) {
+        Ok(text) if text.is_undefined() => Err(acdc_rst::NotRead),
+        Ok(text) => Ok(text.as_string()),
+        Err(_) => Ok(None),
     }
 }
 

@@ -1,6 +1,7 @@
 //! What `include` brings in. rstx gives all of it the place of the directive in the document's own
 //! text and says nothing of where it stands in its file.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
@@ -13,10 +14,18 @@ use crate::inlines::Run;
 use crate::places::directive_name;
 use crate::{Error, Reader};
 
-/// The text of the file at a path, if it can be read.
-pub type ReadFile<'f> = &'f dyn Fn(&str) -> Option<String>;
+/// The text of the file at a path; none when it cannot be read.
+pub type ReadFile<'f> = &'f dyn Fn(&str) -> Result<Option<String>, NotRead>;
 
-pub(crate) struct Files<'f>(pub(crate) ReadFile<'f>);
+/// Nobody has looked for the file yet.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("a file it includes is not read yet")]
+pub struct NotRead;
+
+pub(crate) struct Files<'f> {
+    pub(crate) read: ReadFile<'f>,
+    pub(crate) waits: Cell<bool>,
+}
 
 impl FileResolver for Files<'_> {
     fn read(&self, request: &FileRequest<'_>) -> Result<Vec<u8>, FileError> {
@@ -25,7 +34,11 @@ impl FileResolver for Files<'_> {
         }
         let path = normalize_lexical(Path::new(request.path));
         let path = path.to_string_lossy();
-        (self.0)(&path).map(String::into_bytes).ok_or_else(|| FileError::Other(format!("Cannot be read: {path}")))
+        let text = (self.read)(&path).unwrap_or_else(|NotRead| {
+            self.waits.set(true);
+            None
+        });
+        text.map(String::into_bytes).ok_or_else(|| FileError::Other(format!("Cannot be read: {path}")))
     }
 }
 
