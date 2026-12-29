@@ -1,7 +1,7 @@
 //! Where each block is written, and which of those bytes are its own markup. Nothing else decides
 //! where a block's markup ends and its content begins.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use rstx::{NodeId, NodeKind};
@@ -114,6 +114,34 @@ impl Reader<'_, '_> {
             self.place_cells(table, &mut places);
         }
         places
+    }
+
+    /// The places of the notes `target-notes` makes, and of all they hold.
+    pub(crate) fn made(&self, order: &[NodeId]) -> HashMap<NodeId, Range<usize>> {
+        let is_made = |id: NodeId| self.kind(id) == NodeKind::Footnote && self.list(id, "names").iter().any(|name| name.starts_with("TARGET_NOTE: "));
+        let mut made: HashMap<NodeId, Range<usize>> = HashMap::new();
+        for &id in order {
+            let Some(parent) = self.tree.get(id).and_then(rstx::Node::parent) else { continue };
+            let at = if let Some(at) = made.get(&parent) {
+                Some(at.clone())
+            } else if is_made(id) {
+                let before = self.tree.children(parent).take_while(|&child| child != id).filter(|&child| !is_made(child)).last();
+                self.after_directive(before.map_or_else(|| self.extent(parent).start, |before| self.extent(before).end), "target-notes")
+            } else {
+                None
+            };
+            made.extend(at.map(|at| (id, at)));
+        }
+        made
+    }
+
+    /// The empty place after the first directive `name` from `from` on and its options.
+    fn after_directive(&self, from: usize, name: &str) -> Option<Range<usize>> {
+        let mut lines = (self.line_of(from)..self.lines.len()).map(|index| self.line(index));
+        let opens = |line: &Range<usize>| directive_name(self.slice(self.trimmed(line.start.max(from).min(line.end)..line.end))).is_some_and(|written| written.eq_ignore_ascii_case(name));
+        let first = lines.find(opens)?;
+        let end = lines.take_while(|line| !self.is_blank(line.clone())).last().map_or(first.end, |last| last.end);
+        Some(end..end)
     }
 
     /// The places of the cells of `table`, to all of which rstx gives the table's own: what is

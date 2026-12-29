@@ -88,6 +88,11 @@ const KINDS: &[(&str, &str, &str)] = &[
         r#"paragraph("a " footnote1("one " emphasis("x")) " b " footnote2("two " footnote1()) " c " footnote1())"#,
     ),
     (
+        "footnotes the page would number otherwise",
+        "a [2]_ b [1]_ c [3]_\n\n.. [1] one\n.. [2] two\n.. [3] three\n",
+        r#"paragraph("a " anchor[footnote-reference-1] link[#footnote-2]("[2]") " b " footnote1("one") " c " anchor[footnote-reference-3] link[#footnote-3]("[3]")) dlist(term[footnote-2]("[2]") def("two")) dlist(term[footnote-3]("[3]") def("three"))"#,
+    ),
+    (
         "footnotes the text does not refer to",
         "a\n\n.. [1] never [2]_\n.. [2] in a note\n",
         r#"paragraph("a") dlist(term[footnote-1]("[1]") def("never " anchor[footnote-reference-1] link[#footnote-2]("[2]"))) dlist(term[footnote-2]("[2]") def("in a note"))"#,
@@ -183,6 +188,7 @@ const MARKUP: &[(&str, &str)] = &[
     ("simple table", "====================**=========="),
     ("grid table", "+---+---------+||||||+---+---------+|:|||||||+---+---------+"),
     ("footnotes", "[1]_[#]_[1]_..[1]**..[#][1]_"),
+    ("footnotes the page would number otherwise", "_[1]__..[1]...."),
     ("footnotes the text does not refer to", ".._.."),
     ("footnotes acdc's own model does not hold", "__....*"),
     ("* a\n\n  .. nosuch:: x\n\n     y\n\n* .. nosuch:: z\n", "**"),
@@ -209,6 +215,7 @@ const EDGES: &[(&str, &str)] = &[
     ("a\n\n   b\n\n   -- Me\n\n   c\n\n   -- You\n      two\n\n   d\n", "----"),
     (".. epigraph::\n\n   b\n\n   -- Me\n\n   c\n", "..epigraph::--"),
     ("a p_ b\n\n.. _p: http://q.r\n\n.. target-notes::\n", ".._p:http://q.r"),
+    ("a p_ b\n\n.. _p: http://q.r\n\n.. target-notes::\n   :class: k\n", ".._p:http://q.r"),
     (NOTES_OF_LATER_LINKS, "--.._p:http://q.r"),
     // What a cell does not draw cannot be told from its neighbours: the table is drawn as source.
     ("+----+---+\n| `a | c |\n| b` | d |\n+----+---+\n", ""),

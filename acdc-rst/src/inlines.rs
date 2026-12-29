@@ -112,6 +112,8 @@ impl<'a> Reader<'a, '_> {
                 out.extend(self.inlines(id, run));
                 return out;
             }
+            // No role holds blanks alone: `target-notes` made it, between a link and its note.
+            NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
             // Messages stand beside the markup they are about; a generated number is not written.
             NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
             _ => return self.written(self.span(id), run),
@@ -146,9 +148,9 @@ impl<'a> Reader<'a, '_> {
             out.push(link(self.text.keep(&format!("#{to}")), vec![self.label(&label, place)], at));
             return out;
         };
-        let first = !run.note && !self.referred.borrow().contains_key(&number);
+        let first = !run.note && !self.referred.borrow().iter().any(|&(met, _)| met == number);
         if first {
-            self.referred.borrow_mut().insert(number, place);
+            self.referred.borrow_mut().push((number, place));
         }
         let footnote = if first { Footnote::new(self.note_text(note), number, at) } else { Footnote::reference(None, number, at) };
         vec![InlineNode::Macro(InlineMacro::Footnote(footnote))]

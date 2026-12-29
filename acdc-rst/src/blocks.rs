@@ -1,5 +1,6 @@
 //! Blocks, and the source shown for what is not drawn.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use acdc_parser::{
@@ -51,13 +52,14 @@ pub(crate) fn variant(kind: NodeKind) -> Option<AdmonitionVariant> {
 
 impl<'a> Reader<'a, '_> {
     pub(crate) fn document(mut self) -> Result<Document<'a>, Error> {
-        let document = self.page()?;
-        let referred = self.referred.take();
-        let held = self.notes.len();
-        self.notes.retain(|_, (number, _)| referred.contains_key(number));
-        // The page knows a note by the reference that carries its text: one without is drawn where
-        // it is written.
-        if self.notes.len() < held { self.page() } else { Ok(document) }
+        loop {
+            let document = self.page()?;
+            // The page knows a note by the reference that carries its text.
+            let referred = self.referred.take();
+            if !self.keep_notes_in_turn(referred.into_iter().map(|(number, _)| number)) {
+                return Ok(document);
+            }
+        }
     }
 
     fn page(&self) -> Result<Document<'a>, Error> {
@@ -79,7 +81,7 @@ impl<'a> Reader<'a, '_> {
         notes.sort_unstable();
         notes.dedup();
         // A note is registered where the reference that carries its text stands, as AsciiDoc's are.
-        let referred = self.referred.borrow();
+        let referred: HashMap<u32, Range<usize>> = self.referred.borrow().iter().cloned().collect();
         document.set_footnotes(notes.into_iter().filter_map(|(number, id)| Some(FootnoteDefinition::new(self.note_text(id), number, self.at(referred.get(&number)?.clone())))));
         document.set_location(self.at(self.trimmed(start..self.source.len())));
         Ok(document)

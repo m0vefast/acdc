@@ -86,11 +86,15 @@ struct Reader<'a, 'd> {
     /// The line last asked for: the next one asked for is most often the same or the one after.
     last_line: Cell<usize>,
     places: Places,
+    /// Where the notes `target-notes` makes stand, and all they hold: after the directive. rstx
+    /// gives them the place of the link each is about.
+    made: HashMap<NodeId, Range<usize>>,
     substitutions: Vec<Range<usize>>,
     /// The footnotes acdc's own model holds, by id.
     notes: HashMap<&'d str, (u32, NodeId)>,
-    /// Those a reference drawn so far carries the text of, with where that reference stands.
-    referred: RefCell<HashMap<u32, Range<usize>>>,
+    /// Those a reference drawn so far carries the text of, with where that reference stands, in
+    /// the order drawn.
+    referred: RefCell<Vec<(u32, Range<usize>)>>,
     /// A table cell holds something the page would not show.
     lost: Cell<bool>,
 }
@@ -116,6 +120,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             lines,
             last_line: Cell::default(),
             places: Places::default(),
+            made: HashMap::new(),
             substitutions: Vec::new(),
             notes: HashMap::new(),
             referred: RefCell::default(),
@@ -134,6 +139,10 @@ impl<'a, 'd> Reader<'a, 'd> {
             next += 1;
         }
         self.places = self.places(&order);
+        self.made = self.made(&order);
+        if !self.made.is_empty() {
+            self.places = self.places(&order);
+        }
         let mut numbers = HashSet::new();
         for &id in &order {
             let kind = self.kind(id);
@@ -146,11 +155,27 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
         }
         // Without those nothing refers to, which `document` would draw the whole page to find.
-        let bodies: HashSet<NodeId> = self.notes.values().map(|&(_, id)| id).collect();
-        let in_a_note = |id: NodeId| std::iter::successors(Some(id), |&id| self.tree.get(id)?.parent()).any(|id| bodies.contains(&id));
-        let referring = order.iter().copied().filter(|&id| self.kind(id) == NodeKind::FootnoteReference && !in_a_note(id));
-        let referred: HashSet<u32> = referring.filter_map(|id| Some(self.notes.get(self.word(id, "refid")?)?.0)).collect();
-        self.notes.retain(|_, (number, _)| referred.contains(number));
+        let mut referring: Vec<NodeId> = order.iter().copied().filter(|&id| self.kind(id) == NodeKind::FootnoteReference).collect();
+        referring.sort_by_key(|&id| self.span(id).start);
+        loop {
+            let bodies: HashSet<NodeId> = self.notes.values().map(|&(_, id)| id).collect();
+            let in_a_note = |id: NodeId| std::iter::successors(Some(id), |&id| self.tree.get(id)?.parent()).any(|id| bodies.contains(&id));
+            let referred: Vec<u32> = referring.iter().filter(|&&id| !in_a_note(id)).filter_map(|&id| Some(self.notes.get(self.word(id, "refid")?)?.0)).collect();
+            if !self.keep_notes_in_turn(referred) {
+                break;
+            }
+        }
+    }
+
+    /// Keep of the model's footnotes those the page numbers as their labels do: it counts them in
+    /// the order they are first referred to, `referred`, from 1. Whether any went, which is drawn
+    /// where it is written then, its label with it.
+    fn keep_notes_in_turn(&mut self, referred: impl IntoIterator<Item = u32>) -> bool {
+        let held = self.notes.len();
+        let mut met = HashSet::new();
+        let last = referred.into_iter().filter(|&number| met.insert(number)).fold(0, |last, number| if number == last + 1 { number } else { last });
+        self.notes.retain(|_, (number, _)| *number <= last);
+        self.notes.len() < held
     }
 
     /// The number of a footnote acdc's model holds: a numbered one whose body is one paragraph and
@@ -179,6 +204,9 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     fn span(&self, id: NodeId) -> Range<usize> {
+        if let Some(at) = self.made.get(&id) {
+            return at.clone();
+        }
         let span = self.tree.get(id).map_or_default(rstx::Node::span);
         if self.source.get(span.start..span.end).is_some() { span.start..span.end } else { 0..0 }
     }
