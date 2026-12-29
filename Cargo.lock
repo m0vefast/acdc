@@ -4629,6 +4629,7 @@ checksum = "5411a14940345ca00223ced66d03542697509b255ca2ffbd05af39108ffcaa94"
 dependencies = [
  "rstx-core",
  "rstx-render",
+ "rstx-sphinx",
 ]
 
 [[package]]
@@ -4642,6 +4643,15 @@ name = "rstx-render"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8164f65471d73de3e0a38621e7cd667e5254ac9a9bbb62d650dc6ef9d6ade416"
+dependencies = [
+ "rstx-core",
+]
+
+[[package]]
+name = "rstx-sphinx"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95964c7c488e1215d0b9d06d4f94133a1e13333d23904ebb279ec670e68a971b"
 dependencies = [
  "rstx-core",
 ]

@@ -96,13 +96,17 @@ impl Reader<'_, '_> {
             NodeKind::Reference => {
                 self.word(id, "refuri").hash(&mut what);
                 self.word(id, "refid").hash(&mut what);
+                // `ref` and `doc` show the title of what they name.
+                if self.slice(self.span(id)).starts_with(':') {
+                    self.text_of(id).hash(&mut what);
+                }
             }
             _ => {
                 self.list(id, "ids").hash(&mut what);
                 if kind == NodeKind::FootnoteReference {
                     self.word(id, "refid").hash(&mut what);
                 } else if kind == NodeKind::LiteralBlock {
-                    self.list(id, "classes").hash(&mut what);
+                    self.word(id, "language").hash(&mut what);
                 }
             }
         }

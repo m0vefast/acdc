@@ -4009,7 +4009,10 @@ mod tests {
         }
     }
 
-    const RST_EDITS: [&str; 21] = [
+    const RST_EDITS: [&str; 24] = [
+        "sphinx directive",
+        "sphinx role",
+        "label",
         "letter",
         "letter anywhere",
         "replaced character",
@@ -4112,6 +4115,12 @@ mod tests {
                 None => out.insert_str(any.start, "\n=====  =====\na      b\n=====  =====\n\n"),
             },
             "directive" => out.insert_str(written.start, [".. note::\n", ".. class:: glyph\n\n", ".. sectnum::\n\n", ".. contents::\n\n", ".. code:: python\n\n", ".. image:: a.png\n", ".. note:: "][rng.next(7)]),
+            "sphinx directive" => out.insert_str(
+                written.start,
+                [".. function:: glyph\n\n", ".. versionadded:: 1 ", ".. highlight:: c\n\n", ".. currentmodule:: glyph\n\n", ".. code-block:: c\n\n", ".. only:: html\n\n", ".. default-domain:: c\n\n", ".. seealso:: "][rng.next(8)],
+            ),
+            "sphinx role" => out.insert_str(words.clone().unwrap_or(written.clone()).end, [" :func:`glyph`", " :ref:`glyph`", " :kbd:`C+x`", " :doc:`a`"][rng.next(4)]),
+            "label" => define(rng, &mut out, ".. _", "\n.. _glyph:\n\nA title\n=======\n", " :ref:`glyph`"),
             "comment" => match pick(rng, &|k| text[lines[k].clone()].starts_with(".. ")) {
                 Some(line) if choice < 2 => out.replace_range(line.start..line.start + 3, ""),
                 _ => out.insert_str(written.start, ["..\n", ".. "][rng.next(2)]),
@@ -4209,7 +4218,7 @@ mod tests {
     /// unit again.
     #[test]
     fn rst_an_edit_composes_the_whole_only_when_it_reaches_another_block() -> TestResult {
-        let base = "Opening words.\n\nOne\n===\n\nA para with bold **words** here.\n\nSee far_ and |sub| and note [#]_ and anon__ and `role`.\n\nAlso `inline <http://a.b/c>`_ and `apart <http://a.b/d>`__ there.\n\n* first item\n* second item\n\nCode follows::\n\n  code line\n\n+----+----+\n| c1 | c2 |\n+----+----+\n\nTwo\n===\n\n.. _far: http://a.b/far\n\n.. |sub| replace:: filled\n\n.. [#] The note.\n\n__ http://a.b/anon\n\nLast words.\n";
+        let base = "Opening words.\n\nOne\n===\n\nA para with bold **words** here.\n\nSee far_ and |sub| and note [#]_ and anon__ and `role`.\n\nAlso `inline <http://a.b/c>`_ and `apart <http://a.b/d>`__ there.\n\n* first item\n* second item\n\nCode follows::\n\n  code line\n\n+----+----+\n| c1 | c2 |\n+----+----+\n\nTwo\n===\n\n.. _far: http://a.b/far\n\n.. |sub| replace:: filled\n\n.. [#] The note.\n\n__ http://a.b/anon\n\n.. function:: zap(a)\n\n   Zaps.\n\n.. versionadded:: 1.5 New words.\n\n.. _lab:\n\nTitled\n======\n\nBy :ref:`lab` and :func:`zap` and :kbd:`Q+W`.\n\n.. highlight:: c\n\n.. code-block::\n\n   int i;\n\nLast words.\n";
         // (text, what is typed in its place, composed whole)
         let cases = [
             ("A para with", "A parax with", false),
@@ -4234,6 +4243,13 @@ mod tests {
             ("A para with", ".. default-role:: strong\n\nA para with", true),
             ("Two\n===", "Two\n---", true),
             ("One\n===", "Onex\n====", true),
+            ("Zaps.", "Zapsx.", false),
+            ("New words.", "New wordsx.", false),
+            ("Q+W", "Q+Wx", false),
+            ("int i;", "int ix;", false),
+            ("zap(a)", "zapx(a)", true),
+            ("Titled\n======", "Titledx\n=======", true),
+            ("highlight:: c", "highlight:: cpp", true),
         ];
         let mut wrong = Vec::new();
         for (n, (from, to, whole)) in cases.into_iter().enumerate() {

@@ -1,5 +1,6 @@
 //! Inline markup, and the bytes that spell each text.
 
+use std::iter::successors;
 use std::ops::Range;
 
 use acdc_parser::{
@@ -53,6 +54,13 @@ fn opening(kind: NodeKind, markup: &str) -> usize {
     [mark, "`", "|"].iter().find(|mark| markup.starts_with(**mark)).map_or(0, |mark| mark.len())
 }
 
+/// What stands between the backticks of the role written as `markup`, before or after its name.
+fn role_content(markup: &str) -> Option<Range<usize>> {
+    let (first, last) = (markup.find('`')?, markup.rfind('`')?);
+    let role = first > 1 && markup.starts_with(':') && markup.ends_with('`') || first == 0 && markup.ends_with(':') && last + 1 < markup.len();
+    (role && first < last).then_some(first + 1..last)
+}
+
 fn link<'a>(to: &'a str, text: Inlines<'a>, at: Location) -> InlineNode<'a> {
     InlineNode::Macro(InlineMacro::Link(Box::new(Link::new(Source::Url(SourceUrl::new(to)), at).with_text(text))))
 }
@@ -101,12 +109,21 @@ impl<'a> Reader<'a, '_> {
             NodeKind::Emphasis => InlineNode::ItalicText(Italic::new(self.inlines(id, run), form, at)),
             NodeKind::Strong => InlineNode::BoldText(Bold::new(self.inlines(id, run), form, at)),
             NodeKind::Literal => InlineNode::MonospaceText(Monospace::new(self.inlines(id, run), form, at)),
+            NodeKind::LiteralStrong => InlineNode::MonospaceText(Monospace::new(vec![InlineNode::BoldText(Bold::new(self.inlines(id, run), form.clone(), at.clone()))], form, at)),
+            NodeKind::LiteralEmphasis => InlineNode::MonospaceText(Monospace::new(vec![InlineNode::ItalicText(Italic::new(self.inlines(id, run), form.clone(), at.clone()))], form, at)),
+            // The text of a cross-reference: `ref`, `doc`, `term`, `download`.
+            NodeKind::DownloadReference => return self.inlines(id, run),
+            NodeKind::Inline if self.has_class(id, |class| class == "xref" || class == "std") => return self.inlines(id, run),
+            NodeKind::Inline if self.is_label(id) => return self.nodes(&self.text_of(id), None, self.note_head(id), run),
+            // What a role enters in the index: its text stands beside it.
+            NodeKind::Index => return Vec::new(),
             NodeKind::Reference => match self.target(id) {
                 Some(to) => link(to, self.inlines(id, run), at),
                 None => return self.inlines(id, run),
             },
             NodeKind::FootnoteReference => return self.footnote_reference(id, run, place),
             NodeKind::Image => InlineNode::Macro(InlineMacro::Image(Box::new(self.inline_image(id, at, run)))),
+            NodeKind::Target if self.slice(self.span(id)).starts_with(':') => return Vec::new(),
             NodeKind::Target => {
                 let mut out = self.anchors(self.list(id, "ids"), &place);
                 out.extend(self.inlines(id, run));
@@ -187,13 +204,26 @@ impl<'a> Reader<'a, '_> {
         if run.stands.is_some() {
             return self.nodes(text, None, span, run);
         }
+        let written = self.slice(span.clone());
+        if text.is_empty() {
+            // `|version|`, which only a `conf.py` tells.
+            return if written.starts_with('|') { self.written(span, run) } else { Vec::new() };
+        }
+        if let Some(content) = role_content(written).filter(|_| written != text) {
+            let content = span.start + content.start..span.start + content.end;
+            return self.nodes(text, self.in_role(id, text, &content, run), span, run);
+        }
         let parent = node.and_then(rstx::Node::parent);
         let kind = parent.map_or(NodeKind::Generic, |parent| self.kind(parent));
         let shared = parent.is_some_and(|parent| self.span(parent) == span);
         let within = match &run.within {
             Some(within) if shared => within.clone(),
             _ if shared && !matches!(kind, NodeKind::Paragraph | NodeKind::Problematic) => span.start + opening(kind, self.slice(span.clone()))..span.end,
-            _ => span.clone(),
+            // rstx looks for the first text of a version note from the directive's name on.
+            _ => match parent.and_then(|parent| self.tree.children(parent).next()).filter(|&first| self.is_label(first)) {
+                Some(label) => span.start.max(self.note_head(label).end).min(span.end)..span.end,
+                None => span.clone(),
+            },
         };
         let escapes = !matches!(kind, NodeKind::Literal | NodeKind::Problematic);
         let pieces = |escapes| {
@@ -201,6 +231,67 @@ impl<'a> Reader<'a, '_> {
             self.lines_from(text, first, run.column, escapes)
         };
         self.nodes(text, pieces(escapes).or_else(|| pieces(false)), span, run)
+    }
+
+    fn has_class(&self, id: NodeId, wanted: impl Fn(&str) -> bool) -> bool {
+        self.list(id, "classes").iter().any(|class| wanted(class))
+    }
+
+    /// Whether `id` is the "Added in version …:" that rstx writes before the text of such a note.
+    pub(crate) fn is_label(&self, id: NodeId) -> bool {
+        self.kind(id) == NodeKind::Inline && self.has_class(id, |class| class == "versionmodified")
+    }
+
+    /// The directive and version of the note the label `id` opens.
+    fn note_head(&self, id: NodeId) -> Range<usize> {
+        let note = successors(Some(id), |&id| self.tree.get(id)?.parent()).find(|&id| self.kind(id) == NodeKind::VersionModified);
+        note.map_or_else(|| self.span(id), |note| self.markup(note)[0].clone())
+    }
+
+    /// Where `text`, the node `id`, is written in `content`, what stands between its role's
+    /// backticks. rstx gives every text of a role the place of all of it.
+    fn in_role(&self, id: NodeId, text: &str, content: &Range<usize>, run: &Run) -> Option<Vec<Piece>> {
+        let span = self.span(id);
+        let same = |&id: &NodeId| self.span(id) == span;
+        let outer = successors(Some(id), |&id| self.tree.get(id)?.parent()).take_while(same).last()?;
+        let first = successors(Some(outer), |&id| self.tree.get(id)?.prev_sibling()).take_while(same).last()?;
+        let mut texts = Vec::new();
+        successors(Some(first), |&id| self.tree.get(id)?.next_sibling()).take_while(same).for_each(|part| self.texts(part, &mut texts));
+        if texts.len() == 1 {
+            // Its title, or the end of its target, to which a function's role adds `()`.
+            let written = self.slice(content.clone());
+            let own = text.strip_suffix("()").filter(|_| !written.ends_with("()")).unwrap_or(text);
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let title = |at: &Range<usize>| !word(self.slice(at.end..content.end).chars().next());
+            let target = |at: &Range<usize>| at.end == content.end && !word(self.slice(content.start..at.start).chars().next_back());
+            let read = |at: usize, whole: &dyn Fn(&Range<usize>) -> bool| {
+                let pieces = self.lines_from(own, self.spell(own.split('\n').next()?, at, true)?, run.column, true)?;
+                Some(pieces).filter(|pieces| pieces.last().is_some_and(|last| last.at.end <= content.end && whole(&(at..last.at.end))))
+            };
+            let mut pieces = read(content.start, &title).or_else(|| read(content.end.checked_sub(own.len())?, &target))?;
+            if own.len() < text.len() {
+                pieces.push(Piece::new(own.len()..text.len(), content.end..content.end + 1));
+            }
+            return Some(pieces);
+        }
+        // `kbd`, `samp`, `file`: each after the one before it.
+        let mut at = content.start;
+        for part in texts {
+            let text = self.text_of(part);
+            let pieces = self.lines_from(&text, self.first_line(&text, &(at..content.end), true)?, run.column, true)?;
+            at = pieces.last()?.at.end;
+            if part == id {
+                return Some(pieces);
+            }
+        }
+        None
+    }
+
+    fn texts(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        if self.kind(id) == NodeKind::Text && !self.text_of(id).is_empty() {
+            out.push(id);
+        }
+        self.tree.children(id).for_each(|child| self.texts(child, out));
     }
 
     /// The nodes of `text`; without pieces it stands at `whole`.

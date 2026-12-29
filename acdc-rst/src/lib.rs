@@ -45,8 +45,23 @@ pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
 ///
 /// Those of [`parse`].
 pub fn parse_with_reach(source: &str, file: Option<&Path>) -> Result<(ParseResult, Reach), Error> {
+    let tree = rstx::parse(source, &options())?;
+    let mut reach = Reach::default();
+    let parsed = ParseResult::from_tree(source, file, |source, text| {
+        let reader = Reader::new(source, text, &tree);
+        reach = reader.reach();
+        reader.document()
+    })?;
+    Ok((parsed, reach))
+}
+
+/// How every document is read. Nothing in a file says whether it is Sphinx's, so all are read with
+/// Sphinx's markup, which holds docutils' own; no `conf.py` is looked at.
+fn options() -> rstx::ParseOptions {
     let mut options = rstx::ParseOptions::default();
-    options.dialect = rstx::Dialect::Docutils;
+    options.dialect = rstx::Dialect::SphinxSubset;
+    // The messages tell what is not drawn.
+    options.keep_warnings = true;
     options.file_insertion_enabled = false;
     options.raw_enabled = false;
     options.strip_bom = true;
@@ -56,14 +71,7 @@ pub fn parse_with_reach(source: &str, file: Option<&Path>) -> Result<(ParseResul
     options.limits.max_nesting_depth = 32;
     // A field list at the start stays where it is written.
     options.docinfo_xform = false;
-    let tree = rstx::parse(source, &options)?;
-    let mut reach = Reach::default();
-    let parsed = ParseResult::from_tree(source, file, |source, text| {
-        let reader = Reader::new(source, text, &tree);
-        reach = reader.reach();
-        reader.document()
-    })?;
-    Ok((parsed, reach))
+    options
 }
 
 /// A line of the source, as acdc counts it.

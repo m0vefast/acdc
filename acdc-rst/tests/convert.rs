@@ -72,6 +72,38 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("tip", ".. tip:: a\n", r#"tip(paragraph("a"))"#),
     ("important", ".. important:: a\n", r#"important(paragraph("a"))"#),
     ("caution", ".. caution:: a\n", r#"caution(paragraph("a"))"#),
+    ("numbered code", ".. code::\n   :number-lines:\n\n   x\n", r#"listing("x")"#),
+    ("code-block", ".. code-block:: python\n   :linenos:\n\n   x = 1\n", r#"listing[python]("x = 1")"#),
+    ("code-block with a caption", ".. sourcecode:: c\n   :caption: Cap *it*\n\n   int x;\n", r#"listing[c]("Cap " emphasis("it") "int x;")"#),
+    (
+        "version notes",
+        ".. versionadded:: 2.5\n   The *x* y.\n\n.. versionchanged:: 3.0\n\n.. deprecated:: 3.1 Use z.\n\n   More.\n\n   .. nosuch:: q\n",
+        r#"note[versionadded](paragraph("Added in version 2.5: The " emphasis("x") " y.")) note[versionchanged](paragraph("Changed in version 3.0.")) note[deprecated](paragraph("Deprecated since version 3.1: Use z.") paragraph("More.") literal(".. nosuch:: q"))"#,
+    ),
+    ("version note without a paragraph", ".. versionremoved:: 4\n\n   * a\n", r#"note[versionremoved](paragraph("Removed in version 4: ") unordered(listItem("a")))"#),
+    ("see also", ".. seealso:: a\n\n.. seealso::\n\n   b\n", r#"note[seealso](paragraph("a")) note[seealso](paragraph("b"))"#),
+    // `only` alone may have a section in it, with text of the section around it after it.
+    (
+        "section in a directive",
+        "x\n\nOne\n===\n\n.. only:: html\n\n   a\n\n   Sub\n   ---\n\n   b\n\nc\n",
+        r#"paragraph("x") section1#one("One" literal(".. only:: html") paragraph("a") section2#sub("Sub" paragraph("b")) paragraph("c"))"#,
+    ),
+    ("rubric", ".. rubric:: N *it*\n", r#"paragraph(strong("N " emphasis("it")))"#),
+    (
+        "cross-reference roles",
+        ":func:`a.b` :py:meth:`~a.B.c` :doc:`f/g` :ref:`t u <l>` :ref:`l` :kbd:`C+C` :samp:`r {f}` :command:`rm`\n",
+        r#"paragraph(code("a.b()") " " code("c()") " f/g t u l " code("C") "+" code("C") " " code("r " emphasis("f")) " " code(strong("rm")))"#,
+    ),
+    (
+        "cross-reference to a label",
+        "a :ref:`l` b\n\n.. _l:\n\nOne\n===\n\nx\n",
+        r#"paragraph("a " link[#l]("One") " b") section1#one("One" anchor[l] paragraph("x"))"#,
+    ),
+    (
+        "object description",
+        "See :func:`foo`.\n\n.. function:: foo(a, b=1) -> int\n   :async:\n\n   Does *x*.\n\n   .. method:: m()\n\n      deep\n",
+        r#"paragraph("See " link[#foo](code("foo()")) ".") dlist(term[foo](code(".. function:: foo(a, b=1) -> int\n   :async:")) def("Does " emphasis("x") "." dlist(term[m](code(".. method:: m()")) def("deep"))))"#,
+    ),
     (
         "simple table",
         "=====  =====\nA      B\n=====  =====\n1      *2*\n=====  =====\n",
@@ -102,6 +134,16 @@ const KINDS: &[(&str, &str, &str)] = &[
         "a [*]_ b [3]_\n\n.. [*] star\n.. [3] three\n\n   * l\n",
         r#"paragraph("a " anchor[footnote-reference-1] link[#footnote-1]("[*]") " b " anchor[footnote-reference-2] link[#footnote-2]("[3]")) dlist(term[footnote-1]("[*]") def("star")) dlist(term[footnote-2]("[3]") def("three" unordered(listItem("l"))))"#,
     ),
+];
+
+/// Texts of `KINDS` that nobody wrote, and what they stand on.
+const MADE: &[(&str, &str)] = &[
+    ("()", "`"),
+    ("One", ":ref:`l`"),
+    ("Added in version 2.5: ", ".. versionadded:: 2.5"),
+    ("Changed in version 3.0.", ".. versionchanged:: 3.0"),
+    ("Deprecated since version 3.1: ", ".. deprecated:: 3.1"),
+    ("Removed in version 4: ", ".. versionremoved:: 4"),
 ];
 
 /// Text whose bytes in the source are not simply its own.
@@ -139,7 +181,12 @@ const UNKNOWN: &[&str] = &[
     ":field: list\n:two: x\n\n-a  option\n\n| line\n| block\n",
     ">>> doctest\n1\n\n----\n\nend\n",
     "a [CIT]_\n\n.. [CIT] cited\n",
-    ".. code::\n   :number-lines:\n\n   x\n",
+    ".. automodule:: m\n   :members:\n\n   Body *t*.\n",
+    ".. index:: a; b\n\n.. module:: m\n\n.. highlight:: c\n\ntext\n",
+    ".. toctree::\n   :maxdepth: 2\n\n   a\n   b\n\nend\n",
+    "See :guilabel:`&File` :menuselection:`A --> B` :abbr:`L (x)` :manpage:`ls(1)` |version|.\n",
+    ".. glossary::\n\n   t\n      d *e*\n\n.. centered:: C\n",
+    ".. function:: f(\n\n   Body.\n\n   :param a: the a\n   :returns: x\n",
     ".. header:: H\n\na\n",
     "Title\n==\n\nText `open and *half\n",
     "a\n b\n",
@@ -185,6 +232,19 @@ const MARKUP: &[(&str, &str)] = &[
     ("tip", "..tip::"),
     ("important", "..important::"),
     ("caution", "..caution::"),
+    ("numbered code", "..code:::number-lines:"),
+    ("code-block", "..code-block::python:linenos:"),
+    ("code-block with a caption", "..sourcecode::c:caption:**"),
+    // A note's label stands on its directive.
+    ("version notes", "**"),
+    ("version note without a paragraph", "*"),
+    ("see also", "..seealso::..seealso::"),
+    ("section in a directive", "===---"),
+    ("rubric", "..rubric::**"),
+    // The `()` a role adds stands on its last backtick, a title it fetches on all of the role.
+    ("cross-reference roles", ":func:`:py:meth:`~a.B.:doc:``:ref:`<l>`:ref:``:kbd:``:samp:`{}`:command:``"),
+    ("cross-reference to a label", ".._l:==="),
+    ("object description", ":func:`**"),
     ("simple table", "====================**=========="),
     ("grid table", "+---+---------+||||||+---+---------+|:|||||||+---+---------+"),
     ("footnotes", "[1]_[#]_[1]_..[1]**..[#][1]_"),
@@ -200,6 +260,11 @@ const EDGES: &[(&str, &str)] = &[
     (".. class:: big\n\ntext\n", ""),
     (".. class:: big\n", ""),
     (".. role:: red\n", ""),
+    (".. class:: big\n\n   inner *b*\n", "**"),
+    (".. only:: html\n\n   a *b*\n", "**"),
+    (".. versionadded:: 1 a\n   b\n\n   c\n", ""),
+    ("+-----------------+---+\n| .. function:: f | c |\n+-----------------+---+\n", ""),
+    ("+--------------------+---+\n| .. versionadded:: 2 | c |\n+--------------------+---+\n", ""),
     (".. table:: Cap *t*\n\n   === ===\n   a   b\n   === ===\n", "..table::**============"),
     (".. table::\n   :class: x\n\n   === ===\n   a   b\n   === ===\n", "..table:::class:x============"),
     (".. table:: Cap\n   :class: x\n\n   === ===\n   a   b\n   === ===\n", "..table:::class:x============"),
@@ -229,7 +294,7 @@ const NOTES_OF_LATER_LINKS: &str = "B\n-\n\n.. target-notes::\n\nC\n-\n\na p_ b\
 /// Kinds rST allows at the edge of the page only: indented, their titles are errors and all of the
 /// construct is drawn, as source, but for the markup given here.
 const TITLED: &[(&str, &str)] =
-    &[("sections", ""), ("document title", ""), ("document title and subtitle", ""), ("link to a section", ""), (NOTES_OF_LATER_LINKS, ".._p:http://q.r")];
+    &[("sections", ""), ("document title", ""), ("document title and subtitle", ""), ("link to a section", ""), ("cross-reference to a label", ":ref:``.._l:"), ("section in a directive", "---"), (NOTES_OF_LATER_LINKS, ".._p:http://q.r")];
 
 /// Containers: what opens one, the indentation of its body, its own markup, and what follows it.
 const CONTAINERS: &[(&str, &str, usize, &str, &str)] = &[
@@ -410,7 +475,8 @@ fn every_text_stands_where_it_is_written() -> TestResult {
         for (text, [start, end]) in found {
             let written = positions.span(start, end).and_then(|at| source.get(at)).unwrap_or_default();
             // A substitution's text is written elsewhere: it stands at its reference.
-            let expected = if source.contains("|s|") && (text.contains("sub") || text == "it") { "|s|" } else { text };
+            let made = MADE.iter().find(|(made, _)| *made == text).map(|&(_, at)| at).filter(|&at| at == written);
+            let expected = if source.contains("|s|") && (text.contains("sub") || text == "it") { "|s|" } else { made.unwrap_or(text) };
             if written != expected && !written.contains('\\') {
                 wrong.push(format!("{source:?}: {text:?} stands at {written:?}"));
             }
@@ -439,6 +505,12 @@ const CUTS: &[(&str, &str)] = &[
     ("a\\\nb\n", r#""a"@1:1-1:1 "b"@2:1-2:1"#),
     ("*a*\\ b\\ c\n", r#""a"@1:2-1:2 "b"@1:6-1:6 "c"@1:9-1:9"#),
     ("ab\tc d\n", r#""ab"@1:1-1:2 "      "@1:3-1:3 "c d"@1:4-1:6"#),
+    (":func:`a.b`\n", r#""a.b"@1:8-1:10 "()"@1:11-1:11"#),
+    (":meth:`~b.b`\n", r#""b"@1:11-1:11 "()"@1:12-1:12"#),
+    (":kbd:`C+C`\n", r#""C"@1:7-1:7 "+"@1:8-1:8 "C"@1:9-1:9"#),
+    (":ref:`t\nu <l>`\n", r#""t\nu"@1:7-2:1"#),
+    (":file:`a/{b}/a`\n", r#""a/"@1:8-1:9 "b"@1:11-1:11 "/a"@1:13-1:14"#),
+    (".. versionadded:: 2 中\n", r#""Added in version 2: "@1:1-1:19 "中"@1:21-1:21"#),
     ("::\n\n  a\tb\n  c\n", r#""a"@3:3-3:3 "     "@3:4-3:4 "b\n"@3:5-3:6 "c"@4:3-4:3"#),
 ];
 

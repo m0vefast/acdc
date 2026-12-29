@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 acdc-parser.workspace = true
-rstx = { version = "=0.4.2", default-features = false }
+rstx = { version = "=0.4.2", default-features = false, features = ["sphinx"] }
 thiserror.workspace = true
 
 [dev-dependencies]

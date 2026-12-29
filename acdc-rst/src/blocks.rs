@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use acdc_parser::{
-    Admonition, AdmonitionVariant, AttributeValue, Attribution, Block, BlockMetadata, Caption, ColumnStyle, DelimitedBlock, DelimitedBlockType, DescriptionList, DescriptionListDefinition,
-    DescriptionListItem, DescriptionListTerm, Document, ElementAttributes, FootnoteDefinition, Header, Image, InlineNode, ListItem, Location, OrderedList, Paragraph, Raw, Section, Source, Substitution,
-    Table, TableCell, TableRow, Title, UnorderedList,
+    Admonition, AdmonitionVariant, AttributeValue, Attribution, Block, BlockMetadata, Bold, Caption, ColumnStyle, DelimitedBlock, DelimitedBlockType, DescriptionList, DescriptionListDefinition,
+    DescriptionListItem, DescriptionListTerm, Document, ElementAttributes, FootnoteDefinition, FormattingForm, Header, Image, InlineNode, ListItem, Location, Monospace, OrderedList, Paragraph, Raw, Section,
+    Source, Substitution, Table, TableCell, TableRow, Title, UnorderedList,
 };
 use rstx::{NodeId, NodeKind};
 
@@ -41,7 +41,7 @@ impl<'a> From<Block<'a>> for Read<'a> {
 pub(crate) fn variant(kind: NodeKind) -> Option<AdmonitionVariant> {
     #[expect(clippy::wildcard_enum_match_arm, reason = "no other kind is an admonition of its own")]
     match kind {
-        NodeKind::Note => Some(AdmonitionVariant::Note),
+        NodeKind::Note | NodeKind::Seealso | NodeKind::VersionModified => Some(AdmonitionVariant::Note),
         NodeKind::Tip | NodeKind::Hint => Some(AdmonitionVariant::Tip),
         NodeKind::Important | NodeKind::Attention => Some(AdmonitionVariant::Important),
         NodeKind::Caution => Some(AdmonitionVariant::Caution),
@@ -103,10 +103,10 @@ impl<'a> Reader<'a, '_> {
             let mut at = at.clone();
             let mut drawn = None;
             if let &Some(child) = child {
-                let is_section = |child: NodeId| self.kind(child) == NodeKind::Section;
-                if is_section(child) {
-                    // A section goes on to the next one.
-                    let next = order.iter().skip(index + 1).find(|(_, next)| next.is_some_and(is_section));
+                if self.kind(child) == NodeKind::Section {
+                    // A section goes on to the next block beside it: another section, or what stands
+                    // after an `only` that holds this one.
+                    let next = order.iter().skip(index + 1).find(|(at, next)| next.is_some_and(|next| self.kind(next) == NodeKind::Section || at.start >= self.last_end(child)));
                     at.end = next.map_or(region.end, |(next, _)| next.start);
                 }
                 match self.block(child, at.clone(), frame)? {
@@ -126,6 +126,12 @@ impl<'a> Reader<'a, '_> {
         }
         out.extend(self.unread(covered..region.end, &unread)?);
         Ok(out)
+    }
+
+    /// Where the last block of section `id` ends.
+    fn last_end(&self, id: NodeId) -> usize {
+        let kids = self.tree.children(id).map(|child| if self.kind(child) == NodeKind::Section { self.last_end(child) } else { self.extent(child).end });
+        kids.max().unwrap_or_else(|| self.extent(id).end)
     }
 
     /// The blocks of a table cell. Its lines share the source with other cells, so what it does not
@@ -212,8 +218,13 @@ impl<'a> Reader<'a, '_> {
             NodeKind::Section if self.is_messages(id) => Ok(Read::Silent),
             NodeKind::Section => self.section(id, extent, frame),
             // Titles are drawn by the section or document they name; docutils draws none of the others.
+            // A target a directive makes (`index`, `module`) stands on that directive, which is shown.
+            NodeKind::Target if self.is_directive(id) => Ok(Read::Source),
             NodeKind::Title | NodeKind::Subtitle | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Target => Ok(Read::Silent),
             NodeKind::Paragraph => self.paragraph(id, frame),
+            NodeKind::Rubric => self.rubric(id, frame),
+            NodeKind::Desc if !frame.cell => self.described_object(id, frame),
+            NodeKind::Container => self.captioned(id, frame),
             NodeKind::BulletList => self.bullets(id, frame),
             NodeKind::EnumeratedList => self.numbered(id, frame),
             NodeKind::DefinitionList => self.definitions(id, frame),
@@ -237,6 +248,48 @@ impl<'a> Reader<'a, '_> {
         let (own, more) = split_ids(self.list(id, "ids"));
         let content = [self.anchors(more, &at), self.inlines(id, &self.run(id, frame))].concat();
         Ok(Block::Paragraph(Paragraph::new(content, self.at(at.clone())).with_metadata(self.named(own, at))?).into())
+    }
+
+    /// A heading of no section: a paragraph in bold.
+    fn rubric(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let at = self.trimmed(self.extent(id));
+        let words = Bold::new(self.inlines(id, &self.run(id, frame)), FormattingForm::Unconstrained, self.at(at.clone()));
+        let metadata = self.metadata(id).with_roles(vec!["rubric"]);
+        Ok(Block::Paragraph(Paragraph::new(vec![InlineNode::BoldText(words)], self.at(at)).with_metadata(metadata)?).into())
+    }
+
+    /// What a domain's directive describes: its signatures as they are written, over its body.
+    fn described_object(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let kids = self.kids(id);
+        let of = |kind| kids.iter().copied().filter(move |&child| self.kind(child) == kind);
+        let [head, _] = self.markup(id);
+        let written = self.nodes(self.slice(head.clone()), Some(vec![Piece::new(0..head.len(), head.clone())]), head.clone(), &Run::default());
+        let words = Monospace::new(written, FormattingForm::Unconstrained, self.at(head.clone()));
+        let mut term = DescriptionListTerm::new(vec![InlineNode::MonospaceText(words)], "::", self.at(head.clone()));
+        term.set_anchors(of(NodeKind::DescSignature).flat_map(|named| self.list(named, "ids")).map(|name| self.anchor(name, head.clone())));
+        let body: Vec<NodeId> = of(NodeKind::DescContent).flat_map(|content| self.kids(content)).collect();
+        let item = self.described(id, term, &body, frame)?;
+        Ok(Block::DescriptionList(DescriptionList::new(vec![item], self.whole(id))).into())
+    }
+
+    /// A code block with a caption, its title.
+    fn captioned(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let &[caption, code] = self.kids(id).as_slice() else { return Ok(Read::Source) };
+        if self.kind(caption) != NodeKind::Caption || self.kind(code) != NodeKind::LiteralBlock {
+            return Ok(Read::Source);
+        }
+        let mut read = self.literal(code, frame)?;
+        if let Read::Drawn(block) = &mut read
+            && let Block::DelimitedBlock(block) = &mut **block
+        {
+            block.set_title(Title::new(self.inlines(caption, &Run::default())));
+        }
+        Ok(read)
+    }
+
+    /// Whether what `id` stands on is a directive.
+    fn is_directive(&self, id: NodeId) -> bool {
+        places::directive_name(self.slice(self.trimmed(self.span(id))).lines().next().unwrap_or_default()).is_some_and(|name| !name.starts_with('_'))
     }
 
     fn bullets(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
@@ -268,7 +321,7 @@ impl<'a> Reader<'a, '_> {
     fn admonition(&self, id: NodeId, variant: AdmonitionVariant, frame: Frame) -> Result<Read<'a>, Error> {
         let blocks = self.body(&self.kids(id), self.extent(id), &self.markup(id), frame)?;
         // Several of rST's names are one variant; the variant's own is its class already.
-        let name = self.kind(id).name();
+        let name = if self.kind(id) == NodeKind::VersionModified { self.text.keep(self.word(id, "type").unwrap_or_default()) } else { self.kind(id).name() };
         let mut metadata = self.metadata(id);
         if name != variant.to_string() {
             metadata = metadata.with_roles(vec![name]);
@@ -401,11 +454,10 @@ impl<'a> Reader<'a, '_> {
             _ => self.inlines(id, &run),
         };
         let mut metadata = self.metadata(id);
-        if let [code, language, ..] = self.list(id, "classes")
-            && code == "code"
-        {
+        // Sphinx names one for every block: `default` where the document names none.
+        if let Some(language) = self.word(id, "language").filter(|&language| !matches!(language, "default" | "none")) {
             metadata = metadata.with_style(Some("source"));
-            metadata.attributes.set("language".into(), AttributeValue::String(language.clone().into()));
+            metadata.attributes.set("language".into(), AttributeValue::String(language.to_owned().into()));
         }
         Some((content, metadata))
     }

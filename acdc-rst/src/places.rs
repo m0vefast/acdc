@@ -71,7 +71,7 @@ pub(crate) fn ends_with_its_blocks(kind: NodeKind) -> bool {
 type Written = (NodeId, Option<Range<usize>>);
 
 /// The name of the directive `line` opens.
-fn directive_name(line: &str) -> Option<&str> {
+pub(crate) fn directive_name(line: &str) -> Option<&str> {
     let (name, _) = line.strip_prefix("..")?.split_once("::")?;
     Some(name.trim())
 }
@@ -86,7 +86,12 @@ impl Reader<'_, '_> {
             let head = self.head(id, parent.map_or(0, |parent: &Place| parent.head.end));
             // A message stands for the source it quotes.
             let span = self.span(Some(id).filter(|&id| self.kind(id) == NodeKind::SystemMessage).and_then(|id| self.quoted(id)).unwrap_or(id));
-            places.insert(id, Place { all: head.start.min(span.start)..span.end, head, rest: span.end..span.end });
+            let mut all = head.start.min(span.start)..span.end;
+            if let Some(note) = parent.filter(|_| self.tree.children(id).next().is_some_and(|first| self.is_label(first))) {
+                // rstx gives it the place of all of the note.
+                all = note.head.start..self.tree.children(id).skip(1).map(|child| self.span(child).end).max().unwrap_or(note.head.end);
+            }
+            places.insert(id, Place { all, head, rest: span.end..span.end });
         }
         for &id in order.iter().rev() {
             let kind = self.kind(id);
@@ -316,6 +321,18 @@ impl Reader<'_, '_> {
             NodeKind::LiteralBlock => self.above(span.start, inside, |line| line == "::").filter(|head| self.opens_a_block(head.start, inside)).unwrap_or_else(|| to(None)),
             NodeKind::BlockQuote => self.list(id, "classes").first().and_then(|class| self.directive_above(span.start, inside, class)).unwrap_or_else(|| to(None)),
             NodeKind::Table => self.directive_above(span.start, inside, "table").unwrap_or_else(|| to(None)),
+            // Its name and the version, on which the label stands that nobody wrote.
+            NodeKind::VersionModified => {
+                let name = written.find("::").map_or(0, |at| at + 2);
+                let version = written.get(name..).unwrap_or_default();
+                let version = version.trim_start().split(char::is_whitespace).next().map(|word| name + version.len() - version.trim_start().len() + word.len());
+                to(version)
+            }
+            // Its signatures and options.
+            NodeKind::Desc => {
+                let lines = written.split_inclusive('\n').take_while(|line| !line.trim().is_empty());
+                self.trimmed(to(Some(lines.map(str::len).sum())))
+            }
             _ if variant(kind).is_some() => to(written.find("::").map(|at| at + 2)),
             _ => to(None),
         }
