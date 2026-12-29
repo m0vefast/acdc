@@ -127,11 +127,11 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     if let Some(header) = doc.header() {
         push(&mut out, header.location(), "line");
         if let Some(title) = doc.title().filter(|t| !t.is_empty()) {
-            let line = title_line(header.location().start().line(), Some(title));
+            let line = title_line(line_here(header.location().start()), Some(title));
             // asciidoctor gives the document title no id; only one written on the header.
             let id = header.id().filter(|id| id.origin() == IdOrigin::Explicit).map(|id| id.as_str().to_owned());
             let block_ids = written_id(header.id()).into_iter().collect();
-            let end = header.heading_location().map_or(line, |at| at.end().line().max(line));
+            let end = header.heading_location().map_or(line, |at| line_here(at.end()).max(line));
             out.push(PageRow { heading: Some(PageHeading { level: 0, text: text_of(title, refs), id }), block_ids, ..PageRow::new(line, end, "heading") });
         }
     } else if let Some(at) = doc.header_location() {
@@ -146,7 +146,7 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
     // innermost delimited row holding the delimiter's line (its ancestors start before it).
     for warning in parsed.warnings() {
         let (WarningKind::UnterminatedTable { .. } | WarningKind::UnterminatedDelimitedBlock { .. }) = warning.kind else { continue };
-        let Some(at) = warning.location.as_ref().filter(|l| l.location.start.file.is_none()) else { continue };
+        let Some(at) = warning.location.as_ref().filter(|l| l.location.start.include_line.is_none()) else { continue };
         let line = at.location.start.line;
         let delimited = |r: &&mut PageRow| DELIMITED.contains(&r.kind) && r.start <= line && line <= r.end;
         if let Some(row) = out.iter_mut().filter(delimited).max_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end))) {
@@ -302,14 +302,26 @@ pub fn page_rows_near(parsed: &acdc_parser::ParseResult, source: &str, positions
 
 /// A heading's row: the line its title is written on, after any attribute lines above it.
 fn title_line(start: u32, title: Option<ContentRef<'_>>) -> u32 {
-    title.and_then(|t| t.inlines().next()).map_or(start, |first| first.location().start().line().max(start))
+    title.and_then(|t| t.inlines().next()).map_or(start, |first| line_here(first.location().start()).max(start))
+}
+
+/// The line of this file a place stands on: for what an include brought in, its directive's.
+fn line_here(at: acdc_parser::ast::PositionRef<'_>) -> u32 {
+    at.include_line().unwrap_or_else(|| at.line())
 }
 
 fn push<'o>(out: &'o mut Vec<PageRow>, loc: LocationRef<'_>, kind: &'static str) -> &'o mut PageRow {
-    let start = loc.start().line();
-    out.push(PageRow::new(start, loc.end().line().max(start), kind));
+    let start = line_here(loc.start());
+    out.push(PageRow::new(start, line_here(loc.end()).max(start), kind));
     let at = out.len() - 1;
     &mut out[at]
+}
+
+/// A list item's row; none for one an include brought in, as for a block.
+fn push_item(out: &mut Vec<PageRow>, loc: LocationRef<'_>) {
+    if loc.start().include_chain().is_none() {
+        push(out, loc, "listItem");
+    }
 }
 
 /// A title's text as the converter draws it where no markup can stand (a table of contents).
@@ -422,7 +434,7 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
                         id: s.id().map(|id| id.as_str().to_owned()),
                     };
                     let block_ids = written_id(b.id()).into_iter().collect();
-                    let end = s.heading_location().end().line().max(line);
+                    let end = line_here(s.heading_location().end()).max(line);
                     out.push(PageRow { heading: Some(heading), block_ids, ..PageRow::new(line, end, "heading") });
                 }
                 collect(s.blocks(), out, depth, refs, includes, inline);
@@ -457,13 +469,13 @@ fn collect<'d>(blocks: impl Iterator<Item = BlockRef<'d>>, out: &mut Vec<PageRow
             BlockKind::OrderedList(l) => items(l.items(), out, depth, refs, includes, inline),
             BlockKind::CalloutList(l) => {
                 for item in l.items() {
-                    push(out, item.location(), "listItem");
+                    push_item(out, item.location());
                     collect(item.blocks(), out, depth, refs, includes, inline);
                 }
             }
             BlockKind::DescriptionList(l) => {
                 for item in l.items() {
-                    push(out, item.location(), "listItem");
+                    push_item(out, item.location());
                     if let Some(definition) = item.definition() {
                         collect(definition.blocks(), out, depth, refs, includes, inline);
                     }
@@ -489,7 +501,7 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>) -> Option<(u32, u32, 
         let opener = start_of(spec.start());
         let first = start_of(content.start());
         let (last_line, end, inclusive) = match content.end().include_line() {
-            _ if content.absolute_end() < content.absolute_start() => (first.0, first.1, false),
+            line if line == content.start().include_line() && content.absolute_end() < content.absolute_start() => (first.0, first.1, false),
             Some(line) => (line, includes.line_span(line as usize).1, false),
             None => (content.end().line(), includes.byte_at(content.end().line(), content.end().column()), true),
         };
@@ -555,7 +567,7 @@ fn point_at(byte: usize, includes: &Includes<'_>) -> PagePoint {
 
 fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, includes: &Includes<'_>, inline: bool) {
     for item in items {
-        push(out, item.location(), "listItem");
+        push_item(out, item.location());
         collect(item.blocks(), out, depth, refs, includes, inline);
     }
 }

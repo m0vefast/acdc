@@ -74,11 +74,23 @@ fn decode_target(target: &str) -> String {
         .replace("%25", "%")
 }
 
+/// Where what runs from `first` to `last` ends in the file it starts in: one that ends in another
+/// file is marked by its start alone.
+fn end_of(first: LocationRef<'_>, last: LocationRef<'_>) -> usize {
+    let chain = |at: acdc_parser::ast::PositionRef<'_>| at.include_chain().map(|chain| chain.map(str::to_string).collect::<Vec<_>>());
+    if chain(first.start()) == chain(last.end()) { last.absolute_end() } else { first.absolute_start() }
+}
+
+/// The line of this file a place stands on: for what an include brought in, its directive's.
+fn line_here(at: acdc_parser::ast::PositionRef<'_>) -> u32 {
+    at.include_line().unwrap_or_else(|| at.line())
+}
+
 fn mark(location: LocationRef<'_>, kind: &str, depth: usize) -> Mark {
     Mark {
         kind: kind.to_string(),
         start: location.absolute_start(),
-        end: location.absolute_end(),
+        end: end_of(location, location),
         chain: chain_of(location),
         depth,
     }
@@ -171,7 +183,7 @@ fn tree_text(document: DocumentRef<'_>) -> (Vec<(Mark, String)>, Vec<(Mark, Stri
             let run = Mark {
                 kind: String::new(),
                 start: first.location().absolute_start(),
-                end: last.location().absolute_end(),
+                end: end_of(first.location(), last.location()),
                 chain: chain_of(first.location()),
                 depth: 0,
             };
@@ -187,7 +199,7 @@ fn tree_text(document: DocumentRef<'_>) -> (Vec<(Mark, String)>, Vec<(Mark, Stri
             let nodes: Vec<_> = note.content().inlines().collect();
             if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
                 runs.push((
-                    Mark { kind: String::new(), start: first.location().absolute_start(), end: last.location().absolute_end(), chain: chain_of(first.location()), depth: 0 },
+                    Mark { kind: String::new(), start: first.location().absolute_start(), end: end_of(first.location(), last.location()), chain: chain_of(first.location()), depth: 0 },
                     "Body/FootnoteDefinition".to_string(),
                 ));
             }
@@ -429,11 +441,11 @@ fn tree_block_lines(document: DocumentRef<'_>) -> Vec<Option<(u32, u32)>> {
                         BlockKind::DiscreteHeading(_) => block
                             .title()
                             .and_then(|t| t.inlines().next())
-                            .map_or(at.start().line(), |first| first.location().start().line().max(at.start().line())),
+                            .map_or(at.start().line(), |first| line_here(first.location().start()).max(at.start().line())),
                         _ => at.start().line(),
                     };
                     let own = at.start().include_chain().is_none();
-                    out.push(own.then(|| (start, at.end().line().max(start))));
+                    out.push(own.then(|| (start, line_here(at.end()).max(start))));
                     walk(child, out);
                 }
                 StructuralRef::TableCell(_)
@@ -552,9 +564,7 @@ fn a_run_an_include_brought_in_says_which_field_it_draws() -> Result<(), Error> 
                 bad.push(format!("{}: {start} {end} is this file's, and says {field}", path.display()));
             }
         }
-        // acdc crashes on an included file longer than the page (`preprocessor/mod.rs`).
-        let pad = "x".repeat(usize::try_from(fs::metadata(&path)?.len())? + 200);
-        for page in [format!("include::{}[]\n\n// {pad}\n", path.display()), format!("Before.\n\ninclude::{}[]\n\n// {pad}\n", path.display())] {
+        for page in [format!("include::{}[]\n", path.display()), format!("Before.\n\ninclude::{}[]\n", path.display())] {
             fs::write(&main, page)?;
             let Ok(parsed) = parse_file(&main, &options) else { continue };
             let html = render(parsed.document(), true)?;
@@ -567,13 +577,13 @@ fn a_run_an_include_brought_in_says_which_field_it_draws() -> Result<(), Error> 
                     let mut inlines = field.content().inlines();
                     let first = inlines.next()?;
                     let last = inlines.last().unwrap_or(first);
-                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), last.location().absolute_end(), field_name(field.role()).to_string()))
+                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), end_of(first.location(), last.location()), field_name(field.role()).to_string()))
                 })
                 .chain(parsed.document().footnotes().filter_map(|note| {
                     let mut inlines = note.content().inlines();
                     let first = inlines.next()?;
                     let last = inlines.last().unwrap_or(first);
-                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), last.location().absolute_end(), String::new()))
+                    (!chain_of(first.location()).is_empty()).then(|| (first.location().absolute_start(), end_of(first.location(), last.location()), String::new()))
                 }))
                 .collect();
             if parsed.document().attributes().get("noheader").is_some() {

@@ -103,12 +103,27 @@ fn write_chain(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) ->
     Ok(())
 }
 
+/// `s e @chain`: from the start of `first` to the end of `last`, each counted in the file its
+/// `chain` names. An end in another file than the start, as of a paragraph whose last line an
+/// include brought in, is no place there: the start stands for it.
+fn write_place(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>) -> std::io::Result<()> {
+    let (start, end) = (first.start().include_chain(), last.end().include_chain());
+    let one_file = match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => start.eq(end),
+        _ => false,
+    };
+    let end = if one_file { last.absolute_end() } else { first.absolute_start() };
+    write!(writer, "{} {end}", first.absolute_start())?;
+    write_chain(writer, first)
+}
+
 /// `<!--B Kind/page s e @chain-->`: `page`, the block table's kind of the block (`page_rows`
 /// `kind_of`), for a block; none for a table cell, which has no row of its own.
 pub(crate) fn open_block(writer: &mut (impl Write + ?Sized), kind: &str, page: Option<&BlockKind<'_>>, location: LocationRef<'_>) -> std::io::Result<()> {
     let page = page.map(|block| format!("/{}", acdc_converters_core::page_rows::kind_of(block))).unwrap_or_default();
-    write!(writer, "<!--B {kind}{page} {} {}", location.absolute_start(), location.absolute_end())?;
-    write_chain(writer, location)?;
+    write!(writer, "<!--B {kind}{page} ")?;
+    write_place(writer, location, location)?;
     write!(writer, "-->")
 }
 
@@ -117,8 +132,8 @@ pub(crate) fn close_block(writer: &mut (impl Write + ?Sized)) -> std::io::Result
 }
 
 pub(crate) fn open_item(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) -> std::io::Result<()> {
-    write!(writer, "<!--L {} {}", location.absolute_start(), location.absolute_end())?;
-    write_chain(writer, location)?;
+    write!(writer, "<!--L ")?;
+    write_place(writer, location, location)?;
     write!(writer, "-->")
 }
 
@@ -159,8 +174,8 @@ impl RunField {
 /// `<!--T s e @chain field-->`: `field` ([`RunField`], a term's as `term/0`) only on a text an
 /// include brought in, whose place does not tell it from the node's others.
 pub(crate) fn open_run(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>, field: Option<RunField>) -> std::io::Result<()> {
-    write!(writer, "<!--T {} {}", first.absolute_start(), last.absolute_end())?;
-    write_chain(writer, first)?;
+    write!(writer, "<!--T ")?;
+    write_place(writer, first, last)?;
     if let Some(field) = field.filter(|_| first.start().include_chain().is_some()) {
         write!(writer, " {}", field.name())?;
         if let RunField::Term(number) = field {
@@ -176,8 +191,8 @@ pub(crate) fn close_run(writer: &mut (impl Write + ?Sized)) -> std::io::Result<(
 
 /// `<!--F number s e @chain-->`: one entry of the footnotes list, its body's text inside.
 pub(crate) fn open_footnote(writer: &mut (impl Write + ?Sized), number: u32, location: LocationRef<'_>) -> std::io::Result<()> {
-    write!(writer, "<!--F {number} {} {}", location.absolute_start(), location.absolute_end())?;
-    write_chain(writer, location)?;
+    write!(writer, "<!--F {number} ")?;
+    write_place(writer, location, location)?;
     write!(writer, "-->")
 }
 
@@ -186,8 +201,8 @@ pub(crate) fn close_footnote(writer: &mut (impl Write + ?Sized)) -> std::io::Res
 }
 
 pub(crate) fn open_inline(writer: &mut (impl Write + ?Sized), kind: &str, location: LocationRef<'_>) -> std::io::Result<()> {
-    write!(writer, "<!--I {kind} {} {}", location.absolute_start(), location.absolute_end())?;
-    write_chain(writer, location)?;
+    write!(writer, "<!--I {kind} ")?;
+    write_place(writer, location, location)?;
     write!(writer, "-->")
 }
 

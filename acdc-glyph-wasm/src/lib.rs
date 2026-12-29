@@ -36,8 +36,9 @@ mod shell;
 mod shell_doc;
 mod shell_table;
 
-/// Where a node stands: start and end line and column, and the include chain.
-type SpanKey = (u32, u32, u32, u32, Vec<String>);
+/// Where a node stands: start and end line and column, the include chain, and the line of this
+/// file that includes it, which tells one file included twice apart.
+type SpanKey = (u32, u32, u32, u32, Vec<String>, Option<u32>);
 
 fn span_key(location: LocationRef<'_>) -> SpanKey {
     let (start, end) = (location.start(), location.end());
@@ -45,10 +46,10 @@ fn span_key(location: LocationRef<'_>) -> SpanKey {
         .include_chain()
         .map(|chain| chain.map(str::to_string).collect())
         .unwrap_or_default();
-    (start.line(), start.column(), end.line(), end.column(), chain)
+    (start.line(), start.column(), end.line(), end.column(), chain, start.include_line())
 }
 
-/// The same key read from a serialized `location` (`[{line, col, file?}, {line, col}]`).
+/// The same key read from a serialized `location` (`[{line, col, file?, includeLine?}, {line, col}]`).
 fn json_span_key(location: Option<&serde_json::Value>) -> Option<SpanKey> {
     let bounds = location?.as_array()?;
     let (start, end) = (bounds.first()?, bounds.get(1)?);
@@ -58,7 +59,7 @@ fn json_span_key(location: Option<&serde_json::Value>) -> Option<SpanKey> {
         .and_then(serde_json::Value::as_array)
         .map(|files| files.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    Some((number(start, "line")?, number(start, "col")?, number(end, "line")?, number(end, "col")?, chain))
+    Some((number(start, "line")?, number(start, "col")?, number(end, "line")?, number(end, "col")?, chain, number(start, "includeLine")))
 }
 
 /// A location written by the serializer the tree is written with, include lines and all.
@@ -85,7 +86,7 @@ fn text_json(value: &str) -> serde_json::Value {
 }
 
 fn content_json(content: ContentRef<'_>) -> Vec<serde_json::Value> {
-    let mut items = match serde_json::to_value(content) {
+    let mut items = match acdc_parser::with_include_lines(|| serde_json::to_value(content)) {
         Ok(serde_json::Value::Array(items)) => items,
         Ok(item) => vec![item],
         Err(_) => Vec::new(),
@@ -388,6 +389,10 @@ fn annotate_early(value: &mut serde_json::Value, early: &Early<'_>, with_provena
                 let name = map.get("name").and_then(serde_json::Value::as_str).map(str::to_string);
                 if block {
                     for (field, values) in early.blocks {
+                        // rST gives all one include brought in the same place.
+                        if field.starts_with("section") && name.as_deref() != Some("section") {
+                            continue;
+                        }
                         if let Some(found) = values.get(&key) {
                             map.insert((*field).to_string(), serde_json::Value::String(found.clone()));
                         }

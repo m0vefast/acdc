@@ -223,13 +223,15 @@ struct Seen {
     /// start to here are its own, the blanks after it among them, which acdc may count in its end.
     reach: usize,
     /// Each place it draws outside its own bytes (UTF-16), as a title written above a heading or
-    /// a reference's target: kept only where the edit moves them (D725).
+    /// a reference's target: kept only where the edit moves them (D725). All of them for a unit
+    /// without a `start`, which the page moves by none.
     foreign: Vec<usize>,
     /// The line of the directive behind each included place in it, where the page has it: the
     /// page moves those after a near window, and the key does not know.
     directives: Vec<usize>,
-    /// The first and last place its HTML marks counted from its start (`write_relative`): a unit
-    /// kept beside the window has them all on its own side of the edit.
+    /// The first and last place its HTML marks counted from its start (`write_relative`), or all
+    /// it marks when it has none: a unit kept beside the window has them all on its own side of the
+    /// edit.
     marks: Option<(usize, usize)>,
 }
 
@@ -528,6 +530,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             let untouched = |at: usize| at <= e.at || at >= e.old_end;
             now.start == was.start.map(move16)
                 && now.directives == was.directives
+                && (now.start.is_some() || now.marks == was.marks)
                 && was.start.is_none_or(|at| at <= e.at || at >= e.old_end && (at > sideways16 || sideways16 == e.old_end))
                 && was.foreign.iter().all(|&at| untouched(at))
                 && now.foreign.iter().copied().eq(was.foreign.iter().map(|&at| move16(at)))
@@ -594,7 +597,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
             .iter()
             .zip(&seen)
             .enumerate()
-            .filter(|(_, (unit, seen))| matches!(unit, Unit::Kept { .. }) && seen.start.is_some_and(|s| s < e.at) && seen.foreign.iter().any(|&at| at >= e.new_end))
+            .filter(|(_, (unit, seen))| matches!(unit, Unit::Kept { .. }) && seen.start.is_none_or(|s| s < e.at) && seen.foreign.iter().any(|&at| at >= e.new_end))
             .map(|(index, _)| index)
             .collect()
     });
@@ -728,7 +731,10 @@ struct RawNote {
 /// The footnotes list as the export draws it (`<!--F number s e-->` … `<!--/F-->`), each entry
 /// with the id the document registered for its number.
 fn footnote_entries(html: &str, syntax: Syntax, parsed: &acdc_parser::ParseResult, positions: &acdc_parser::SourcePositions<'_>) ->Result<Vec<RawNote>, String> {
-    let ids: std::collections::HashMap<u32, Option<String>> = parsed.document().footnotes().map(|note| (note.number(), note.id().map(str::to_string))).collect();
+    // An included note stands where the line that includes it starts.
+    let included = |line: u32| positions.byte(usize::try_from(line).ok()?, 1).map(|at| positions.utf16_at(at));
+    let ids: std::collections::HashMap<u32, (Option<String>, Option<usize>)> =
+        parsed.document().footnotes().map(|note| (note.number(), (note.id().map(str::to_string), note.location().start().include_line().and_then(included)))).collect();
     // The list stands after the body: its first entry is the first `F` marker of the page.
     let html = &html[html.find("<!--F ").unwrap_or(html.len())..];
     let mut notes = Vec::new();
@@ -739,10 +745,9 @@ fn footnote_entries(html: &str, syntax: Syntax, parsed: &acdc_parser::ParseResul
             "/F" => {
                 let entry = open.take().ok_or("a footnote marker closes nothing")?;
                 let number: u32 = entry.kind.parse().map_err(|e| format!("footnote marker number {:?}: {e}", entry.kind))?;
-                let (mut start, mut end) = entry.numbers.ok_or("a footnote marker without its place")?;
-                if entry.chain.is_none() {
-                    (start, end) = (utf16_of(start, positions), utf16_of(end, positions));
-                }
+                let (id, line) = ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?;
+                let own = entry.numbers.map(|(start, end)| (utf16_of(start, positions), utf16_of(end, positions)));
+                let (start, end) = own.or(line.map(|at| (at, at))).ok_or("a footnote marker without its place")?;
                 let text = utf16_markers(&html[entry.at.end..comment.at.start], positions);
                 let (key, apart) = match syntax {
                     Syntax::AsciiDoc => (relative_key(&html[entry.at.start..comment.at.end]), None),
@@ -755,7 +760,7 @@ fn footnote_entries(html: &str, syntax: Syntax, parsed: &acdc_parser::ParseResul
                         (key, span)
                     }
                 };
-                notes.push(RawNote { number, id: ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?, html: text, key, start, end, apart });
+                notes.push(RawNote { number, id, html: text, key, start, end, apart });
             }
             _ => {}
         }
@@ -875,6 +880,7 @@ struct Comment<'h> {
     tag: &'h str,
     kind: &'h str,
     page: Option<&'h str>,
+    /// Its place in this file: none for what an include brought in, whose numbers count another.
     numbers: Option<(usize, usize)>,
     chain: Option<&'h str>,
 }
@@ -914,7 +920,7 @@ fn comments(html: &str) -> impl Iterator<Item = Comment<'_>> + '_ {
                 _ => None,
             };
             let chain = parts.next().and_then(|c| c.strip_prefix('@'));
-            return Some(Comment { at: open..close, tag, kind, page, numbers, chain });
+            return Some(Comment { at: open..close, tag, kind, page, numbers: numbers.filter(|_| chain.is_none()), chain });
         }
     })
 }
@@ -1109,7 +1115,14 @@ impl RawUnit {
             }
             Shape::Heading { mut section, last } => {
                 annotations.annotate(&mut section)?;
-                if let Some(last) = last
+                let location = section.get_mut("location").and_then(Value::as_array_mut);
+                if let Some([start, end]) = location.map(Vec::as_mut_slice)
+                    && start.get("file").is_some()
+                    && end.get("file").is_none()
+                {
+                    // Its lines are the included file's, though the page's own blocks end it.
+                    end.clone_from(start);
+                } else if let Some(last) = last
                     && let Some(end) = section.get_mut("location").and_then(|l| l.get_mut(1)).and_then(Value::as_object_mut)
                     && end.get("file").is_none()
                 {
@@ -1172,6 +1185,9 @@ impl Context<'_> {
         };
         let mut drawn_from = Vec::new();
         for node in values {
+            if start.is_none() {
+                drawn_from.push(node);
+            }
             self.annotations.provenance_places(node, &mut drawn_from);
             if self.syntax == Syntax::Rst {
                 note_texts(node, &mut drawn_from);
@@ -1183,11 +1199,11 @@ impl Context<'_> {
             .filter_map(|c| numbers(&c))
             .flat_map(|(s, e)| [s, e])
             .chain(drawn_from.into_iter().flat_map(|node| tree_places(node, &positions)))
-            .filter(|n| *n < own.start || *n > own.end)
+            .filter(|n| start.is_none() || *n < own.start || *n > own.end)
             .collect();
         let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
         let marks = comments(&html)
-            .filter(|c| c.chain.is_none() && !container(c))
+            .filter(|c| start.is_none() || !container(c))
             .filter_map(|c| numbers(&c))
             .fold(None, |span: Option<(usize, usize)>, (s, e)| Some(span.map_or((s.min(e), s.max(e)), |(a, b)| (a.min(s).min(e), b.max(s).max(e)))));
         RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, reach, foreign, directives: digest.directives.clone(), marks }, html, written, tree }
@@ -1614,23 +1630,23 @@ impl Walk<'_> {
 
     /// Where a node stands in the caller's bytes, end exclusive: its own place, or for included
     /// content the include line it came through.
-    /// `location` reads the node's tree `location`, needed only for a node with no place of its own.
+    /// `location` reads the node's tree `location`, needed only where an include may have brought in
+    /// one of its ends (`glyph_markers` `write_place`).
     fn span(&mut self, node: &Marked<'_>, location: &mut dyn FnMut() -> Option<Value>) -> Option<(usize, usize)> {
         let places = self.places;
-        let own = match (node.open.chain, node.open.numbers) {
-            (None, Some((s, e))) => {
+        let mut include_line = |end: usize| {
+            let line = usize::try_from(location()?.get(end)?.get("includeLine")?.as_u64()?).ok()?;
+            Some((places.positions.byte(line, 1)?, places.positions.byte(line + 1, 1).unwrap_or(places.source.len())))
+        };
+        let own = match node.open.numbers {
+            Some((s, e)) => {
                 let start = places.positions.input_byte(s);
                 let last = places.positions.input_byte(e);
                 let end = if e < s { start } else { last + places.source.get(last..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8) };
-                Some((start, end.max(start)))
+                let included = (e == s).then(|| include_line(1)).flatten().map_or(0, |(_, end)| end);
+                Some((start, end.max(start).max(included)))
             }
-            _ => location()
-                .as_ref()
-                .and_then(|l| l.get(0))
-                .and_then(|p| p.get("includeLine"))
-                .and_then(Value::as_u64)
-                .and_then(|line| usize::try_from(line).ok())
-                .and_then(|line| Some((places.positions.byte(line, 1)?, places.positions.byte(line + 1, 1).unwrap_or(places.source.len())))),
+            None => include_line(0),
         };
         if own.is_none() && self.every() {
             self.unplaced = true;
@@ -1979,7 +1995,7 @@ fn near_window(base: &Frame, edit: Edit, marked: &[Marked<'_>], html: &str, bloc
         {
             let node = located_marker(marked, &last.path)?;
             let head = node.children.first().map_or(node.open.at.end..node.open.at.end, |item| node.open.at.end..item.open.at.start);
-            if comments(&html[head]).any(|c| c.numbers.is_some()) {
+            if comments(&html[head]).any(|c| c.numbers.is_some() || c.chain.is_some()) {
                 return Ok(Err("list head"));
             }
         }
@@ -2014,7 +2030,8 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     // stand across the edit from it, as a title written above a heading the edit moved (D725).
     let at16 = context.places.positions.utf16_at(edit.at);
     let old_end16 = at16 + base.text[edit.at..edit.old_end].encode_utf16().count();
-    let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16));
+    // Nor any after it in a unit without a start, by which the page moves them.
+    let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16 || u.start.is_none()));
     if across {
         return Ok(Err("marks across the edit"));
     }
@@ -2110,10 +2127,12 @@ fn relative_key(html: &str) -> String {
 /// `relative_key` written into `out`.
 fn write_relative(html: &str, out: &mut impl std::fmt::Write) -> std::fmt::Result {
     let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
-    let base = comments(html)
-        .find(|c| matches!(c.tag, "B" | "L" | "F") && (!container(c) || c.kind == "Section"))
-        .and_then(|c| c.numbers)
-        .map_or(0, |(s, _)| s);
+    let first = |inside: bool| {
+        let mut own = comments(html).filter(|c| inside || matches!(c.tag, "B" | "L" | "F") && (!container(c) || c.kind == "Section"));
+        own.find_map(|c| c.numbers).map(|(s, _)| s)
+    };
+    // A unit an include began may hold only text of this file.
+    let base = first(false).or_else(|| first(true)).unwrap_or(0);
     write_from(html, base, out)
 }
 
@@ -2538,6 +2557,7 @@ mod tests {
         ("HtmlVisitor", "captured_raw_fragments", INLINE),
         ("HtmlVisitor", "glyph_markers", PLUMBING),
         ("HtmlVisitor", "glyph_text_depth", INLINE),
+        ("HtmlVisitor", "glyph_field", INLINE),
         ("HtmlVisitor", "docinfo", HEADER),
         ("HtmlVisitor", "manname_section", SECTIONS),
         ("HtmlVisitor", "text_boundaries", INLINE),
@@ -3741,10 +3761,7 @@ mod tests {
     /// `includeLine`, never by them (adoc-compose.ts reads a marker's `chain` first).
     fn without_included_numbers(html: &str) -> String {
         let (mut out, mut last) = (String::new(), 0);
-        for c in comments(html).filter(|c| c.numbers.is_some()) {
-            if c.chain.is_none() {
-                continue;
-            }
+        for c in comments(html).filter(|c| c.chain.is_some()) {
             out.push_str(&html[last..c.at.start]);
             last = c.at.end;
             out.push_str(&format!("<!--{} {}{}-->", c.tag, c.kind_token(), after_numbers(html, &c)));
@@ -3756,14 +3773,14 @@ mod tests {
         if at >= edit.old_end { at + edit.new_end - edit.old_end } else { at }
     }
 
-    fn html_after_edit(html: &str, edit: EditSpan) -> String {
+    fn html_moved(html: &str, moved: impl Fn(usize) -> usize) -> String {
         let (mut out, mut last) = (String::new(), 0);
         for c in comments(html) {
             let Some((s, e)) = c.numbers else { continue };
             out.push_str(&html[last..c.at.start]);
             last = c.at.end;
             let kind = if c.kind.is_empty() { String::new() } else { format!(" {}", c.kind_token()) };
-            out.push_str(&format!("<!--{}{kind} {} {}{}-->", c.tag, after_edit(s, edit), after_edit(e, edit), after_numbers(html, &c)));
+            out.push_str(&format!("<!--{}{kind} {} {}{}-->", c.tag, moved(s), moved(e), after_numbers(html, &c)));
         }
         out + &html[last..]
     }
@@ -3808,7 +3825,9 @@ mod tests {
                 let mut unit = shown.get(*from).cloned().ok_or_else(|| format!("unit {index} kept from {from} past {}", shown.len()))?;
                 // The page moves a unit that stands elsewhere now, and one it is told reaches past the edit.
                 if start.is_some_and(|at| unit.start != Some(at) || at >= edit.new_end) || composed.reaching.contains(index) {
-                    unit.html = html_after_edit(&unit.html, edit);
+                    // Its marks by as much as its start moves (asciidoc.ts `unitHtml`), its places by the edit.
+                    let by = start.zip(unit.start).map_or(0, |(now, was)| now.cast_signed() - was.cast_signed());
+                    unit.html = html_moved(&unit.html, |at| at.saturating_add_signed(by));
                     tree_after_edit(&mut unit.tree, edit);
                 }
                 unit.start = *start;
@@ -3996,6 +4015,8 @@ mod tests {
         asciidoc: bool,
         /// Its path, when the files it includes are read.
         main: Option<String>,
+        /// The text of the one file it includes (`including`).
+        part: Option<String>,
         units: Vec<PageUnit>,
         rows: Vec<PageRow>,
         notes: Vec<(u32, Option<String>, String, usize, usize)>,
@@ -4007,8 +4028,9 @@ mod tests {
         /// place in it, what a compose from nothing gives.
         fn step(&mut self, text: &str, key: &str) -> Result<Composed, String> {
             let tick = self.base.map_or(0, |base| base + 1);
-            let (asciidoc, main) = (self.asciidoc, self.main.clone());
+            let (asciidoc, main, part) = (self.asciidoc, self.main.clone(), self.part.clone());
             let compose = |source: &str, key: &str, base: Option<u32>, tick: u32| match &main {
+                _ if part.is_some() => including(asciidoc, source, part.clone().unwrap_or_default(), key, base, tick),
                 _ if asciidoc => run(source, key, base, tick),
                 Some(main) => rst_including(main, source, key, base, tick),
                 None => rst(source, key, base, tick),
@@ -4038,7 +4060,7 @@ mod tests {
             self.base = Some(tick);
             let mut fresh_units = page_units(&[], &fresh)?;
             fresh_units.iter_mut().for_each(PageUnit::leave_section_end);
-            if self.main.is_some() {
+            if self.main.is_some() || self.part.is_some() {
                 for unit in self.units.iter_mut().chain(&mut fresh_units) {
                     unit.html = without_included_numbers(&unit.html);
                 }
@@ -4072,7 +4094,7 @@ mod tests {
             }
             let mut shown = self.notes.clone();
             if let Some(edit) = composed.edit {
-                shown.iter_mut().for_each(|(_, _, html, _, _)| *html = html_after_edit(html, edit));
+                shown.iter_mut().for_each(|(_, _, html, _, _)| *html = html_moved(html, |at| after_edit(at, edit)));
             }
             full_notes(&shown, composed)
         }
@@ -4094,6 +4116,250 @@ mod tests {
             let at = typed.chars().zip(fresh.chars()).take_while(|(a, b)| a == b).count().saturating_sub(150);
             [typed, fresh].map(|text| text.chars().skip(at).take(400).collect())
         }
+    }
+
+    #[derive(Debug)]
+    struct OneFile(String);
+
+    impl acdc_parser::IncludeSourceProvider for OneFile {
+        fn open(&self, target: &acdc_parser::IncludeSourceTarget) -> Result<acdc_parser::IncludeSource, acdc_parser::IncludeSourceError> {
+            if format!("{target:?}").contains("gone") {
+                return Err(acdc_parser::IncludeSourceError::new(acdc_parser::IncludeSourceErrorKind::NotFound, "gone"));
+            }
+            Ok(acdc_parser::IncludeSource::from_string(self.0.clone()))
+        }
+    }
+
+    /// A compose of `source`, which reads `part` for every file it includes.
+    fn including(asciidoc: bool, source: &str, part: String, key: &str, base: Option<u32>, tick: u32) -> Result<Composed, String> {
+        if asciidoc {
+            let options = builder().with_include_loader(acdc_parser::IncludeLoader::custom(OneFile(part)));
+            return compose(&ComposeInput { syntax: Syntax::AsciiDoc, source, file: Some("/doc/main.adoc"), files: None, doc_key: key, base_tick: base, tick }, options);
+        }
+        let read = |_: &str| Ok(Some(part.clone()));
+        compose(&ComposeInput { syntax: Syntax::Rst, source, file: Some("/doc/main.rst"), files: Some(&read), doc_key: key, base_tick: base, tick }, builder())
+    }
+
+    /// Each kind of block as an included file holds it. `The ` stands for words of a script.
+    const INCLUDED_ADOC: [&str; 48] = [
+        "The *bold* words.",
+        "The words {who} and {counter:n}.",
+        ".The title\nThe body.",
+        ".The title\n====\nThe body.\n====",
+        ".The title\n****\nThe body.\n****",
+        ".The title\n----\nThe body.\n----",
+        ".The title\n[NOTE]\nThe body.",
+        ".The title\n* The body\n* The next",
+        ".The title\n|===\n|The body |The next\n|===",
+        ".The title\nimage::a.png[The body]",
+        "The term:: The body\nThe next:: The last",
+        "The term::\nThe next::\n  The body",
+        "[quote,The author,The work]\nThe body.",
+        ".The title\n[quote,The author,The work]\n____\nThe body.\n____",
+        ".The title\n[verse,The author,The work]\n____\nThe body.\n____",
+        "[quote,,The work]\nThe body.",
+        ":who: The value\n\n[quote,The {who},The work]\nThe body.",
+        ".The title\n....\nThe body.\n....",
+        ".The title\n--\nThe body.\n\nThe next.\n--",
+        ".The title\n[%collapsible]\n====\nThe body.\n====",
+        ".The title\n[TIP]\n====\nThe body.\n\nThe next.\n====",
+        ".The title\n[literal]\nThe body.",
+        ".The title\nvideo::a.mp4[]",
+        ".The title\n[stem]\n++++\nx + y\n++++",
+        ".The title\n. The body\n. The next",
+        "[horizontal]\nThe term:: The body\nThe next:: The last",
+        "[qanda]\nThe term:: The body\nThe next:: The last",
+        "The term:: The body\nThe inner::: The deep\nThe next:: The last",
+        "The term:: The body\n+\n.The title\n----\nThe code\n----\n\nThe next:: The last",
+        "----\nThe code <1>\nThe more <2>\n----\n<1> The body\n<2> The next",
+        "* The item\n+\n.The title\n----\nThe body.\n----\n* The next",
+        ".The title\n* [x] The body\n* [ ] The next",
+        ".The title\n[cols=\"1,1\"]\n|===\n|The one |The two\n\n|The three |The four\n|===",
+        "[%header%footer,cols=\"1,1\"]\n|===\n|The one |The two\n|The three |The four\n|The five |The six\n|===",
+        "[cols=\"1,a\"]\n|===\n|The one\n|The term:: The body\n|===",
+        "[format=csv]\n|===\nThe one,The two\n\"The, three\",The four\n|===",
+        "== The title\n\nThe body.\n\n=== The next\n\nThe last.",
+        "[discrete]\n== The title\n\nThe body.",
+        "The body.footnote:[The note]\n\nThe next.",
+        "The words of the page's own note.footnote:own[]",
+        "The page's <<there>>, <<_the_far_section>> and [[inside]]the place.",
+        ".The title\n[caption=\"The *cap* \"]\nimage::a.png[The alt]",
+        "[[here,The *reference*]]\n.The title\nThe body.",
+        ".The title\nimage::a.png[The alt,title=\"The hint\"]",
+        "= The title: The next\nThe Author <a@example.org>\n:toc:\n\nThe body.",
+        "====\nThe block that is not closed.",
+        "http://a.b/c[The link], ((The term)) and `The code`.\n\nThe next +\nline.",
+        "// The comment\n\n'''\n\n<<<\n\nThe last.",
+    ];
+
+    const INCLUDED_RST: [&str; 25] = [
+        "The **bold** words.",
+        "The title\n==============================\n\nThe body.",
+        ".. note:: The body.\n\n   The next.",
+        "The term\n   The body\n\nThe next\n   The last",
+        ".. table:: The title\n\n   ===== =====\n   One   Two\n   Three Four\n   ===== =====",
+        ".. code-block:: c\n   :caption: The title\n\n   int body;",
+        ".. seealso:: The body.",
+        ".. deprecated:: 1.2 The body.\n\n   The next.",
+        "Lead.\n\n   The body.\n\n   -- The author",
+        "The term\n   The body\n\n   ::\n\n      The code\n\nThe next\n   The last",
+        "The term\n   The body\n\n   The inner\n      The deep\n\nThe next\n   The last",
+        "* The item\n\n  The term\n     The body\n\n* The next",
+        ".. function:: the_name(arg)\n\n   The body.\n\n   The next.",
+        ".. glossary::\n\n   The term\n      The body\n\n   The next\n      The last",
+        ".. rubric:: The title\n\nThe body.",
+        "1. The body\n\n   The next\n\n2. The last",
+        "+-------+------+\n| One   | Two  |\n+=======+======+\n| Three | Four |\n+-------+------+",
+        "The body [5]_ here.\n\n.. [5] The note",
+        "The words with a number of their own [#]_.\n\n.. [#] The note",
+        "The words of the page's own note [#own]_.",
+        "The page's there_, `The far section`_ and _`the place`.",
+        "| The line\n| The next",
+        ".. image:: a.png\n   :alt: The alt",
+        "::\n\n   The code",
+        ".. The comment\n\n----\n\nThe last.",
+    ];
+
+    /// Where a page includes the file (`@`): beside its own words, or inside a block of its own.
+    const AT_ADOC: [&str; 12] = [
+        "@",
+        "The words above.\n@",
+        "The words above.\ninclude::gone.adoc[]\n@",
+        "@\nThe words below.",
+        "@\n\nThe middle.\n\n@",
+        "* The item\n+\n@\n* The other",
+        "The term::\n@\nThe other:: The last",
+        "====\n@\n====",
+        "----\n@\n----",
+        "[cols=\"a,1\"]\n|===\n|\n@\n|The cell\n|===",
+        "|===\n|The cell\n@\n|===",
+        "[quote,The author,The work]\n@",
+    ];
+    const AT_RST: [&str; 6] = ["@", "@\n\nThe middle.\n\n@", "* The item\n\n  @\n\n* The other", "The term\n   @\n\nThe other\n   The last", ".. note:: The words.\n\n   @", "The words above.\n\n  @"];
+
+    /// `tree` with only the chain of each place an include brought in.
+    fn without_included_places(tree: &mut Value) {
+        match tree {
+            Value::Array(items) => items.iter_mut().for_each(without_included_places),
+            Value::Object(map) if map.contains_key("file") && map.contains_key("line") => {
+                assert!(map.contains_key("includeLine"), "no line of this file for {map:?}");
+                map.retain(|key, _| key == "file" || key == "includeLine");
+            }
+            Value::Object(map) => map.values_mut().for_each(without_included_places),
+            _ => {}
+        }
+    }
+
+    /// The same text read from further down the included file: the page says the same of its own
+    /// lines and places (rows, starts, marks, notes, trees).
+    #[test]
+    fn what_a_page_says_of_its_own_places_is_read_from_no_other_file() -> TestResult {
+        let said = |page: &str, part: String| -> Result<(Vec<PageRow>, Vec<String>), String> {
+            let mut composed = including(true, page, part, "", None, 0)?;
+            composed.near = None;
+            let rows = std::mem::take(&mut composed.rows.rows);
+            let mut parts = Vec::new();
+            for mut unit in page_units(&[], &composed)? {
+                without_included_places(&mut unit.tree);
+                parts.push(format!("unit {:?} {} {}", unit.start, without_included_numbers(&unit.html), unit.tree));
+            }
+            for note in &composed.footnotes {
+                let Note::Changed { number, html, start, end, .. } = note else { return Err("a note kept of nothing".into()) };
+                parts.push(format!("note {number} {start} {end} {}", without_included_numbers(html)));
+            }
+            without_included_places(&mut composed.document);
+            parts.push(composed.document.to_string());
+            parts.push(format!("header {:?} lists {:?} preamble {:?}", composed.header.as_deref().map(without_included_numbers), composed.lists, composed.preamble));
+            Ok((rows, parts))
+        };
+        let (mut wrong, mut pages) = (std::collections::BTreeMap::<String, (usize, String)>::new(), 0);
+        for kind in INCLUDED_ADOC {
+            for place in AT_ADOC {
+                pages += 1;
+                let [near, far] = [9, 39].map(|lines| {
+                    let part = format!("{}{}\n", "// 注\n".repeat(lines), kind.replace("The ", "这 "));
+                    let block = place.replace('@', &format!("include::part.adoc[lines={:02}..99]", lines + 1));
+                    let first = if place == "@" { "" } else { "Words.\n\n" };
+                    let page = format!("{first}{block}\n\nThe after.footnote:own[The note]\n\n[[there]]\n.The place\nThe last <<here>>.\n");
+                    said(&page.replace("The ", "这 "), part).map_err(|why| format!("{place:?} {kind:?}: {why}"))
+                });
+                let ((near_rows, near), (far_rows, mut far)) = (near?, far?);
+                // The directive names the lines it takes.
+                far.iter_mut().for_each(|part| *part = part.replace("lines=40..99", "lines=10..99"));
+                let row = near_rows.iter().zip(&far_rows).find(|(a, b)| a != b).map(|(a, b)| ("rows", format!("{a:?}"), format!("{b:?}")));
+                let row = row.or((near_rows.len() != far_rows.len()).then(|| ("row count", format!("{near_rows:?}"), format!("{far_rows:?}"))));
+                let part = near.iter().zip(&far).find(|(a, b)| a != b).map(|(a, b)| ("places", a.clone(), b.clone()));
+                for (what, near, far) in row.into_iter().chain(part).chain((near.len() != far.len()).then(|| ("part count", String::new(), String::new()))) {
+                    wrong.entry(format!("{what} at {place:?}")).or_insert_with(|| (0, format!("{kind:?}: {:?}", RstPage::apart(&near, &far)))).0 += 1;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "of {pages} pages:\n{}", wrong.iter().map(|(what, (n, first))| format!("{n} x {what}\n  {first}")).collect::<Vec<_>>().join("\n"));
+        Ok(())
+    }
+
+    /// A page that includes a file, in any two scripts: it is composed, and after each key typed
+    /// before the include, beside it, on it and after it the page is a fresh one.
+    #[test]
+    fn a_page_that_includes_a_file_is_a_fresh_one_in_any_script() -> TestResult {
+        const SCRIPTS: [&str; 4] = ["The ", "这份说明文档里的 ", "Thé é ", "🚀 a🚀 "];
+        let (mut wrong, mut steps, mut kept, mut local) = (std::collections::BTreeMap::<String, (usize, String)>::new(), 0, 0, 0);
+        for asciidoc in [true, false] {
+            let (kinds, places): (&[&str], &[&str]) = if asciidoc { (&INCLUDED_ADOC, &AT_ADOC) } else { (&INCLUDED_RST, &AT_RST) };
+            let directive = if asciidoc { "include::part.adoc[]" } else { ".. include:: part.rst" };
+            for (k, kind) in kinds.iter().enumerate() {
+                for (p, place) in places.iter().enumerate() {
+                    for (n, (own, others)) in SCRIPTS.iter().flat_map(|own| SCRIPTS.iter().map(move |others| (own, others))).enumerate() {
+                        // Every two scripts where the include stands alone, one of four such pairs elsewhere.
+                        if p > 0 && n != [5, 4, 3, 14][(k + p) % 4] {
+                            continue;
+                        }
+                        for long in [false, true] {
+                            if p == 0 && long == ((k + n) % 2 == 0) {
+                                continue;
+                            }
+                            let part = format!("{}\n", kind.replace("The ", others));
+                            let words = format!("{}{}", "a".repeat(k % 3), own.repeat(if long { 30 } else { 1 }));
+                            let block = place.replace('@', directive);
+                            let page = if asciidoc {
+                                format!("{block}\n\n{words}one.footnote:own[The note]\n\n[[there]]\n.The place\nThe near.\n\n{block}\n\nThe after.\n\n== The far section\n\nSee <<inside>>, <<here>>.footnote:[The other] {words}\n")
+                            } else {
+                                format!("{words}one [#own]_.\n\n.. [#own] The note\n.. [#] The other\n\n.. _there:\n\nThe near.\n\n{block}\n\nThe after.\n\nThe far section\n==============================\n\nSee `the place`_. {words}\n")
+                            };
+                            let page = page.replace("The ", own);
+                            // AsciiDoc's header comes from the file, or the page starts with its own words.
+                            let page = if asciidoc && (!long || p > 0) { format!("{words}zero.\n\n{page}") } else { page };
+                            let at = |what: &str| page.rfind(what).ok_or_else(|| format!("fixture control: no {what:?} in {page:?}"));
+                            let near = at("near.")?;
+                            let include = near + page[near..].find("include").ok_or("fixture control: no include")?;
+                            let edits = [(at("one")?, "x"), (at("one")?, "\n\n"), (near + 5, "x"), (near + 5, "\n\nx"), (include, "x"), (at("after.")?, "x"), (at("after.")?, "\n"), (page.len() - 1, "中")];
+                            let mut shown = RstPage { asciidoc, part: Some(part.clone()), ..RstPage::default() };
+                            let key = format!("including-{asciidoc}-{k}-{p}-{n}-{long}");
+                            let typed = edits.iter().map(|&(at, text)| format!("{}{text}{}", &page[..at], &page[at..]));
+                            for text in std::iter::once(page.clone()).chain(typed.flat_map(|typed| [typed, page.clone()])) {
+                                steps += 1;
+                                match shown.step(&text, &key) {
+                                    Ok(composed) => {
+                                        kept += composed.units.iter().filter(|unit| matches!(unit, Unit::Kept { .. })).count();
+                                        local += usize::from(composed.whole_because.is_none());
+                                    }
+                                    Err(why) => {
+                                        let what = why.lines().next().unwrap_or_default().chars().take(60).collect::<String>().replace(|c: char| c.is_ascii_digit(), "");
+                                        let first = wrong.entry(format!("{} {what}", if asciidoc { "adoc" } else { "rst" })).or_insert_with(|| (0, format!("at {place:?} the file {part:?}, page {} bytes:\n  {}\n  page {page:?}\n  typed {text:?}", page.len(), why.chars().take(1500).collect::<String>())));
+                                        first.0 += 1;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{steps} steps, {kept} units kept, {local} composed only the edit");
+        assert!(wrong.is_empty(), "{} pages:\n{}", wrong.values().map(|(n, _)| n).sum::<usize>(), wrong.iter().map(|(what, (n, first))| format!("{n} x {what}\n {first}")).collect::<Vec<_>>().join("\n"));
+        assert!(steps > 20_000 && kept > steps && local > 1000, "fixture control: {steps} steps, {kept} units kept, {local} composed only the edit");
+        Ok(())
     }
 
     const RST_EDITS: [&str; 25] = [
