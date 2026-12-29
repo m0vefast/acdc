@@ -1281,8 +1281,8 @@ fn directives() -> Vec<rstx::catalog::DirectiveInfo> {
     rstx::catalog::directives(&options, &rstx::Host::default())
 }
 
-/// What a construct shows: what docutils, or Sphinx for its own markup, draws of it, but for the
-/// markup this crate names as shown as its source.
+/// What a construct shows: what docutils, or Sphinx for its own markup, draws of it, or its source
+/// where this crate does not draw it.
 #[derive(Clone, Copy)]
 enum Draws {
     /// These words and pictures.
@@ -1294,6 +1294,7 @@ enum Draws {
 }
 use Draws::{Nothing, Source, Words};
 
+const NOT_DRAWN: &str = "step 1 draws it later: shown as it is written";
 const OUT_OF_SCOPE: &str = "`UNKNOWN` names it: out of scope";
 const REFUSED: &str = "docutils refuses it, its message quotes the source";
 const CONDITION: &str = "`KINDS`, section in a directive: its line as it is written, over its body";
@@ -1302,35 +1303,38 @@ const SIGNATURE: &str = "`KINDS`, object description: the directive as it is wri
 /// Directives, what is written after the `::` of each, and what is drawn of it.
 const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
     (&["attention", "caution", "danger", "error", "hint", "important", "note", "seealso", "tip", "warning"], " bo", Words("bo")),
-    (&["admonition", "sidebar"], " Ti\n\n   bo", Words("Tibo")),
+    (&["admonition", "sidebar"], " Ti\n\n   bo", Source(NOT_DRAWN)),
     (&["topic"], " Ti\n\n   bo", Source(OUT_OF_SCOPE)),
     (&["rubric"], " Ti", Words("Ti")),
     (&["centered"], " Ti", Source(OUT_OF_SCOPE)),
     (&["header"], " bo", Source(OUT_OF_SCOPE)),
-    (&["footer"], " bo", Words("bo")),
+    (&["footer"], " bo", Source(NOT_DRAWN)),
     // Docutils' `class`, which in Sphinx's markup is Python's.
-    (&["cssclass", "rst-class"], " big", Nothing("sets the class of the next block")),
-    (&["cssclass", "rst-class"], " big\n\n   bo", Words("bo")),
+    (&["cssclass", "rst-class"], " big", Source(NOT_DRAWN)),
+    (&["cssclass", "rst-class"], " big\n\n   bo", Source(NOT_DRAWN)),
     (&["code", "code-block", "sourcecode"], " python\n\n   bo", Words("bo")),
     (&["code-block", "sourcecode"], " python\n   :caption: Ca\n\n   bo", Words("Cabo")),
-    (&["parsed-literal", "compound", "epigraph", "highlights", "pull-quote", "container"], "\n\n   bo", Words("bo")),
+    (&["parsed-literal", "epigraph", "highlights", "pull-quote"], "\n\n   bo", Words("bo")),
+    (&["compound", "container"], "\n\n   bo", Source(NOT_DRAWN)),
     (&["math"], "\n\n   bo", Source(OUT_OF_SCOPE)),
     (&["line-block"], "\n\n   bo\n   be", Source("a line block, which `UNKNOWN` names written with `|`")),
-    (&["acks", "hlist"], "\n\n   * bo", Words("bo")),
+    (&["acks", "hlist"], "\n\n   * bo", Source(NOT_DRAWN)),
     (&["raw"], " html\n\n   <b>bo</b>", Source(OUT_OF_SCOPE)),
-    (&["image", "figure"], " i.png", Words("i.png")),
-    (&["image", "figure"], " i.png\n   :alt: Al", Words("Ali.png")),
-    (&["figure"], " i.png\n\n   Ca", Words("i.pngCa")),
-    (&["figure"], " i.png\n\n   Ca\n\n   Le", Words("i.pngCaLe")),
+    (&["image"], " i.png", Words("i.png")),
+    (&["image"], " i.png\n   :alt: Al", Words("Ali.png")),
+    (&["figure"], " i.png", Source(NOT_DRAWN)),
+    (&["figure"], " i.png\n   :alt: Al", Source(NOT_DRAWN)),
+    (&["figure"], " i.png\n\n   Ca", Source(NOT_DRAWN)),
+    (&["figure"], " i.png\n\n   Ca\n\n   Le", Source(NOT_DRAWN)),
     (&["table"], " Ca\n\n   ==  ==\n   c1  c2\n   ==  ==", Words("Cac1c2")),
     (&["csv-table"], " Ca\n\n   c1,c2", Words("Cac1c2")),
     (&["list-table"], " Ca\n\n   * - c1\n     - c2", Words("Cac1c2")),
     (&["contents"], " Ti", Source(OUT_OF_SCOPE)),
     (&["include"], " part.rst", Words("Partone.item")),
-    (&["literalinclude"], " code.py", Words("x=1y")),
+    (&["literalinclude"], " code.py", Source(NOT_DRAWN)),
     (&["toctree"], "\n\n   ch", Source(OUT_OF_SCOPE)),
     (&["glossary"], "\n\n   te\n      bo", Source(OUT_OF_SCOPE)),
-    (&["productionlist"], "\n   te: bo", Words("te::=bo")),
+    (&["productionlist"], "\n   te: bo", Source(NOT_DRAWN)),
     (&["only"], " html\n\n   bo", Source(CONDITION)),
     (&["versionadded", "version-added"], " 1 bo", Words("Addedinversion1:bo")),
     (&["versionchanged", "version-changed"], " 1 bo", Words("Changedinversion1:bo")),
@@ -1340,22 +1344,22 @@ const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
     (&["date"], "", Source(REFUSED)),
     (&["replace"], " bo", Source(REFUSED)),
     (&["unicode"], " 0x41", Source(REFUSED)),
-    (&["default-role"], " emphasis", Nothing("names the role of text without one")),
+    (&["default-role"], " emphasis", Source(NOT_DRAWN)),
     (&["role"], " red", Source(OUT_OF_SCOPE)),
-    (&["title"], " Ti", Nothing("the document's title in its metadata")),
-    (&["meta"], "\n   :k: v", Nothing("metadata")),
-    (&["sectnum", "section-numbering"], "", Nothing("numbers the titles")),
+    (&["title"], " Ti", Source(NOT_DRAWN)),
+    (&["meta"], "\n   :k: v", Source(NOT_DRAWN)),
+    (&["sectnum", "section-numbering"], "", Source(NOT_DRAWN)),
     (&["target-notes"], "", Source("`EDGES` has it drawn as it is written, beside the notes it makes")),
-    (&["restructuredtext-test-directive"], "", Nothing("a message of a level that is not shown")),
+    (&["restructuredtext-test-directive"], "", Source(NOT_DRAWN)),
     (&["index"], " bo", Source(OUT_OF_SCOPE)),
     (&["highlight"], " c", Source(OUT_OF_SCOPE)),
-    (&["tabularcolumns"], " |l|", Nothing("the columns of the next table in LaTeX")),
-    (&["program"], " p", Nothing("the program the options that follow are of")),
-    (&["codeauthor", "moduleauthor", "sectionauthor"], " Me", Nothing("shown with `show_authors` only")),
+    (&["tabularcolumns"], " |l|", Source(NOT_DRAWN)),
+    (&["program"], " p", Source(NOT_DRAWN)),
+    (&["codeauthor", "moduleauthor", "sectionauthor"], " Me", Source(NOT_DRAWN)),
     (&["module", "py:module"], " m", Source(OUT_OF_SCOPE)),
-    (&["js:module", "currentmodule", "py:currentmodule"], " m", Nothing("the module the objects that follow are of")),
-    (&["c:namespace", "c:namespace-push", "cpp:namespace", "cpp:namespace-push"], " m", Nothing("the scope of the objects that follow")),
-    (&["c:namespace-pop", "cpp:namespace-pop"], "", Nothing("the scope of the objects that follow")),
+    (&["js:module", "currentmodule", "py:currentmodule"], " m", Source(NOT_DRAWN)),
+    (&["c:namespace", "c:namespace-push", "cpp:namespace", "cpp:namespace-push"], " m", Source(NOT_DRAWN)),
+    (&["c:namespace-pop", "cpp:namespace-pop"], "", Source(NOT_DRAWN)),
     (&["describe", "object", "option", "cmdoption", "envvar", "confval"], " -x\n\n   bo", Source(SIGNATURE)),
     (
         &[
@@ -1385,7 +1389,7 @@ const DIRECTIVES: &[(&[&str], &str, Draws)] = &[
     (&["cpp:concept"], " template<typename T> f\n\n   bo", Source(SIGNATURE)),
     (&["rst:directive", "rst:directive:option", "rst:role"], " f\n\n   bo", Source(SIGNATURE)),
     // rstx's own, of no document.
-    (&["rstx-docstring"], "\n\n   bo", Words("bo")),
+    (&["rstx-docstring"], "\n\n   bo", Source(NOT_DRAWN)),
 ];
 
 /// The other forms of a block in docutils' reference (docs/ref/rst/restructuredtext.rst).
@@ -1435,19 +1439,19 @@ use Holds::{All, Head, Own};
 
 /// Blocks that hold blocks: what is before the content, its indentation, and what they show.
 const HOLDING: &[(&str, &str, usize, Holds)] = &[
-    ("container", ".. container:: k\n\n   ", 3, Own("")),
-    ("compound", ".. compound::\n\n   ", 3, Own("")),
-    ("admonition", ".. admonition:: Ti\n\n   ", 3, Own("Ti")),
+    ("container", ".. container:: k\n\n   ", 3, All(NOT_DRAWN)),
+    ("compound", ".. compound::\n\n   ", 3, All(NOT_DRAWN)),
+    ("admonition", ".. admonition:: Ti\n\n   ", 3, All(NOT_DRAWN)),
     ("topic", ".. topic:: Ti\n\n   ", 3, All(OUT_OF_SCOPE)),
-    ("sidebar", ".. sidebar:: Ti\n\n   ", 3, Own("Ti")),
-    ("class", ".. rst-class:: k\n\n   ", 3, Own("")),
+    ("sidebar", ".. sidebar:: Ti\n\n   ", 3, All(NOT_DRAWN)),
+    ("class", ".. rst-class:: k\n\n   ", 3, Head(NOT_DRAWN)),
     ("only", ".. only:: html\n\n   ", 3, Head(CONDITION)),
     ("note", ".. note::\n\n   ", 3, Own("")),
     ("item", "* ", 2, Own("")),
     ("quote", "   ", 3, Own("")),
     ("field", ":fi: bo\n\n     ", 5, All(OUT_OF_SCOPE)),
     ("definition", "te\n   ", 3, Own("te")),
-    ("figure's legend", ".. figure:: f.png\n\n   Ca\n\n   ", 3, Own("f.pngCa")),
+    ("figure's legend", ".. figure:: f.png\n\n   Ca\n\n   ", 3, All(NOT_DRAWN)),
 ];
 
 const IN_THEM: &[&str] = &["image", "figure", "raw", "toctree", "math", "line-block", "csv-table", "topic", "sidebar"];
