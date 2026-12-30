@@ -263,9 +263,6 @@ impl<'a> Reader<'a, '_> {
             // `|version|`, which only a `conf.py` tells.
             return if written.starts_with('|') { self.written(span, run) } else { Vec::new() };
         }
-        if self.is_included(&span) {
-            return self.nodes(text, None, Some(span), run);
-        }
         if let Some(content) = role_content(written).filter(|_| written != text) {
             let content = span.start + content.start..span.start + content.end;
             let texts = self.role_texts(id, &span);
@@ -364,8 +361,7 @@ impl<'a> Reader<'a, '_> {
             if run.verbatim { InlineNode::VerbatimText(Verbatim::new(text, at)) } else { InlineNode::RawText(Raw::new(text, vec![Substitution::SpecialChars], at)) }
         };
         let whole = if run.filled { run.stands.clone() } else { whole };
-        let own = !run.filled && whole.as_ref().is_none_or(|whole| !self.is_included(whole));
-        let Some(pieces) = pieces.filter(|_| own) else {
+        let Some(pieces) = pieces.filter(|_| !run.filled) else {
             return Some(text).filter(|text| !text.is_empty()).map(|text| node(text, whole)).into_iter().collect();
         };
         let mut joined: Vec<Piece> = Vec::new();

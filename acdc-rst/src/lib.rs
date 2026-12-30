@@ -424,10 +424,15 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     /// The empty place at `byte`, which acdc ends at the character before it. Its line and column
-    /// stay on `byte`'s line: the one before can change while the block holding `byte` does not.
+    /// stay on `byte`'s line: the one before can change while the block holding `byte` does not. An
+    /// included one that starts its line ends at column 0.
     fn empty_at(&self, byte: usize) -> Location {
         if self.is_included(&(byte..byte)) {
-            return self.at(byte..byte);
+            let mut location = self.at(byte..byte);
+            location.end.column = location.start.column.saturating_sub(1);
+            // None of its bytes are here: acdc asks which of the two comes first.
+            (location.absolute_start, location.absolute_end) = (1, 0);
+            return location;
         }
         let byte = self.laid.own(&(byte..byte)).start;
         let before = self.own.get(0..byte).unwrap_or_default().char_indices().next_back().map_or(byte, |(at, _)| at);

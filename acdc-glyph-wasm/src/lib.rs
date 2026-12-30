@@ -389,7 +389,7 @@ fn annotate_early(value: &mut serde_json::Value, early: &Early<'_>, with_provena
                 let name = map.get("name").and_then(serde_json::Value::as_str).map(str::to_string);
                 if block {
                     for (field, values) in early.blocks {
-                        // rST gives all one include brought in the same place.
+                        // An rST file of a heading alone, included again as a listing, stands where its section does.
                         if field.starts_with("section") && name.as_deref() != Some("section") {
                             continue;
                         }
