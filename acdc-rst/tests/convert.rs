@@ -1306,7 +1306,7 @@ const INCLUDES: &[(&str, &str, &str)] = &[
         r#"paragraph("a") table(row(cell(paragraph("Part " emphasis("one") ".") unordered(listItem("item"))) cell(paragraph("z")))) paragraph("b")"#,
     ),
     // The directive as text, not read.
-    ("shown","::\n\n  .. include:: part.rst\n", r#"listing(".. include:: part.rst")"#),
+    ("shown", "::\n\n  .. include:: part.rst\n", r#"listing(".. include:: part.rst")"#),
     ("shown deeper than the rest", "::\n\n    .. include:: part.rst\n  b\n", r#"listing("  .. include:: part.rst\nb")"#),
 ];
 

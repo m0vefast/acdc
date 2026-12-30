@@ -162,7 +162,7 @@ impl<'a> Reader<'a, '_> {
             NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
             // Messages stand beside the markup they are about, as the text of what a role enters in the
             // index does; a generated number is not written.
-            NodeKind::Index | NodeKind::SystemMessage |NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
+            NodeKind::Index | NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
             _ => match self.span(id) {
                 Some(at) => return self.written(at, run),
                 None => return self.nodes(&self.text_of(id), None, place, run),
