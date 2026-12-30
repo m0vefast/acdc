@@ -22,7 +22,7 @@ pub use symbol::{Symbol, SymbolKind};
 pub use text::*;
 pub use xref_form::XrefForm;
 
-use crate::{Anchor, InlineImage, Location};
+use crate::{Anchor, InlineImage, Location, model::location::tells_include_lines};
 
 /// An `InlineNode` represents an inline node in a document.
 ///
@@ -264,6 +264,27 @@ where
     map.serialize_entry("location", location)
 }
 
+/// The include line a text was drawn for, told beside the ASG alone ([`crate::with_include_lines`]).
+fn serialize_drawn<S>(drawn: Option<DrawnLine>, map: &mut S::SerializeMap) -> Result<(), S::Error>
+where
+    S: Serializer,
+{
+    match drawn.filter(|_| tells_include_lines()) {
+        Some(DrawnLine { words, own }) => map.serialize_entry("drawn", &[words, own]),
+        None => Ok(()),
+    }
+}
+
+impl Serialize for RawPiece<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("value", self.content)?;
+        serialize_text_location::<S>(&self.location, &mut map)?;
+        serialize_drawn::<S>(self.drawn, &mut map)?;
+        map.end()
+    }
+}
+
 impl Serialize for InlineNode<'_> {
     #[allow(clippy::too_many_lines)]
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -278,6 +299,7 @@ impl Serialize for InlineNode<'_> {
                 map.serialize_entry("type", "string")?;
                 map.serialize_entry("value", &plain.content)?;
                 serialize_text_location::<S>(&plain.location, &mut map)?;
+                serialize_drawn::<S>(plain.drawn, &mut map)?;
             }
             InlineNode::RawText(raw) => serialize_raw::<S>(raw, &mut map)?,
             InlineNode::VerbatimText(verbatim) => {
@@ -285,6 +307,7 @@ impl Serialize for InlineNode<'_> {
                 map.serialize_entry("type", "string")?;
                 map.serialize_entry("value", &verbatim.content)?;
                 serialize_text_location::<S>(&verbatim.location, &mut map)?;
+                serialize_drawn::<S>(verbatim.drawn, &mut map)?;
             }
             InlineNode::HighlightText(highlight) => {
                 serialize_inline_format!(map, highlight, "mark");
@@ -571,6 +594,9 @@ fn serialize_raw<S: Serializer>(raw: &Raw<'_>, map: &mut S::SerializeMap) -> Res
     }
     if !raw.subs.is_empty() {
         map.serialize_entry("substitutions", &raw.subs)?;
+    }
+    if !raw.pieces.is_empty() && tells_include_lines() {
+        map.serialize_entry("pieces", &raw.pieces)?;
     }
     serialize_text_location::<S>(&raw.location, map)
 }

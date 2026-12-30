@@ -489,8 +489,15 @@ thread_local! {
     static INCLUDE_LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` with each serialized position of included content carrying `includeLine`
-/// ([`Position::include_line`]), which the ASG itself does not have.
+/// Whether what the ASG does not say of included content is serialized ([`with_include_lines`]).
+pub(crate) fn tells_include_lines() -> bool {
+    INCLUDE_LINES.with(std::cell::Cell::get)
+}
+
+/// Run `f` with what the ASG itself does not have serialized: each position of included
+/// content's `includeLine` ([`Position::include_line`]), the `drawn` (`[words, own]`) of a
+/// text drawn for an include line ([`crate::DrawnLine`]), and the `pieces` of a raw text read
+/// from more than one place ([`crate::RawPiece`]).
 pub fn with_include_lines<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -545,7 +552,7 @@ impl Serialize for Position {
         S: Serializer,
     {
         let chain = self.file.as_deref().filter(|c| !c.is_empty());
-        let include_line = self.include_line.filter(|_| chain.is_some() && INCLUDE_LINES.with(std::cell::Cell::get));
+        let include_line = self.include_line.filter(|_| chain.is_some() && tells_include_lines());
         let len = 2 + usize::from(chain.is_some()) + usize::from(include_line.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("line", &self.line)?;

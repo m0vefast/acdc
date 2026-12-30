@@ -778,7 +778,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         (Some(base), None) => base.body_end.clone(),
         _ => crate::body_end_attributes(parsed.document()),
     };
-    annotations.annotate_document_ending(&mut document, parsed.document(), body_end.clone())?;
+    annotations.annotate_document_ending(&mut document, parsed.document(), body_end.clone());
     clock.lap("drawn");
     let notes = footnote_entries(&html, input.syntax, &parsed, &context.places)?;
     let note_keys: Vec<String> = notes.iter().map(|note| format!("{}\0{}\0{}", note.key, note.number, note.id.as_deref().unwrap_or(""))).collect();
@@ -1396,11 +1396,11 @@ impl RawUnit {
     fn drawn(self, annotations: &crate::Annotations<'_>, positions: &acdc_parser::SourcePositions<'_>) -> Result<(String, Value), String> {
         let tree = match self.tree {
             Shape::Whole(mut tree) => {
-                annotations.annotate(&mut tree)?;
+                annotations.annotate(&mut tree);
                 tree
             }
             Shape::Heading { mut section, last } => {
-                annotations.annotate(&mut section)?;
+                annotations.annotate(&mut section);
                 let location = section.get_mut("location").and_then(Value::as_array_mut);
                 if let Some([start, end]) = location.map(Vec::as_mut_slice)
                     && start.get("file").is_some()
@@ -1422,8 +1422,8 @@ impl RawUnit {
                 section
             }
             Shape::Item { mut list, mut item, first, located } => {
-                annotations.annotate(&mut list)?;
-                annotations.annotate(&mut item)?;
+                annotations.annotate(&mut list);
+                annotations.annotate(&mut item);
                 if located {
                     let from = if first { &list } else { &item };
                     let start = from.get("location").and_then(|l| l.get(0)).cloned().unwrap_or(Value::Null);
@@ -3753,10 +3753,13 @@ mod tests {
     /// every unit, the document beside the blocks and the fields beside the tree.
     #[test]
     fn composed_trees_carry_the_whole_parse_annotations() -> TestResult {
-        let file = std::env::temp_dir().join(format!("compose-annotations-{}", std::process::id())).join("main.adoc");
-        let file = file.to_str().ok_or("temp path")?.to_string();
+        let dir = std::env::temp_dir().join(format!("compose-annotations-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(dir.join("part.adoc"), "of the file\n").map_err(|e| e.to_string())?;
+        let file = dir.join("main.adoc").to_str().ok_or("temp path")?.to_string();
         let mut docs = corpus();
         docs.push(ANNOTATED.to_string());
+        docs.push("++++\n<b>\ninclude::part.adoc[]\ninclude::missing.adoc[]\n</b>\n++++\n".to_string());
         let mut seen = std::collections::BTreeSet::new();
         let mut checked = 0;
         for (n, text) in docs.iter().enumerate() {
@@ -3804,7 +3807,7 @@ mod tests {
         assert!(checked > 400, "documents checked: {checked}");
         let annotations = [
             "captionPrefix", "sectionNumber", "numberingClass", "numberingType", "sectionKind", "sectionLevel",
-            "calloutGuard", "media", "marker", "attributeReference", "unreadInclude", "autoText", "targetLocation",
+            "calloutGuard", "media", "marker", "attributeReference", "unreadInclude", "pieces", "autoText", "targetLocation",
             "offset", "attributes", "includeDirectives", "doctitle", "description",
         ];
         let missing: Vec<_> = annotations.iter().filter(|k| !seen.contains(**k)).collect();
@@ -4556,7 +4559,7 @@ mod tests {
     ];
 
     /// Where a page includes the file (`@`): beside its own words, or inside a block of its own.
-    const AT_ADOC: [&str; 15] = [
+    const AT_ADOC: [&str; 17] = [
         "@",
         "The words above.\n@",
         "The words above.\ninclude::gone.adoc[]\n@",
@@ -4572,6 +4575,8 @@ mod tests {
         ".The heading\n@",
         "[cols=1]\n|===\n|The cell\n@\n|The other\n@\n|===",
         "* The item\n@\n* The other\n@",
+        "++++\n<b>The words\n@\n</b>\n++++",
+        "The words +++<b>\ninclude::gone.adoc[]\n@\nThe rest</b>+++ below.",
     ];
     const AT_RST: [&str; 6] = ["@", "@\n\nThe middle.\n\n@", "* The item\n\n  @\n\n* The other", "The term\n   @\n\nThe other\n   The last", ".. note:: The words.\n\n   @", "The words above.\n\n  @"];
 

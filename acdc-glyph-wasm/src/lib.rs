@@ -429,89 +429,112 @@ fn annotate_early(value: &mut serde_json::Value, early: &Early<'_>, with_provena
     }
 }
 
-/// Each text holding what acdc drew for an include it could not read carries `unreadInclude`, one
-/// entry per such line, in order: the include's target; `at`, the text's characters before acdc's
-/// words; `words`, acdc's own characters (Asciidoctor's `Unresolved directive in … - `, the whole
-/// line where the target was substituted); `own`, the directive's characters as written that
-/// follow; `stands`, the source characters the entry stands for. The rest of the text is the
-/// source its location covers, in order. A text that does not read so fails the parse.
+/// The `[words, own]` the parser gives a text it drew for an include line (`acdc_parser::DrawnLine`).
+fn drawn_line(text: &serde_json::Map<String, serde_json::Value>) -> Option<(usize, usize)> {
+    let drawn = text.get("drawn")?.as_array()?;
+    let count = |n: usize| usize::try_from(drawn.get(n)?.as_u64()?).ok();
+    Some((count(0)?, count(1)?))
+}
+
+fn is_drawn_on_the_page(text: &serde_json::Map<String, serde_json::Value>) -> bool {
+    drawn_line(text).is_some() && text.get("location").and_then(|at| at.get(0)).is_some_and(|start| start.get("file").is_none())
+}
+
+/// `items` with each text the parser cut (`acdc_parser::with_include_lines`) as the page reads it.
+fn put_cut_texts(items: &mut Vec<serde_json::Value>) {
+    let has = |item: &serde_json::Value, field: &str| item.get(field).is_some_and(serde_json::Value::is_array);
+    if !items.iter().any(|item| has(item, "drawn") || has(item, "pieces")) {
+        return;
+    }
+    let cut = |item: serde_json::Value| if has(&item, "pieces") { html_texts(item) } else { drawn_texts(item) };
+    *items = std::mem::take(items).into_iter().flat_map(cut).collect();
+}
+
+/// A text of a line drawn in an included file is no include of the page's: the parser's words,
+/// written in no file, and the directive where it stands. Any other text as it is.
+fn drawn_texts(mut text: serde_json::Value) -> Vec<serde_json::Value> {
+    let Some(map) = text.as_object_mut().filter(|map| !is_drawn_on_the_page(map)) else { return vec![text] };
+    let Some((words, _)) = drawn_line(map) else { return vec![text] };
+    map.remove("drawn");
+    let value = map.remove("value");
+    let value = value.as_ref().and_then(serde_json::Value::as_str).unwrap_or_default();
+    let (made, own) = value.split_at(value.char_indices().nth(words).map_or(value.len(), |(at, _)| at));
+    [(made, false), (own, true)]
+        .into_iter()
+        .filter(|(value, _)| !value.is_empty())
+        .map(|(value, placed)| {
+            let mut part = map.clone();
+            part.insert("value".into(), value.into());
+            if !placed {
+                part.remove("location");
+            }
+            part.into()
+        })
+        .collect()
+}
+
+/// A raw text of several stretches: one text, as a tag may open in one and close in another, but
+/// for each line drawn for an include of the page's, drawn as an element of its own.
+fn html_texts(mut text: serde_json::Value) -> Vec<serde_json::Value> {
+    let Some(map) = text.as_object_mut() else { return vec![text] };
+    let Some(serde_json::Value::Array(pieces)) = map.remove("pieces") else { return vec![text] };
+    let mut metadata = map.remove("metadata");
+    let on_the_page = |piece: &serde_json::Value| piece.as_object().is_some_and(is_drawn_on_the_page);
+    if pieces.iter().any(on_the_page) {
+        // As the page has drawn it: HTML around such a line is unescaped, whatever its substitutions.
+        map.remove("substitutions");
+    }
+    let mut runs: Vec<Vec<serde_json::Value>> = vec![Vec::new()];
+    for piece in pieces {
+        if on_the_page(&piece) {
+            runs.extend([vec![piece], Vec::new()]);
+        } else if let Some(run) = runs.last_mut() {
+            run.extend(drawn_texts(piece));
+        }
+    }
+    runs.into_iter()
+        .filter(|run| !run.is_empty())
+        .map(|mut run| {
+            let mut one = map.clone();
+            let mut placed = run.iter().filter_map(|piece| piece.get("location"));
+            let location = placed.next().map(|first| serde_json::json!([first[0], placed.next_back().unwrap_or(first)[1]]));
+            one.insert("value".into(), run.iter().filter_map(|piece| piece["value"].as_str()).collect::<String>().into());
+            one.remove("location");
+            one.extend(location.map(|location| ("location".into(), location)));
+            if let [piece] = run.as_mut_slice() {
+                one.extend(piece.get_mut("drawn").map(|drawn| ("drawn".into(), drawn.take())));
+            } else {
+                one.insert("pieces".into(), run.into());
+            }
+            if !one.contains_key("drawn") {
+                one.extend(metadata.take().map(|metadata| ("metadata".into(), metadata)));
+            }
+            one.into()
+        })
+        .collect()
+}
+
+/// A text the parser drew for an include of the page's it could not read says so in
+/// `unreadInclude`: the include's target; `at`, 0; `words`, the parser's own characters
+/// (Asciidoctor's `Unresolved directive in … - `, the whole line where the target was
+/// substituted); `own`, the directive's characters as written that follow; `stands`, the source
+/// characters the text stands for.
 fn unread_include_at(
     map: &mut serde_json::Map<String, serde_json::Value>,
     source: &str,
     directives: &[acdc_parser::IncludeDirective],
     positions: &acdc_parser::SourcePositions<'_>,
-) -> Result<(), String> {
-    if matches!(map.get("name").and_then(serde_json::Value::as_str), Some("text" | "raw"))
-        && let (Some(text), Some([start, end])) = (
-            map.get("value").and_then(serde_json::Value::as_str),
-            map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
-        )
-        && start.get("file").is_none()
-        && end.get("file").is_none()
-    {
+) {
+    let Some((words, own)) = drawn_line(map) else { return };
+    let entry = map.get("location").filter(|_| is_drawn_on_the_page(map)).and_then(|location| {
         let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
-        if let (Some(s), Some(e)) = (at(start), at(end))
-            && let Some(span) = positions.span(s, e)
-        {
-            let lines: Vec<_> = directives
-                .iter()
-                .filter(|d| d.unread.is_some())
-                .filter_map(|d| {
-                    let first = positions.span((d.line, 1), (d.line, 1))?.start;
-                    let rest = &source[first..];
-                    let line = first..first + rest.find('\n').map_or(rest.len(), |n| n - usize::from(rest[..n].ends_with('\r')));
-                    ((span.start < line.end && span.end > line.start) || (span.is_empty() && span.start == line.start)).then_some((d, line))
-                })
-                .collect();
-            if let Some((first, _)) = lines.first() {
-                let entries = unread_entries(text, source, span, &lines)
-                    .map_err(|why| format!("the text drawn for include::{}[] on line {}: {why}", first.target, first.line))?;
-                map.insert("unreadInclude".into(), serde_json::Value::Array(entries));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// `text`, standing at `span` of `source`, read as that source with each unread include line of
-/// `lines` it holds drawn by acdc (`annotate_unread_includes`). A text holding one such line is
-/// read from the lengths its location covers; one holding several holds each whole, acdc's
-/// words then the line as drawn (`UnreadInclude::drawn`).
-fn unread_entries(
-    text: &str,
-    source: &str,
-    span: std::ops::Range<usize>,
-    lines: &[(&acdc_parser::IncludeDirective, std::ops::Range<usize>)],
-) -> Result<Vec<serde_json::Value>, &'static str> {
-    let count = |s: &str| s.chars().count();
-    let mut rest = text;
-    let mut at = 0;
-    let mut cursor = span.start;
-    let mut out = Vec::with_capacity(lines.len());
-    for (directive, line) in lines {
-        let lo = line.start.max(cursor);
-        let hi = line.end.min(span.end).max(lo);
-        let before = source.get(cursor..lo).ok_or("its location is not in order")?;
-        rest = rest.strip_prefix(before).ok_or("it does not read as its source before the line")?;
-        at += count(before);
-        let stands = &source[lo..hi];
-        let own = if directive.target == directive.resolved_target { stands } else { "" };
-        let words = if lines.len() == 1 {
-            count(rest).checked_sub(count(own) + count(&source[hi..span.end])).ok_or("it is shorter than its source")?
-        } else {
-            let drawn = directive.unread.as_ref().map_or("", |u| u.drawn.as_str());
-            count(drawn).checked_sub(count(own)).ok_or("its line is shorter than the directive")?
-        };
-        let cut = rest.char_indices().nth(words).map_or(rest.len(), |(i, _)| i);
-        rest = rest[cut..].strip_prefix(own).ok_or("its directive does not read as written")?;
-        out.push(serde_json::json!({ "target": directive.resolved_target, "at": at, "words": words, "own": count(own), "stands": count(stands) }));
-        at += words + count(own);
-        cursor = hi;
-    }
-    if rest != &source[cursor..span.end] {
-        return Err("it does not read as its source after the line");
-    }
-    Ok(out)
+        let (start, end) = (at(location.get(0)?)?, at(location.get(1)?)?);
+        let directive = directives.iter().find(|d| d.line == start.0 && d.unread.is_some())?;
+        let stands = source.get(positions.span(start, end)?)?.chars().count();
+        Some(serde_json::json!([{ "target": directive.resolved_target, "at": 0, "words": words, "own": own, "stands": stands }]))
+    });
+    map.remove("drawn");
+    map.extend(entry.map(|entry| ("unreadInclude".into(), entry)));
 }
 
 /// The number acdc assigned each numbered section (no signifier, no punctuation; none past
@@ -691,10 +714,10 @@ pub(crate) fn body_end_attributes(document: DocumentRef<'_>) -> serde_json::Valu
     serde_json::Value::Object(end)
 }
 
-/// What the second pass over the serialized tree writes, in this order at each node: a table's
-/// cells (`put_table_cells`), a block's `docAttrs`, a text's `unreadInclude`
-/// (`unread_include_at`) and each position's UTF-16 `offset` (`offset_at`, `offset_empty_span`).
-/// It follows the first pass: a cell's location it writes is no node's place there.
+/// What the second pass over the serialized tree writes, in this order at each node: the texts a
+/// list holds (`put_cut_texts`), a table's cells (`put_table_cells`), a block's `docAttrs`, a
+/// text's `unreadInclude` (`unread_include_at`) and each position's UTF-16 `offset` (`offset_at`,
+/// `offset_empty_span`). It follows the first pass: a cell's location it writes is no node's place there.
 struct Late<'a> {
     cells: &'a HashMap<SpanKey, TableExtra>,
     doc_attrs: &'a HashMap<SpanKey, serde_json::Value>,
@@ -703,11 +726,12 @@ struct Late<'a> {
     positions: &'a acdc_parser::SourcePositions<'a>,
 }
 
-fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) -> Result<(), String> {
+fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) {
     match value {
         serde_json::Value::Array(items) => {
+            put_cut_texts(items);
             for item in items.iter_mut() {
-                annotate_late(item, late)?;
+                annotate_late(item, late);
             }
             offset_empty_span(items, late.positions);
         }
@@ -722,15 +746,14 @@ fn annotate_late(value: &mut serde_json::Value, late: &Late<'_>) -> Result<(), S
                     map.insert("docAttrs".to_string(), found.clone());
                 }
             }
-            unread_include_at(map, late.source, late.directives, late.positions)?;
+            unread_include_at(map, late.source, late.directives, late.positions);
             offset_at(map, late.positions);
             for child in map.values_mut() {
-                annotate_late(child, late)?;
+                annotate_late(child, late);
             }
         }
         _ => {}
     }
-    Ok(())
 }
 
 /// Writes each table cell's `location` (its trimmed content; an empty cell's range is empty, its
@@ -1059,7 +1082,7 @@ pub(crate) fn document_json(result: &acdc_parser::ParseResult, source: &str) -> 
     let mut json = serialized_document(result)?;
     let positions = acdc_parser::SourcePositions::new(source);
     let annotations = Annotations::of(result, source, &positions)?;
-    annotations.annotate_document(&mut json, result.document())?;
+    annotations.annotate_document(&mut json, result.document());
     Ok(json)
 }
 
@@ -1223,18 +1246,18 @@ impl<'a> Annotations<'a> {
         }
     }
 
-    pub(crate) fn annotate(&self, value: &mut serde_json::Value) -> Result<(), String> {
+    pub(crate) fn annotate(&self, value: &mut serde_json::Value) {
         annotate_early(value, &self.early(), true);
-        annotate_late(value, &self.late())
+        annotate_late(value, &self.late());
     }
 
     /// The document node, its blocks taken out or not.
-    pub(crate) fn annotate_document(&self, json: &mut serde_json::Value, document: DocumentRef<'_>) -> Result<(), String> {
-        self.annotate_document_ending(json, document, body_end_attributes(document))
+    pub(crate) fn annotate_document(&self, json: &mut serde_json::Value, document: DocumentRef<'_>) {
+        self.annotate_document_ending(json, document, body_end_attributes(document));
     }
 
     /// `annotate_document` with the attributes the body ends on (`body_end_attributes`) known.
-    pub(crate) fn annotate_document_ending(&self, json: &mut serde_json::Value, document: DocumentRef<'_>, body_end: serde_json::Value) -> Result<(), String> {
+    pub(crate) fn annotate_document_ending(&self, json: &mut serde_json::Value, document: DocumentRef<'_>, body_end: serde_json::Value) {
         annotate_unset_attributes(json, document);
         annotate_early(json, &self.early(), true);
         // Where a manual page's name came from: `manname-id` says it only when the Name
@@ -1247,7 +1270,7 @@ impl<'a> Annotations<'a> {
         if let Some(object) = json.as_object_mut() {
             object.insert("bodyEnd".into(), body_end);
         }
-        annotate_late(json, &self.late())
+        annotate_late(json, &self.late());
     }
 
     fn early(&self) -> Early<'_> {
@@ -1735,6 +1758,276 @@ pub fn lint_block(source: &str) -> Result<JsValue, JsValue> {
             to_js(&serde_json::json!({ "ok": true, "diagnostics": diagnostics }))
         }
         Err(e) => err_envelope(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use acdc_parser::{IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind, IncludeSourceTarget};
+    use serde_json::Value;
+
+    /// What holds the words, `$` where the lines go.
+    const STRUCTURES: [(&str, &str); 13] = [
+        ("paragraph", "$"),
+        ("listing", "----\n$\n----"),
+        ("literal", "....\n$\n...."),
+        ("bold", "say **go\n$\nend** now"),
+        ("list item", "* item\n$"),
+        ("footnote", "say footnote:[go\n$\nend] now"),
+        ("cell", "|===\n|go\n$\n|==="),
+        ("AsciiDoc cell", "|===\na|go\n$\n|==="),
+        ("button", "say btn:[go\n$\nend] now"),
+        ("html", "++++\n<b>\n$\n</b>\n++++"),
+        ("inline html", "say +++<b>go\n$\nend</b>+++ now"),
+        ("escaped html", "say ++<b>go\n$\nend</b>++ now"),
+        // Its separator cuts a drawn line into cells.
+        ("cells of a line", "[cols=1]\n:===\ngo\n$\n:==="),
+    ];
+
+    const AROUND: [&str; 6] = ["$", "$\nbelow 下", "above 😀 上\n$", "above 上\n$\nbelow 下", "$\n$", "above 上\n$\n$\nbelow 下"];
+
+    const FILES: [(&str, &str); 5] = [
+        ("held.adoc", "\u{feff}alpha 😀 one\r\n// left out\r\nbeta 二\r\ngamma\r\n"),
+        ("tags.adoc", "<i>\nalpha 😀 one</i>\n"),
+        ("outer.adoc", "outer 😀 one\ninclude::held.adoc[lines=1;4]\nouter two"),
+        ("unread.adoc", "outer 😀 one\ninclude::gone.adoc[]\nouter two"),
+        ("away.adoc", "outer 😀 one\ninclude::{away}.adoc[]"),
+    ];
+
+    fn file(name: &str) -> Option<&'static str> {
+        FILES.iter().find(|(held, _)| *held == name).map(|(_, text)| *text)
+    }
+
+    fn parsed(page: &str) -> Result<(acdc_parser::ParseResult, Value), String> {
+        let load = |target: &IncludeSourceTarget| {
+            let name = match target {
+                IncludeSourceTarget::File(path) => path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
+                _ => "",
+            };
+            file(name).map(IncludeSource::from_string).ok_or_else(|| IncludeSourceError::new(IncludeSourceErrorKind::NotFound, name.to_owned()))
+        };
+        let options = crate::options_builder(None).with_include_loader(IncludeLoader::custom(load)).build().map_err(|e| e.to_string())?;
+        let result = crate::parse_text(page, Some("/doc/main.adoc"), &options).map_err(|e| e.to_string())?;
+        let json = crate::document_json(&result, page).map_err(|e| format!("{page:?}: {e}"))?;
+        Ok((result, json))
+    }
+
+    /// Every text of `tree`, in order.
+    fn texts<'t>(tree: &'t Value, out: &mut Vec<&'t Value>) {
+        match tree {
+            Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
+            Value::Object(map) if matches!(map.get("name").and_then(Value::as_str), Some("text" | "raw")) => out.push(tree),
+            Value::Object(map) => map.values().for_each(|value| texts(value, out)),
+            _ => {}
+        }
+    }
+
+    fn value(node: &Value) -> &str {
+        node["value"].as_str().unwrap_or_default()
+    }
+
+    /// The words of `tree`, each run of neighbouring texts of one kind as one.
+    fn words(tree: &Value) -> Vec<(String, String)> {
+        let mut held = Vec::new();
+        texts(tree, &mut held);
+        let mut out: Vec<(String, String)> = Vec::new();
+        for node in held {
+            let name = node["name"].to_string();
+            match out.last_mut() {
+                Some((last, said)) if *last == name => said.push_str(value(node)),
+                _ => out.push((name, value(node).to_owned())),
+            }
+        }
+        out
+    }
+
+    /// The characters from a line and column on, of a text as the parser reads it: blanks at a
+    /// line's end are not read, and the last line ends as the others do.
+    fn written(text: &str, at: &Value) -> Option<String> {
+        let number = |field: &str| usize::try_from(at[field].as_u64()?).ok()?.checked_sub(1);
+        let rest: String = text.trim_start_matches('\u{feff}').lines().skip(number("line")?).flat_map(|line| [line.trim_end(), "\n"]).collect();
+        Some(rest.chars().skip(number("col")?).collect())
+    }
+
+    /// What is wrong with where a stretch says it is written, if anything is.
+    fn misplaced(stretch: &Value, page: &str, preprocessed: &str) -> Option<String> {
+        let content = value(stretch);
+        let Some(location) = stretch.get("location") else {
+            let made = |words: &str| preprocessed.lines().any(|line| (line.starts_with(":leveloffset") || line.starts_with("Unresolved directive in ")) && line.contains(words));
+            let made = content.split('\n').all(|line| line.trim().is_empty() || made(line));
+            return (!made).then(|| "words written somewhere have no place".to_owned());
+        };
+        let (start, end) = (&location[0], &location[1]);
+        if start.get("file") != end.get("file") || start.get("includeLine") != end.get("includeLine") {
+            return Some("it is of two files".to_owned());
+        }
+        let source = match start["file"].as_array().and_then(|chain| chain.last()).and_then(Value::as_str) {
+            Some(name) => {
+                let directive = usize::try_from(start["includeLine"].as_u64()?).ok()?;
+                if !page.lines().nth(directive.checked_sub(1)?).is_some_and(|line| line.starts_with("include::")) {
+                    return Some(format!("line {directive} includes nothing"));
+                }
+                if start.get("offset").is_some() || end.get("offset").is_some() {
+                    return Some("a place in another file has an offset".to_owned());
+                }
+                file(name)?
+            }
+            None => page,
+        };
+        let mut there = written(source, start)?;
+        let same = |(a, b): (char, char)| a == b || a == ' ' && b == '\n';
+        if there.chars().count() < content.chars().count() || !content.chars().zip(there.chars()).all(same) {
+            return Some(format!("{:?} is written there", there.chars().take(30).collect::<String>()));
+        }
+        there = written(source, end)?;
+        let last = content.chars().next_back()?;
+        (!there.chars().next().is_some_and(|letter| same((last, letter)))).then(|| format!("it ends at {end}"))
+    }
+
+    fn holds(tree: &Value, field: &str) -> bool {
+        match tree {
+            Value::Array(items) => items.iter().any(|item| holds(item, field)),
+            Value::Object(map) => map.contains_key(field) || map.values().any(|value| holds(value, field)),
+            _ => false,
+        }
+    }
+
+    fn page(holds: &str, around: &str, directive: &str) -> String {
+        format!(":away: gone\n:experimental:\n\n{}\n", holds.replace('$', &around.replace('$', directive)))
+    }
+
+    fn report(rows: usize, wrong: &BTreeMap<String, (usize, String)>) -> Result<(), String> {
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        let said: Vec<String> = wrong.iter().map(|(kind, (count, first))| format!("{count} x {kind}, first\n    {first}")).collect();
+        Err(format!("of {rows} pages\n{}", said.join("\n")))
+    }
+
+    #[test]
+    fn an_unread_include_says_its_own_words() -> Result<(), String> {
+        let (mut rows, mut wrong) = (0, BTreeMap::new());
+        for (structure, holder) in STRUCTURES {
+            for around in AROUND {
+                for (directive, target) in [("include::gone.adoc[]", "gone.adoc"), ("include::gone-中文 b.adoc[lines=1]", "gone-中文 b.adoc"), ("include::{away}.adoc[]", "gone.adoc")] {
+                    for crlf in [false, true] {
+                        // A bracket closes a macro's text early.
+                        if ["footnote", "button"].contains(&structure) && directive != "include::gone.adoc[]" {
+                            continue;
+                        }
+                        rows += 1;
+                        let page = page(holder, around, directive);
+                        let page = if crlf { page.replace('\n', "\r\n") } else { page };
+                        let mut say = |what: &str, said: String| wrong.entry(format!("{structure}, {directive}: {what}")).or_insert_with(|| (0, format!("{page:?}\n    {said}"))).0 += 1;
+                        let (result, tree) = match parsed(&page) {
+                            Ok(read) => read,
+                            Err(why) => {
+                                say("not drawn", why);
+                                continue;
+                            }
+                        };
+                        let flat = parsed(result.preprocessed_source())?.1;
+                        if words(&tree) != words(&flat) {
+                            say("other words", format!("{:?}, not {:?}", words(&tree), words(&flat)));
+                        }
+                        let mut held = Vec::new();
+                        texts(&tree, &mut held);
+                        let units: Vec<u16> = page.encode_utf16().collect();
+                        let mut marked = 0;
+                        for node in held {
+                            let count = value(node).chars().count();
+                            let Some(entries) = node.get("unreadInclude") else {
+                                if value(node).contains("Unresolved directive") {
+                                    say("a drawn line does not say so", node.to_string());
+                                }
+                                let stretches = node.get("pieces").and_then(Value::as_array).map_or_else(|| vec![node], |pieces| pieces.iter().collect());
+                                if let Some(why) = stretches.iter().find_map(|stretch| misplaced(stretch, &page, result.preprocessed_source())) {
+                                    say("a place beside it", format!("{node}: {why}"));
+                                }
+                                continue;
+                            };
+                            marked += 1;
+                            let offset = |end: usize| node["location"][end]["offset"].as_u64().and_then(|at| usize::try_from(at).ok());
+                            let covered = offset(0).zip(offset(1)).and_then(|(from, to)| String::from_utf16(units.get(from..=to)?).ok()).unwrap_or_default();
+                            let whole = !["footnote", "button", "cells of a line"].contains(&structure);
+                            let own = if directive.contains('{') { 0 } else { covered.chars().count() };
+                            let expected = serde_json::json!([{ "target": target, "at": 0, "words": count - own.min(count), "own": own, "stands": covered.chars().count() }]);
+                            let tail: String = value(node).chars().skip(count - own.min(count)).collect();
+                            if *entries != expected || own > 0 && tail != covered || whole && covered != directive || !directive.contains(&covered) || node.get("pieces").is_some() {
+                                say("its entry", format!("{node}, not {expected}"));
+                            }
+                        }
+                        let lines = around.matches('$').count();
+                        if marked < lines || marked > lines && structure != "cells of a line" {
+                            say("how many lines are marked", format!("{marked}: {tree}"));
+                        }
+                        if holds(&tree, "drawn") {
+                            say("the parser's own field is left", tree.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        report(rows, &wrong)
+    }
+
+    #[test]
+    fn an_included_place_is_its_files_line_and_column() -> Result<(), String> {
+        let (mut rows, mut included, mut cut, mut wrong) = (0, 0, 0, BTreeMap::new());
+        for (structure, holder) in STRUCTURES {
+            for around in AROUND {
+                for directive in ["held.adoc[]", "held.adoc[lines=1;4]", "held.adoc[leveloffset=+1]", "held.adoc[indent=2]", "tags.adoc[]", "outer.adoc[]", "unread.adoc[]", "away.adoc[]"] {
+                    // A bracket closes a macro's text early.
+                    if ["footnote", "button"].contains(&structure) && ["unread.adoc[]", "away.adoc[]"].contains(&directive) {
+                        continue;
+                    }
+                    rows += 1;
+                    let page = page(holder, around, &format!("include::{directive}"));
+                    let mut say = |what: &str, said: String| wrong.entry(format!("{structure}, {directive}: {what}")).or_insert_with(|| (0, format!("{page:?}\n    {said}"))).0 += 1;
+                    let (result, tree) = match parsed(&page) {
+                        Ok(read) => read,
+                        Err(why) => {
+                            say("not drawn", why);
+                            continue;
+                        }
+                    };
+                    let flat = parsed(result.preprocessed_source())?.1;
+                    if words(&tree) != words(&flat) {
+                        say("other words", format!("{:?}, not {:?}", words(&tree), words(&flat)));
+                    }
+                    let mut held = Vec::new();
+                    texts(&tree, &mut held);
+                    for node in held {
+                        let stretches = node.get("pieces").and_then(Value::as_array);
+                        if let Some(pieces) = stretches {
+                            cut += 1;
+                            let placed: Vec<&Value> = pieces.iter().filter_map(|piece| piece.get("location")).collect();
+                            let span = placed.first().zip(placed.last()).map(|(first, last)| serde_json::json!([first[0], last[1]]));
+                            if node["name"] != "raw" || pieces.len() < 2 || pieces.iter().map(value).collect::<String>() != value(node) || node.get("location") != span.as_ref() {
+                                say("the pieces are not the text", node.to_string());
+                            }
+                        }
+                        for stretch in stretches.map_or_else(|| vec![node], |pieces| pieces.iter().collect()) {
+                            included += usize::from(stretch["location"][0].get("file").is_some());
+                            if let Some(why) = misplaced(stretch, &page, result.preprocessed_source()) {
+                                say("a place", format!("{stretch}: {why}"));
+                            }
+                        }
+                    }
+                    if holds(&tree, "drawn") || holds(&tree, "unreadInclude") {
+                        say("a line drawn in another file is marked as the page's", tree.to_string());
+                    }
+                    let plain = serde_json::to_value(result.document()).map_err(|e| e.to_string())?;
+                    if holds(&plain, "drawn") || holds(&plain, "pieces") {
+                        say("the plain ASG has the page's fields", plain.to_string());
+                    }
+                }
+            }
+        }
+        assert!(included > rows && cut > 50, "fixture control: {included} included places, {cut} cut texts in {rows} pages");
+        report(rows, &wrong)
     }
 }
 
