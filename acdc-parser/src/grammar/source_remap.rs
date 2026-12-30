@@ -291,6 +291,10 @@ impl<'a> Remapper<'a> {
                     .and_then(|start| self.map_offset(start))
             })
         else {
+            // Text of a generated scope control alone is written in no file.
+            if loc.absolute_start < self.input.len() {
+                *loc = Location::default();
+            }
             return;
         };
         let end_probe = end_probe(loc, self.input.len());

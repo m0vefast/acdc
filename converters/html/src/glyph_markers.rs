@@ -105,11 +105,12 @@ fn write_chain(writer: &mut (impl Write + ?Sized), location: LocationRef<'_>) ->
 
 /// `s e @chain`: from the start of `first` to the end of `last`, each counted in the file its
 /// `chain` names. An end in another file than the start, as of a paragraph whose last line an
-/// include brought in, is no place there: the start stands for it.
+/// include brought in, is no place there: the start stands for it. So it does for an end written
+/// in no file.
 fn write_place(writer: &mut (impl Write + ?Sized), first: LocationRef<'_>, last: LocationRef<'_>) -> std::io::Result<()> {
     let (start, end) = (first.start().include_chain(), last.end().include_chain());
     let one_file = match (start, end) {
-        (None, None) => true,
+        (None, None) => last.end().line() > 0,
         (Some(start), Some(end)) => start.eq(end),
         _ => false,
     };

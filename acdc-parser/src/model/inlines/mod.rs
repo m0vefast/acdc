@@ -253,6 +253,17 @@ macro_rules! serialize_inline_format {
     }};
 }
 
+/// The location of a text, left out as in the ASG when it is written in no file.
+fn serialize_text_location<S>(location: &Location, map: &mut S::SerializeMap) -> Result<(), S::Error>
+where
+    S: Serializer,
+{
+    if location.is_unknown() {
+        return Ok(());
+    }
+    map.serialize_entry("location", location)
+}
+
 impl Serialize for InlineNode<'_> {
     #[allow(clippy::too_many_lines)]
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -266,14 +277,14 @@ impl Serialize for InlineNode<'_> {
                 map.serialize_entry("name", "text")?;
                 map.serialize_entry("type", "string")?;
                 map.serialize_entry("value", &plain.content)?;
-                map.serialize_entry("location", &plain.location)?;
+                serialize_text_location::<S>(&plain.location, &mut map)?;
             }
             InlineNode::RawText(raw) => serialize_raw::<S>(raw, &mut map)?,
             InlineNode::VerbatimText(verbatim) => {
                 map.serialize_entry("name", "text")?;
                 map.serialize_entry("type", "string")?;
                 map.serialize_entry("value", &verbatim.content)?;
-                map.serialize_entry("location", &verbatim.location)?;
+                serialize_text_location::<S>(&verbatim.location, &mut map)?;
             }
             InlineNode::HighlightText(highlight) => {
                 serialize_inline_format!(map, highlight, "mark");
@@ -561,7 +572,7 @@ fn serialize_raw<S: Serializer>(raw: &Raw<'_>, map: &mut S::SerializeMap) -> Res
     if !raw.subs.is_empty() {
         map.serialize_entry("substitutions", &raw.subs)?;
     }
-    map.serialize_entry("location", &raw.location)
+    serialize_text_location::<S>(&raw.location, map)
 }
 
 fn serialize_pass<S: Serializer>(
