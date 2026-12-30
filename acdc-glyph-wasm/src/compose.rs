@@ -2112,7 +2112,11 @@ fn build(found: &Found, marked: &[Marked<'_>], tree: &mut Tree<'_>, html: &str, 
                 let (Some(s), Some(e)) = (context.places.offset(start, false), context.places.offset(end, true)) else {
                     return Err(format!("list item at {:?} without a place", item.open.numbers));
                 };
-                open = format!("<!--B {} {s} {e}-->", node.open.kind_token());
+                open = match html[item.open.at.clone()].strip_prefix("<!--L").filter(|_| k > 0 && item.open.chain.is_some()) {
+                    // An item an include brought in: the place its own marker writes (`write_place`).
+                    Some(written) => format!("<!--B {}{written}", node.open.kind_token()),
+                    None => format!("<!--B {} {s} {e}-->", node.open.kind_token()),
+                };
                 written = open.len();
             }
             let mut digest = Digest::new(context.annotations);
@@ -4360,6 +4364,15 @@ mod tests {
             let mut fresh_units = page_units(&[], &fresh)?;
             fresh_units.iter_mut().for_each(PageUnit::leave_section_end);
             if self.main.is_some() || self.part.is_some() {
+                // The page draws nothing where the two name different files (adoc-compose.ts).
+                for unit in &fresh_units {
+                    if let Some(mark) = comments(&unit.html).next().filter(|mark| mark.tag == "B" && LIST_KINDS.contains(&mark.kind)) {
+                        let files = |tree: &Value| tree.pointer("/location/0/file").and_then(Value::as_array).map(|files| files.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+                        if mark.chain.map(decode_chain) != files(&unit.tree) {
+                            return Err(format!("the marker and the tree name different files: {:?}, {:?}", &unit.html[mark.at], unit.tree.get("location")));
+                        }
+                    }
+                }
                 for unit in self.units.iter_mut().chain(&mut fresh_units) {
                     unit.html = without_included_numbers(&unit.html);
                 }
@@ -4440,7 +4453,7 @@ mod tests {
     }
 
     /// Each kind of block as an included file holds it. `The ` stands for words of a script.
-    const INCLUDED_ADOC: [&str; 48] = [
+    const INCLUDED_ADOC: [&str; 50] = [
         "The *bold* words.",
         "The words {who} and {counter:n}.",
         ".The title\nThe body.",
@@ -4489,6 +4502,8 @@ mod tests {
         "====\nThe block that is not closed.",
         "http://a.b/c[The link], ((The term)) and `The code`.\n\nThe next +\nline.",
         "// The comment\n\n'''\n\n<<<\n\nThe last.",
+        "|The one\n|The two\n|The two\n|The two",
+        "* The one\n* The two\n* The two",
     ];
 
     const INCLUDED_RST: [&str; 25] = [
@@ -4520,7 +4535,7 @@ mod tests {
     ];
 
     /// Where a page includes the file (`@`): beside its own words, or inside a block of its own.
-    const AT_ADOC: [&str; 12] = [
+    const AT_ADOC: [&str; 15] = [
         "@",
         "The words above.\n@",
         "The words above.\ninclude::gone.adoc[]\n@",
@@ -4533,6 +4548,9 @@ mod tests {
         "[cols=\"a,1\"]\n|===\n|\n@\n|The cell\n|===",
         "|===\n|The cell\n@\n|===",
         "[quote,The author,The work]\n@",
+        ".The heading\n@",
+        "[cols=1]\n|===\n|The cell\n@\n|The other\n@\n|===",
+        "* The item\n@\n* The other\n@",
     ];
     const AT_RST: [&str; 6] = ["@", "@\n\nThe middle.\n\n@", "* The item\n\n  @\n\n* The other", "The term\n   @\n\nThe other\n   The last", ".. note:: The words.\n\n   @", "The words above.\n\n  @"];
 

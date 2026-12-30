@@ -211,7 +211,8 @@ fn order(out: &mut Vec<PageRow>) {
             }
         }
     }
-    out.dedup();
+    // Table rows one include brought in stand on one line and are still one each.
+    out.dedup_by(|a, b| a.place.is_none() && a == b);
 }
 
 /// The lines an edit touched: the first, and the last in the text before it and after it.
@@ -545,12 +546,13 @@ impl Includes<'_> {
 }
 
 /// A table row's place: from its first cell's opener to the end of its last line, or to where
-/// the next row of its table starts when that is sooner.
+/// the next row of its table starts when that is sooner. Rows one include brought in start at
+/// one place, and each takes the whole directive line.
 fn place_of(span: RowSpan, includes: &Includes<'_>) -> PagePlace {
     let source = includes.source;
     let content_end = if span.inclusive { source[span.end..].chars().next().map_or(span.end, |c| span.end + c.len_utf8()) } else { span.end };
     let line_end = source[content_end..].find('\n').map_or(source.len(), |at| content_end + at);
-    let end = span.next.map_or(line_end, |next| line_end.min(next));
+    let end = span.next.filter(|next| *next > span.start).map_or(line_end,|next| line_end.min(next));
     PagePlace { start: point_at(span.start, includes), end: point_at(end, includes) }
 }
 
@@ -860,6 +862,43 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(failed.is_empty(), "{} of {} cases:\n{}", failed.len(), cases.len(), failed.join("\n"));
+    }
+
+    /// Every row the page draws has its place: one an include brought in, the whole directive line.
+    #[test]
+    fn each_row_an_include_brings_in_stands_on_the_whole_directive_line() {
+        let dir = std::env::temp_dir().join(format!("acdc-included-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let main = dir.join("main.adoc");
+        let include = "include::rows.adoc[]";
+        let options = Options::builder().with_safe_mode(SafeMode::Unsafe).with_include_loader(IncludeLoader::System).build().unwrap_or_else(|e| panic!("options: {e}"));
+        let mut failed = Vec::new();
+        for (count, alike) in [(1, false), (2, false), (3, false), (5, false), (3, true)] {
+            let rows: String = (0..count).map(|k| format!("|P{}\n", if alike { 0 } else { k })).collect();
+            for page in [
+                vec!["|===", include, "|==="],
+                vec![".T", "[cols=1]", "|===", include, "|==="],
+                vec!["[cols=1]", "|===", "|O", include, "|O", "|==="],
+                vec!["[cols=1]", "|===", include, include, "|==="],
+                vec!["[cols=1]", "|===", "|O", include, "|O", include, "|O", "|==="],
+            ] {
+                std::fs::write(dir.join("rows.adoc"), &rows).unwrap_or_else(|e| panic!("{e}"));
+                let source = format!("Before.\n\n{}\n", page.join("\n"));
+                let (mut want, mut from) = (Vec::new(), "Before.\n\n".len());
+                for line in &page {
+                    let times = if *line == include { count } else { usize::from(line.starts_with("|O")) };
+                    want.extend(std::iter::repeat_n((from, from + line.len()), times));
+                    from += line.len() + 1;
+                }
+                let parsed = acdc_parser::parse_file_text(&source, main.to_str().unwrap_or_else(|| panic!("{main:?}")), &options).unwrap_or_else(|e| panic!("parse {source:?}: {e}"));
+                let got: Vec<_> = page_rows(&parsed, &source, main.to_str()).iter().filter_map(|r| r.place.as_ref()).map(|p| (p.start.offset as usize, p.end.offset as usize)).collect();
+                if got != want {
+                    failed.push(format!("{source:?} with {rows:?}\n  want {want:?}\n  got  {got:?}"));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failed.is_empty(), "{} of 25 pages:\n{}", failed.len(), failed.join("\n"));
     }
 
     type Point = (u32, u32, u32);
