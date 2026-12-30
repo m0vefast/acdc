@@ -313,6 +313,12 @@ impl Seat {
         let at = |n: usize| if n < edit.at { n } else { n.saturating_add_signed(by) };
         Self { range: (at(self.range.0), at(self.range.1)), item: self.item.map(|(list, k)| (at(list), k)) }
     }
+
+    /// Whether it is an item of the list that the item right `above` it is in: the lists one include
+    /// brought in all start at the same place, each at its item 0.
+    fn continues(self, above: Self) -> bool {
+        matches!((self.item, above.item), (Some((list, k)), Some((other, _))) if k > 0 && list == other)
+    }
 }
 
 /// What a frame keeps of each unit for the next keystroke.
@@ -746,9 +752,11 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     });
     let mut lists: Vec<std::ops::Range<usize>> = Vec::new();
     for (index, unit) in seen.iter().enumerate() {
-        let Some((list, _)) = unit.seat.item else { continue };
+        if unit.seat.item.is_none() {
+            continue;
+        }
         match lists.last_mut() {
-            Some(range) if range.end == index && seen[range.start].seat.item.map(|(l, _)| l) == Some(list) => range.end = index + 1,
+            Some(range) if range.end == index && unit.seat.continues(seen[index - 1].seat) => range.end = index + 1,
             _ => lists.push(index..index + 1),
         }
     }
@@ -2317,10 +2325,8 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     }
     // An item made again reads its list's own fields, as every item of that list beside it does.
     let beside = [a.checked_sub(1).map(|i| old[i].clone()), old.get(b).map(|u| u.clone().moved(edit))];
-    let list_changed = units.iter().any(|unit| {
-        beside.iter().flatten().any(|other| matches!((unit.seen.seat.item, other.seat.item), (Some((l, _)), Some((m, _))) if l == m) && other.list != unit.seen.list)
-    });
-    if list_changed {
+    let list_changed = |above: Option<&Seen>, below: Option<&Seen>| above.zip(below).is_some_and(|(above, below)| below.seat.continues(above.seat) && below.list != above.list);
+    if list_changed(beside[0].as_ref(), units.first().map(|u| &u.seen)) || list_changed(units.last().map(|u| &u.seen), beside[1].as_ref()) {
         return Ok(Err("list fields"));
     }
     if !ordered(beside[..1].iter().flatten().chain(units.iter().map(|u| &u.seen)).chain(beside[1..].iter().flatten())) {

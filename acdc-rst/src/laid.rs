@@ -4,9 +4,13 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::Arc;
 
+use acdc_parser::Position;
 use rstx::{NodeId, NodeKind};
 
+use crate::Lines;
+use crate::includes::argument;
 use crate::tabs::Tabs;
 
 /// The document, or a file as it was included.
@@ -17,6 +21,11 @@ struct Text<'t> {
     stretches: Vec<Stretch>,
     /// The include of the document that brought it in.
     outer: Option<usize>,
+    /// The targets it was reached through, as acdc keeps them on each place of it; none for the document.
+    chain: Arc<Vec<String>>,
+    lines: Lines,
+    /// Where in its file it begins: an include may take a part.
+    begins: Position,
     /// Some node was read from it.
     read: bool,
     /// The tables in it, whose lines hold several cells: a file has no place among them.
@@ -67,16 +76,28 @@ fn trimmed(text: &str, at: Range<usize>) -> Range<usize> {
 }
 
 impl<'t> Text<'t> {
-    fn new(written: &'t str, tabs: Tabs, outer: Option<usize>) -> Self {
-        Self { written, tabs, stretches: Vec::new(), outer, read: false, tables: Vec::new(), includes: Vec::new() }
+    fn new(written: &'t str, tabs: Tabs) -> Self {
+        let lines = Lines { all: Vec::new(), last: Cell::default() };
+        Self { written, tabs, stretches: Vec::new(), outer: None, chain: Arc::default(), lines, begins: Position::from_line_col(1, 1), read: false, tables: Vec::new(), includes: Vec::new() }
     }
 
     /// A file rstx read as `read`, with a tab stop every `stop` characters if it is `written` so.
-    fn of_file(read: &'t str, written: Option<&'t str>, stop: usize, outer: usize) -> Self {
+    fn of_file(read: &'t str, written: Option<&'t str>, stop: usize, begins: Position, outer: usize, chain: Vec<String>) -> Self {
         let written = written.map(|written| (written, Tabs::expand(written, stop)));
         // rstx counts the tab stops of a file on over a line separator: its text is taken as read then.
         let (written, tabs) = written.filter(|(_, (expanded, _))| expanded == read).map_or_else(|| (read, Tabs::default()), |(written, (_, tabs))| (written, tabs));
-        Self::new(written, tabs, Some(outer))
+        Self { outer: Some(outer), chain: Arc::new(chain), lines: Lines::new(written), begins, ..Self::new(written, tabs) }
+    }
+
+    /// The place in its file of its byte `own`.
+    fn place(&self, own: usize) -> Position {
+        let (_, mut place) = self.lines.place(self.written, own);
+        if place.line == 1 {
+            place.column += self.begins.column - 1;
+        }
+        place.line += self.begins.line - 1;
+        place.file = Some(self.chain.clone());
+        place
     }
 
     /// Where its byte `own` is laid out; one of a directive, at the start or the `end` of its file.
@@ -98,7 +119,7 @@ impl<'t> Laid<'t> {
         let mut laid = Self {
             text: Cow::Borrowed(source),
             end: source.len(),
-            texts: vec![Text::new(source, tabs, None)],
+            texts: vec![Text::new(source, tabs)],
             parts: Vec::new(),
             asides: Vec::new(),
             includes: Vec::new(),
@@ -113,10 +134,13 @@ impl<'t> Laid<'t> {
             let at = trimmed(text.written, text.tabs.written(file.directive.start..file.directive.end));
             text.includes.push((at.clone(), index + 1));
             let outer = text.outer.unwrap_or(laid.includes.len());
+            let directive = text.written.get(at.clone()).unwrap_or_default();
+            let target = directive.get(argument(directive)).unwrap_or_default().to_owned();
+            let chain = text.chain.iter().cloned().chain([target]).collect();
             if holder == 0 {
                 laid.includes.push(at);
             }
-            laid.texts.push(Text::of_file(tree.inserted_text(index), file.written.as_deref(), file.tab_width, outer));
+            laid.texts.push(Text::of_file(tree.inserted_text(index), file.written.as_deref(), file.tab_width, Position::from_line_col(file.line, file.column), outer, chain));
         }
         for (id, node) in (0..).map(NodeId::from_u32).map_while(|id| Some((id, tree.get(id)?))) {
             let (mut holder, span) = tree.origin(id).map_or((None, node.span()), |(index, span)| (Some(index), span));
@@ -212,6 +236,23 @@ impl<'t> Laid<'t> {
             let aside = self.asides.iter().find(|aside| aside.directive.start <= at.start && at.end <= aside.directive.end)?;
             self.texts.get(aside.text)?.outer
         })
+    }
+
+    /// The include of the document that brought in what stands at `at`, all of it, and where that
+    /// starts and its `last` character stands, each in its file; for one on the directive of a file in
+    /// a table, that file's start.
+    pub(crate) fn in_file(&self, at: &Range<usize>, last: usize) -> Option<(usize, Position, Position)> {
+        let of = |at| self.text_at(at).filter(|(_, text)| text.outer.is_some());
+        let place = |(part, text): (&Part, &Text<'t>), at: usize| text.place((part.own.start + at - part.at).min(part.own.end));
+        if let (Some(start), Some(end)) = (of(at.start), of(at.end))
+            && start.1.outer == end.1.outer
+        {
+            let end = if last >= end.0.at { end } else { of(last)? };
+            return Some((start.1.outer?, place(start, at.start), place(end, last)));
+        }
+        let aside = self.asides.iter().find(|aside| aside.directive.start <= at.start && at.end <= aside.directive.end)?;
+        let text = self.texts.get(aside.text)?;
+        Some((text.outer?, text.place(0), text.place(0)))
     }
 
     /// `at` in the document's own text, where what a file holds stands on the directive.

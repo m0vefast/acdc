@@ -233,28 +233,16 @@ impl<'a> Reader<'a, '_> {
             && self.tree.children(id).any(|title| self.kind(title) == NodeKind::Title && self.span(title) == self.span(self.tree.root()))
     }
 
-    /// What the page shows for `id`, written in `extent`. A kind with no arm of its own is one nobody
-    /// decided on: clippy refuses the `_` then.
-    #[expect(clippy::too_many_lines, reason = "one line for each kind there is")]
+    /// What the page shows for the block `id`, written in `extent`.
     fn read(&self, id: NodeId, extent: Option<Range<usize>>, frame: Frame) -> Result<Read<'a>, Error> {
         let Some(extent) = extent else { return Ok(Read::Source) };
         let kind = self.kind(id);
         // Nested blocks go through here: what is built is built in the functions it calls, so that
         // its frame stays small.
+        #[expect(clippy::wildcard_enum_match_arm, reason = "`shows_nothing` names every kind")]
         match kind {
-            // The messages about references, which docutils adds.
-            NodeKind::Section if self.is_messages(id) => Ok(Read::Silent),
+            _ if self.shows_nothing(id, false) => Ok(Read::Silent),
             NodeKind::Section => self.section(id, extent, frame),
-            // A target a directive makes (`index`, `module`) stands on that directive, which is shown.
-            NodeKind::Target if self.is_directive(id) => Ok(Read::Source),
-            // The section or document it names draws it.
-            NodeKind::Title | NodeKind::Subtitle
-            // Nobody reads it on the page.
-            | NodeKind::Comment
-            // Drawn where it is referred to.
-            | NodeKind::SubstitutionDefinition
-            // A name or an address for the references to it.
-            | NodeKind::Target => Ok(Read::Silent),
             NodeKind::Paragraph => self.paragraph(id, frame),
             NodeKind::Rubric => self.rubric(id, frame),
             NodeKind::Desc if frame.table.is_none() => self.described_object(id, frame),
@@ -270,8 +258,6 @@ impl<'a> Reader<'a, '_> {
                 _ => Ok(Read::Source),
             },
             NodeKind::Table => self.table(id, frame),
-            // The page lists it at its end.
-            NodeKind::Footnote if self.list(id, "ids").iter().any(|name| self.notes.contains_key(name.as_str())) => Ok(Read::Silent),
             NodeKind::Footnote => self.footnote(id, frame),
             NodeKind::Note
             | NodeKind::Seealso
@@ -284,8 +270,59 @@ impl<'a> Reader<'a, '_> {
             | NodeKind::Danger
             | NodeKind::Error
             | NodeKind::Warning => variant(kind).map_or(Ok(Read::Source), |variant| self.admonition(id, variant, frame)),
+            _ => Ok(Read::Source),
+        }
+    }
+
+    /// Whether the page shows nothing for `id`, a block or, `in_line`, a piece of a text. What it
+    /// neither draws nor leaves out so shows its source. A kind not named here is one nobody decided
+    /// on: clippy refuses the `_` then.
+    #[expect(clippy::too_many_lines, reason = "one line for each kind there is")]
+    pub(crate) fn shows_nothing(&self, id: NodeId, in_line: bool) -> bool {
+        match self.kind(id) {
+            // The messages about references, which docutils adds.
+            NodeKind::Section => self.is_messages(id),
+            // The page lists it at its end.
+            NodeKind::Footnote => self.list(id, "ids").iter().any(|name| self.notes.contains_key(name.as_str())),
+            // A name or an address for the references to it. One a directive makes (`index`, `module`)
+            // stands on that directive, which is shown; one in a text shows the text it holds.
+            NodeKind::Target if in_line => self.span(id).is_some_and(|at| self.slice(at).starts_with(':')),
+            NodeKind::Target => !self.is_directive(id),
+            // In a text a message stands beside the markup it is about, and an index entry beside its words.
+            NodeKind::Index | NodeKind::SystemMessage => in_line,
+            // The section or document it names draws it.
+            NodeKind::Title | NodeKind::Subtitle
+            // Nobody reads it on the page.
+            | NodeKind::Comment
+            // Drawn where it is referred to.
+            | NodeKind::SubstitutionDefinition
+            // A number nobody wrote.
+            | NodeKind::Generated => true,
+            // Blocks `read` draws.
+            NodeKind::Paragraph
+            | NodeKind::Rubric
+            | NodeKind::Container
+            | NodeKind::BulletList
+            | NodeKind::EnumeratedList
+            | NodeKind::DefinitionList
+            | NodeKind::LiteralBlock
+            | NodeKind::BlockQuote
+            | NodeKind::Image
+            | NodeKind::Reference
+            | NodeKind::Table
+            | NodeKind::Note
+            | NodeKind::Seealso
+            | NodeKind::VersionModified
+            | NodeKind::Tip
+            | NodeKind::Hint
+            | NodeKind::Important
+            | NodeKind::Attention
+            | NodeKind::Caution
+            | NodeKind::Danger
+            | NodeKind::Error
+            | NodeKind::Warning
             // Blocks this crate does not draw.
-            NodeKind::Document
+            | NodeKind::Document
             | NodeKind::Topic
             | NodeKind::Sidebar
             | NodeKind::Transition
@@ -312,7 +349,6 @@ impl<'a> Reader<'a, '_> {
             | NodeKind::Admonition
             | NodeKind::Citation
             | NodeKind::Figure
-            | NodeKind::SystemMessage
             | NodeKind::Pending
             | NodeKind::Raw
             | NodeKind::Meta
@@ -320,7 +356,6 @@ impl<'a> Reader<'a, '_> {
             | NodeKind::Centered
             | NodeKind::Highlightlang
             | NodeKind::Glossary
-            | NodeKind::Index
             | NodeKind::Hlist
             | NodeKind::Acks
             | NodeKind::TabularColSpec
@@ -394,13 +429,12 @@ impl<'a> Reader<'a, '_> {
             | NodeKind::Math
             | NodeKind::Inline
             | NodeKind::Problematic
-            | NodeKind::Generated
             | NodeKind::LiteralEmphasis
             | NodeKind::LiteralStrong
             | NodeKind::Manpage
             | NodeKind::PendingXref
             | NodeKind::DownloadReference
-            | _ => Ok(Read::Source),
+            | _ => false,
         }
     }
 

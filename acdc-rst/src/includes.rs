@@ -4,14 +4,13 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
 
 use acdc_parser::{Block, IncludeDirective, Position, Title, normalize_lexical};
 use rstx::{FileError, FileRequest, FileResolver, NodeId, NodeKind};
 
-use crate::Reader;
 use crate::inlines::Run;
 use crate::places::directive_name;
+use crate::{Reader, last_character};
 
 /// The text of the file at a path; none when it cannot be read.
 pub type ReadFile<'f> = &'f dyn Fn(&str) -> Result<Option<String>, NotRead>;
@@ -47,8 +46,6 @@ impl FileResolver for Files<'_> {
 pub(crate) struct Include {
     line: usize,
     target: Range<usize>,
-    /// Its target, as acdc keeps on each place of what it brought in.
-    chain: Arc<Vec<String>>,
 }
 
 /// An `include` that read nothing.
@@ -62,7 +59,7 @@ pub(crate) struct Refused {
 }
 
 /// Where the argument of the directive `written` is in it.
-fn argument(written: &str) -> Range<usize> {
+pub(crate) fn argument(written: &str) -> Range<usize> {
     let name = written.find("::").map_or(0, |name| name + 2);
     let argument = written.get(name..).unwrap_or_default();
     let start = name + argument.len() - argument.trim_start().len();
@@ -73,9 +70,7 @@ impl<'a> Reader<'a, '_> {
     /// The include of the document written at `at` of its own text.
     pub(crate) fn include_at(&self, at: &Range<usize>) -> Include {
         let target = argument(self.own.get(at.clone()).unwrap_or_default());
-        let target = at.start + target.start..at.start + target.end;
-        let chain = Arc::new(vec![self.own.get(target.clone()).unwrap_or_default().to_owned()]);
-        Include { line: self.own_lines().of(at.start) + 1, target, chain }
+        Include { line: self.own_lines().of(at.start) + 1, target: at.start + target.start..at.start + target.end }
     }
 
     /// The includes a message says why nothing was read of, among the nodes `order`.
@@ -129,12 +124,13 @@ impl<'a> Reader<'a, '_> {
         self.laid.include(at).is_some()
     }
 
-    /// The place of what an include brought in at `at`: its directive's line.
-    pub(crate) fn include_place(&self, at: &Range<usize>) -> Option<Position> {
-        let include = self.includes.get(self.laid.include(at)?)?;
-        let mut place = Position::from_line_col(1, 1);
-        (place.file, place.include_line) = (Some(include.chain.clone()), Some(u32::try_from(include.line).ok()?));
-        Some(place)
+    /// Where what an include brought in at `at` starts and its last character stands, each in its
+    /// file, on the line of the document's directive.
+    pub(crate) fn include_place(&self, at: &Range<usize>) -> Option<(Position, Position)> {
+        let (include, mut start, mut last) = self.laid.in_file(at, last_character(self.source, at))?;
+        let line = u32::try_from(self.includes.get(include)?.line).ok()?;
+        (start.include_line, last.include_line) = (Some(line), Some(line));
+        Some((start, last))
     }
 
     /// Show above `block`, an include's source, why nothing was read. Nobody wrote it: it stands

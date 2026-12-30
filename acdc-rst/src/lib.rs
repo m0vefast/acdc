@@ -158,6 +158,26 @@ impl Lines {
     fn start(&self, byte: usize) -> usize {
         self.get(self.of(byte)).map_or(0, |line| line.start)
     }
+
+    /// `byte` of `text`, whose lines these are, as acdc counts it: a byte of the text it reads, its
+    /// line and its column.
+    fn place(&self, text: &str, byte: usize) -> (usize, Position) {
+        let index = self.of(byte);
+        let Some(line) = self.get(index) else { return (0, Position::from_line_col(1, 1)) };
+        let within = byte.saturating_sub(line.start).min(line.len);
+        if line.ascii {
+            return (line.read + within, Position::from_line_col(index + 1, within + 1));
+        }
+        let before = text.get(line.start..line.start + within).unwrap_or_default();
+        // The first line starts after a byte order mark.
+        let before = if index == 0 { before.trim_start_matches('\u{feff}') } else { before };
+        (line.read + within, Position::from_line_col(index + 1, before.chars().count() + 1))
+    }
+}
+
+/// Where the last character of `at` starts; `at`'s own start when it holds none.
+fn last_character(text: &str, at: &Range<usize>) -> usize {
+    text.get(at.clone()).unwrap_or_default().char_indices().next_back().map_or(at.start, |(i, _)| at.start + i)
 }
 
 /// Every place it works with is one of `source`; [`Reader::at`] tells acdc's, of `own`.
@@ -384,16 +404,7 @@ impl<'a, 'd> Reader<'a, 'd> {
     /// `byte` of the document's own text as acdc counts it: a byte of the text it reads, its line and
     /// its column.
     fn place(&self, byte: usize) -> (usize, Position) {
-        let index = self.own_lines().of(byte);
-        let Some(line) = self.own_lines().get(index) else { return (0, Position::from_line_col(1, 1)) };
-        let within = byte.saturating_sub(line.start).min(line.len);
-        if line.ascii {
-            return (line.read + within, Position::from_line_col(index + 1, within + 1));
-        }
-        let before = self.own.get(line.start..line.start + within).unwrap_or_default();
-        // The first line starts after a byte order mark.
-        let before = if index == 0 { before.trim_start_matches('\u{feff}') } else { before };
-        (line.read + within, Position::from_line_col(index + 1, before.chars().count() + 1))
+        self.own_lines().place(self.own, byte)
     }
 
     /// The bytes `at` as acdc's location, whose end is the start of the last character; without any,
@@ -403,13 +414,12 @@ impl<'a, 'd> Reader<'a, 'd> {
         let Some(at) = at.into() else { return location };
         // Without a byte: the directive's own is another file's.
         if let Some(place) = self.include_place(&at) {
-            (location.start, location.end) = (place.clone(), place);
+            (location.start, location.end) = place;
             return location;
         }
         let at = self.laid.own(&at);
-        let last = self.own.get(at.clone()).unwrap_or_default().char_indices().next_back().map_or(at.start, |(i, _)| at.start + i);
         (location.absolute_start, location.start) = self.place(at.start);
-        (location.absolute_end, location.end) = self.place(last);
+        (location.absolute_end, location.end) = self.place(last_character(self.own, &at));
         location
     }
 

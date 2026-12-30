@@ -132,10 +132,13 @@ impl<'a> Reader<'a, '_> {
         if self.kind(id) == NodeKind::Text {
             return self.words(id, run);
         }
+        if self.shows_nothing(id, true) {
+            return Vec::new();
+        }
         let place = if run.filled { run.stands.clone() } else { self.stands(id, run) };
         let at = self.at(place.clone());
         let form = FormattingForm::Unconstrained;
-        #[expect(clippy::wildcard_enum_match_arm, reason = "every other kind shows its source")]
+        #[expect(clippy::wildcard_enum_match_arm, reason = "`shows_nothing` names every kind")]
         let node = match self.kind(id) {
             NodeKind::Emphasis => InlineNode::ItalicText(Italic::new(self.inlines(id, run), form, at)),
             NodeKind::Strong => InlineNode::BoldText(Bold::new(self.inlines(id, run), form, at)),
@@ -152,7 +155,6 @@ impl<'a> Reader<'a, '_> {
             },
             NodeKind::FootnoteReference => return self.footnote_reference(id, run, place),
             NodeKind::Image => InlineNode::Macro(InlineMacro::Image(Box::new(self.inline_image(id, at, run)))),
-            NodeKind::Target if self.span(id).is_some_and(|at| self.slice(at).starts_with(':')) => return Vec::new(),
             NodeKind::Target => {
                 let mut out = self.anchors(self.list(id, "ids"), place.as_ref());
                 out.extend(self.inlines(id, run));
@@ -160,9 +162,6 @@ impl<'a> Reader<'a, '_> {
             }
             // No role holds blanks alone: `target-notes` made it, between a link and its note.
             NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
-            // Messages stand beside the markup they are about, as the text of what a role enters in the
-            // index does; a generated number is not written.
-            NodeKind::Index | NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
             _ => match self.span(id) {
                 Some(at) => return self.written(at, run),
                 None => return self.nodes(&self.text_of(id), None, place, run),

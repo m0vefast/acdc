@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use acdc_parser::SourcePositions;
-use acdc_parser::ast::{BlockKind, StructuralRef};
+use acdc_parser::ast::{BlockKind, InlineKind, StructuralRef};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1624,7 +1624,7 @@ fn what_is_shown_is_shown_from_an_included_file_too() -> TestResult {
 #[test]
 fn included_text_stands_on_its_directive() -> TestResult {
     let mut wrong = Vec::new();
-    let mut included = 0;
+    let (mut included, mut in_files) = (0, 0);
     for (kind, source, _) in INCLUDES {
         let parsed = including(source)?;
         let directives: Vec<u32> = source.lines().zip(1..).filter(|(line, _)| line.contains(".. include::")).map(|(_, n)| n).collect();
@@ -1633,6 +1633,19 @@ fn included_text_stands_on_its_directive() -> TestResult {
             let at = inline.location();
             if [at.absolute_start(), at.absolute_end()].iter().any(|&byte| byte >= source.len() || !source.is_char_boundary(byte)) {
                 wrong.push(format!("{kind}: {}..{} is no place of the main file", at.absolute_start(), at.absolute_end()));
+            }
+            // What stands in a file stands where that file holds it: the first word of a text.
+            if let (Some(chain), InlineKind::Verbatim(text)) = (at.start().include_chain(), inline.kind())
+                && let Some(word) = text.text().split_whitespace().next()
+            {
+                let name = chain.last().unwrap_or_default();
+                let held = FILES.iter().find(|(path, _)| path.ends_with(name.trim_start_matches("../")));
+                let line = held.and_then(|(_, text)| text.trim_start_matches('\u{feff}').lines().nth(usize::try_from(at.start().line()).ok()? - 1)).unwrap_or_default();
+                let from: String = line.chars().skip(usize::try_from(at.start().column())? - 1).collect();
+                if !from.trim_start().starts_with(word) {
+                    wrong.push(format!("{kind}: {word:?} of {name} at line {} column {}, where {from:?} is", at.start().line(), at.start().column()));
+                }
+                in_files += 1;
             }
             if at.start().include_line() != at.end().include_line() {
                 wrong.push(format!("{kind}: a text from {:?} to {:?}", at.start(), at.end()));
@@ -1676,7 +1689,7 @@ fn included_text_stands_on_its_directive() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
-    assert!(included > 60, "fixture control: {included} places");
+    assert!(included > 60 && in_files > 10, "fixture control: {included} places, {in_files} texts");
     Ok(())
 }
 
