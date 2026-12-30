@@ -796,14 +796,35 @@ fn siblings_stand_in_order_inside_what_holds_them() -> TestResult {
     read.extend(inline_pages().into_iter().map(|(kind, page)| (kind.rsplit(", ").skip(1).collect::<Vec<_>>().join(", "), page.source)));
     read.extend(literal_pages().into_iter().map(|(kind, page)| (kind.split(", ").take(2).collect::<Vec<_>>().join(", "), page.source)));
     let mut unlike = Unlike::default();
+    let mut nowhere = Unlike::default();
     for (kind, source) in read {
-        unlike.add(&kind, &source, &misplaced(&source, &page(&source)?));
+        let page = page(&source)?;
+        unlike.add(&kind, &source, &misplaced(&source, &page));
+        nowhere.add(&kind, &source, &unplaced(&page));
     }
     for (kind, source, _) in INCLUDES {
-        unlike.add(kind, source, &misplaced(source, &serde_json::to_value(including(source)?.document())?));
+        let page = serde_json::to_value(including(source)?.document())?;
+        unlike.add(kind, source, &misplaced(source, &page));
+        nowhere.add(kind, source, &unplaced(&page));
     }
     unlike.judge(9000);
+    nowhere.judge(9000);
     Ok(())
+}
+
+/// What the page draws without telling where it stands.
+fn unplaced(node: &Value) -> Vec<String> {
+    let inner = match node {
+        Value::Array(nodes) => nodes.iter().collect(),
+        Value::Object(fields) => fields.values().collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+    };
+    let line = |n: usize| node.get("location")?.get(n)?.get("line")?.as_u64();
+    let nowhere = |n| line(n).is_none_or(|line| line == 0);
+    // An address is not drawn.
+    let drawn = node.get("type").is_some_and(|kind| kind != "url" && kind != "path" && kind != "name");
+    let own = (drawn && (nowhere(0) || nowhere(1))).then(|| format!("no place: {node}"));
+    own.into_iter().chain(inner.into_iter().flat_map(unplaced)).collect()
 }
 
 /// Rows drawn otherwise than written, by what they have in common, one of each shown.
@@ -1200,6 +1221,12 @@ const FILES: &[(&str, &str)] = &[
     ("doc/undrawn.rst", "Before.\n\n.. unknown:: thing\n\n   body\n\n:field: said\n\n.. function:: f(x)\n\n   Does.\n\nA :math:`x+y` end.\n"),
     ("doc/broken.rst", "Before.\n\n.. include:: gone.rst\n"),
     ("doc/quiet.rst", ".. a comment\n"),
+    ("doc/crlf.rst", "One\r\ntwo.\r\n\r\n.. unknown:: thing\r\n\r\n   body\r\n\r\nEnd.\r\n"),
+    ("doc/marked.rst", "\u{feff}.. unknown:: thing\n\nEnd.\n"),
+    ("doc/tabs.rst", ".. unknown::\tthing\n\n\t中 body\n\nA :math:`x\ty` end.\n"),
+    ("doc/feeds.rst", "One.\n\x0c\n.. unknown:: a\x0bb\n\nEnd.\n"),
+    ("doc/separated.rst", "One\u{2028}\ttwo.\n\n.. unknown::\tthing\n"),
+    ("doc/celled.rst", "+-----------------------+---+\n| .. include:: part.rst | z |\n+-----------------------+---+\n"),
 ];
 
 /// A document at `doc/main.rst` and the outline of it with what it includes.
@@ -1243,9 +1270,9 @@ const INCLUDES: &[(&str, &str, &str)] = &[
         r#"paragraph("Ring.") paragraph("Back.") literal("circular inclusion in \"include\" directive:\ndoc/ring.rst\n> doc/ring2.rst\n> doc/ring.rst\n> doc/main.rst" ".. include:: ring.rst")"#,
     ),
     (
-        "what is not drawn shows its text",
+        "what is not drawn shows its source",
         ".. include:: undrawn.rst\n",
-        r#"paragraph("Before.") literal(".. unknown:: thing\n\n   body") literal("field\nsaid") dlist(term[f](code("f(x)")) def("Does.")) paragraph("A x+y end.")"#,
+        r#"paragraph("Before.") literal(".. unknown:: thing\n\n   body") literal(":field: said") dlist(term[f](code(".. function:: f(x)")) def("Does.")) paragraph("A :math:`x+y` end.")"#,
     ),
     (
         "first in a quote",
@@ -1253,8 +1280,33 @@ const INCLUDES: &[(&str, &str, &str)] = &[
         r#"paragraph("a") quote(literal("Problems with \"include\" directive path:\nCannot be read: doc/gone.rst." ".. include:: gone.rst")) paragraph("b") quote(paragraph("Part"))"#,
     ),
     ("nothing drawn", "a\n\n.. include:: quiet.rst\n\nb\n", r#"paragraph("a") paragraph("b")"#),
+    ("lines that end in CR LF", ".. include:: crlf.rst\n", r#"paragraph("One\ntwo.") literal(".. unknown:: thing\n\n   body") paragraph("End.")"#),
+    ("a byte order mark", ".. include:: marked.rst\n", r#"literal(".. unknown:: thing") paragraph("End.")"#),
+    // A tab within a line of words is drawn as the blanks it is read as.
+    ("tabs written directly", ".. unknown::\tthing\n\n\t中 body\n\nA :math:`x\ty` end.\n", r#"literal(".. unknown::\tthing\n\n\t中 body") paragraph("A :math:`x      y` end.")"#),
+    ("tabs", ".. include:: tabs.rst\n", r#"literal(".. unknown::\tthing\n\n\t中 body") paragraph("A :math:`x      y` end.")"#),
+    ("tabs of 4", ".. include:: tabs.rst\n   :tab-width: 4\n", r#"literal(".. unknown::\tthing\n\n\t中 body") paragraph("A :math:`x  y` end.")"#),
+    ("tabs of none", ".. include:: tabs.rst\n   :tab-width: 0\n", r#"paragraph("中 body") paragraph("A :math:`xy` end.")"#),
+    // A separator of lines there: its tabs are shown as the blanks they are read as.
+    ("tabs after a line separator", ".. include:: separated.rst\n", r#"dlist(term("One") def("two.")) literal(".. unknown::    thing")"#),
+    (
+        "tabs of 4 read by the parser named",
+        ".. include:: tabs.rst\n   :parser: rst\n   :tab-width: 4\n",
+        r#"literal(".. unknown::\tthing\n\n\t中 body") paragraph("A :math:`x  y` end.")"#,
+    ),
+    ("form feeds", ".. include:: feeds.rst\n", r#"paragraph("One.") literal(".. unknown:: a\u{b}b") paragraph("End.")"#),
+    (
+        "in a cell",
+        "=  ==\nz  .. include:: undrawn.rst\n=  ==\n\nb\n",
+        r#"table(row(cell(paragraph("z")) cell(paragraph("Before.") literal(".. unknown:: thing\n\n   body") literal(":field: said") dlist(term[f](code(".. function:: f(x)")) def("Does.")) paragraph("A :math:`x+y` end.")))) paragraph("b")"#,
+    ),
+    (
+        "in a cell of an included table",
+        "a\n\n.. include:: celled.rst\n\nb\n",
+        r#"paragraph("a") table(row(cell(paragraph("Part " emphasis("one") ".") unordered(listItem("item"))) cell(paragraph("z")))) paragraph("b")"#,
+    ),
     // The directive as text, not read.
-    ("shown", "::\n\n  .. include:: part.rst\n", r#"listing(".. include:: part.rst")"#),
+    ("shown","::\n\n  .. include:: part.rst\n", r#"listing(".. include:: part.rst")"#),
     ("shown deeper than the rest", "::\n\n    .. include:: part.rst\n  b\n", r#"listing("  .. include:: part.rst\nb")"#),
 ];
 

@@ -1,5 +1,4 @@
-//! What `include` brings in. rstx gives all of it the place of the directive in the document's own
-//! text and says nothing of where it stands in its file.
+//! The files `include` reads, and the directives that read none.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -7,12 +6,12 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use acdc_parser::{Block, DelimitedBlockType, IncludeDirective, Position, Title, normalize_lexical};
-use rstx::{AttrValue, FileError, FileRequest, FileResolver, NodeId, NodeKind};
+use acdc_parser::{Block, IncludeDirective, Position, Title, normalize_lexical};
+use rstx::{FileError, FileRequest, FileResolver, NodeId, NodeKind};
 
+use crate::Reader;
 use crate::inlines::Run;
 use crate::places::directive_name;
-use crate::{Error, Reader};
 
 /// The text of the file at a path; none when it cannot be read.
 pub type ReadFile<'f> = &'f dyn Fn(&str) -> Result<Option<String>, NotRead>;
@@ -38,76 +37,74 @@ impl FileResolver for Files<'_> {
             self.waits.set(true);
             None
         });
-        text.map(String::into_bytes).ok_or_else(|| FileError::Other(format!("Cannot be read: {path}")))
+        // Its byte order mark is no text, as the document's own is none.
+        let bytes = |text: String| text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text).into_bytes();
+        text.map(bytes).ok_or_else(|| FileError::Other(format!("Cannot be read: {path}")))
     }
 }
 
 /// An `include` of the document's own text.
 pub(crate) struct Include {
-    pub(crate) at: Range<usize>,
     line: usize,
-    pub(crate) target: Range<usize>,
+    target: Range<usize>,
     /// Its target, as acdc keeps on each place of what it brought in.
-    pub(crate) chain: Arc<Vec<String>>,
-    /// Why nothing was read.
-    pub(crate) refused: Option<String>,
+    chain: Arc<Vec<String>>,
 }
 
-/// Whether `text` opens with an `include`.
-fn opens(text: &str) -> bool {
-    text.lines().next().and_then(directive_name).is_some_and(|name| name.eq_ignore_ascii_case("include"))
+/// An `include` that read nothing.
+pub(crate) struct Refused {
+    /// Its first byte and that of its target, in the text laid out.
+    pub(crate) at: usize,
+    pub(crate) target: usize,
+    pub(crate) reason: String,
+    /// It, unless it is written in a file.
+    include: Option<Include>,
+}
+
+/// Where the argument of the directive `written` is in it.
+fn argument(written: &str) -> Range<usize> {
+    let name = written.find("::").map_or(0, |name| name + 2);
+    let argument = written.get(name..).unwrap_or_default();
+    let start = name + argument.len() - argument.trim_start().len();
+    start..start + argument.trim_start().lines().next().unwrap_or_default().trim_end().len()
 }
 
 impl<'a> Reader<'a, '_> {
-    /// The includes of the document whose nodes are `order`, by the nodes that stand on them.
-    pub(crate) fn find_includes(&self, order: &[NodeId]) -> Vec<Include> {
-        let mut found: BTreeMap<usize, Include> = BTreeMap::new();
-        for &id in order {
-            // A message stands on the source it quotes, blanks before it and all.
-            let quoted = self.quoted(id).filter(|_| self.kind(id) == NodeKind::SystemMessage);
-            let Some(span) = self.span(quoted.unwrap_or(id)) else { continue };
-            let at = self.trimmed(span.clone()).start..span.end;
+    /// The include of the document written at `at` of its own text.
+    pub(crate) fn include_at(&self, at: &Range<usize>) -> Include {
+        let target = argument(self.own.get(at.clone()).unwrap_or_default());
+        let target = at.start + target.start..at.start + target.end;
+        let chain = Arc::new(vec![self.own.get(target.clone()).unwrap_or_default().to_owned()]);
+        Include { line: self.own_lines().of(at.start) + 1, target, chain }
+    }
+
+    /// The includes a message says why nothing was read of, among the nodes `order`.
+    pub(crate) fn find_refused(&self, order: &[NodeId]) -> Vec<Refused> {
+        let mut found = BTreeMap::new();
+        for &id in order.iter().filter(|&&id| self.kind(id) == NodeKind::SystemMessage) {
+            let Some(quoted) = self.quoted(id) else { continue };
+            let Some(at) = self.span(quoted).map(|at| self.trimmed(at)) else { continue };
             let written = self.slice(at.clone());
             let first = written.lines().next();
-            // What holds other nodes may be this document's, and begin with the directive.
-            let holds = self.kind(id) != NodeKind::SystemMessage && self.tree.children(id).next().is_some();
-            if holds || !opens(written) || self.above_message(id) {
-                continue;
-            }
+            let opens = first.and_then(directive_name).is_some_and(|name| name.eq_ignore_ascii_case("include"));
             // A literal block may show a directive.
-            let shows = |id: NodeId| self.text_of(id).lines().next().map(str::trim_start) == first;
-            let refused = match quoted {
-                Some(quoted) => shows(quoted).then(|| self.reason(id)),
-                None if self.kind(id) == NodeKind::SystemMessage || shows(id) => continue,
-                None => None,
-            };
-            let read = refused.is_none();
-            let include = found.entry(at.start).or_insert_with(|| self.include(at.clone(), refused));
-            include.at.end = include.at.end.max(at.end);
-            // A ring ends at the directive it began with, after what that brought in.
-            if read {
-                include.refused = None;
+            let shown = self.text_of(quoted).lines().next().map(str::trim_start) == first;
+            if opens && shown && !self.above_message(id) {
+                let include = self.laid.include(&at).is_none().then(|| self.include_at(&self.laid.own(&at)));
+                found.entry(at.start).or_insert_with(|| Refused { at: at.start, target: at.start + argument(written).start, reason: self.reason(id), include });
             }
         }
         found.into_values().collect()
     }
 
-    fn include(&self, at: Range<usize>, refused: Option<String>) -> Include {
-        let written = self.slice(at.clone());
-        let name = written.find("::").map_or(0, |name| name + 2);
-        let argument = written.get(name..).unwrap_or_default();
-        let start = at.start + name + argument.len() - argument.trim_start().len();
-        let target = start..start + argument.trim_start().lines().next().unwrap_or_default().trim_end().len();
-        let chain = Arc::new(vec![self.slice(target.clone()).to_owned()]);
-        Include { line: self.line_of(at.start) + 1, at, target, chain, refused }
-    }
-
     pub(crate) fn include_directives(&self) -> Vec<IncludeDirective> {
+        let all = self.includes.iter().chain(self.refused.iter().filter_map(|refused| refused.include.as_ref()));
+        let all: BTreeMap<usize, &Include> = all.map(|include| (include.target.start, include)).collect();
         let told = |include: &Include| {
-            let target = self.slice(include.target.clone());
+            let target = self.own.get(include.target.clone()).unwrap_or_default();
             IncludeDirective {
                 line: include.line,
-                target_column: include.target.start - self.line_start(include.target.start),
+                target_column: include.target.start - self.own_lines().start(include.target.start),
                 target: target.to_owned(),
                 resolved_target: target.to_owned(),
                 path: normalize_lexical(Path::new(target)).to_string_lossy().into_owned(),
@@ -115,7 +112,7 @@ impl<'a> Reader<'a, '_> {
                 unread: None,
             }
         };
-        self.includes.iter().map(told).collect()
+        all.into_values().map(told).collect()
     }
 
     fn above_message(&self, id: NodeId) -> bool {
@@ -128,82 +125,23 @@ impl<'a> Reader<'a, '_> {
         self.tree.children(id).find(|&child| self.kind(child) == NodeKind::Paragraph).map_or_default(|said| self.text_of(said))
     }
 
-    /// The include that brought in what stands at `at`.
-    pub(crate) fn included(&self, at: &Range<usize>) -> Option<&Include> {
-        self.includes.iter().find(|include| include.refused.is_none() && include.at.start <= at.start && at.end <= include.at.end)
+    pub(crate) fn is_included(&self, at: &Range<usize>) -> bool {
+        self.laid.include(at).is_some()
     }
 
-    pub(crate) fn is_included(&self, id: NodeId) -> bool {
-        self.span(id).is_some_and(|at| self.included(&at).is_some())
-    }
-
-    /// The place in its file of what an include brought in at `at`: rstx does not say which line.
+    /// The place of what an include brought in at `at`: its directive's line.
     pub(crate) fn include_place(&self, at: &Range<usize>) -> Option<Position> {
-        let include = self.included(at)?;
+        let include = self.includes.get(self.laid.include(at)?)?;
         let mut place = Position::from_line_col(1, 1);
         (place.file, place.include_line) = (Some(include.chain.clone()), Some(u32::try_from(include.line).ok()?));
         Some(place)
     }
 
-    /// The text of the included node `id`, which is not drawn and whose source is in another file.
-    pub(crate) fn included_source(&self, id: NodeId) -> Result<Option<Block<'a>>, Error> {
-        let quoted = self.quoted(id).filter(|_| self.kind(id) == NodeKind::SystemMessage);
-        let text = quoted.map_or_else(|| self.lines_of(id), |quoted| self.text_of(quoted));
-        let refused = quoted.is_some() && opens(&text);
-        // Docutils reads on after a message below an error, and draws what it quotes.
-        let read = self.kind(id) == NodeKind::SystemMessage && !refused && (quoted.is_none() || self.number(id, "level").is_some_and(|level| level < 3));
-        let text = text.trim_end();
-        if read || text.is_empty() {
-            return Ok(None);
-        }
-        let at = self.span(id);
-        let nodes = self.nodes(text, None, at.clone(), &Run { verbatim: true, ..Run::default() });
-        let mut block = self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", at.clone(), self.named(self.list(id, "ids"), at.as_ref()))?;
-        if let Some(at) = at.filter(|_| refused) {
-            self.give_reason(&mut block, &self.reason(id), at.start);
-        }
-        Ok(Some(block))
-    }
-
     /// Show above `block`, an include's source, why nothing was read. Nobody wrote it: it stands
     /// at the path, `at`, since the page tells a title from its block's text by where each starts.
-    pub(crate) fn give_reason(&self, block: &mut Block<'a>, reason: &str, at: usize) {
+    pub(crate) fn give_reason(&self, block: &mut Block<'a>, refused: &Refused) {
         if let Block::DelimitedBlock(block) = block {
-            block.set_title(Title::new(self.nodes(reason, None, Some(at..at), &Run::default())));
-        }
-    }
-
-    /// The texts of the blocks in `id`, each on its own line; a directive rstx does not know, as it
-    /// is written.
-    fn lines_of(&self, id: NodeId) -> String {
-        if self.tree.children(id).any(|child| self.kind(child) == NodeKind::Text) || self.tree.get(id).is_some_and(|node| node.text().is_some()) {
-            return self.text_of(id);
-        }
-        let parts: Vec<String> = self.tree.children(id).map(|child| self.lines_of(child)).filter(|text| !text.is_empty()).collect();
-        let content = parts.join("\n");
-        let Some(name) = self.word(id, "directive") else { return content };
-        let mut out = format!(".. {name}:: {}", self.word(id, "arguments").unwrap_or_default()).trim_end().to_owned();
-        for attr in self.tree.get(id).map_or(&[][..], rstx::Node::attrs) {
-            if let (Some(option), AttrValue::Str(value)) = (attr.name.strip_prefix("option-"), &attr.value) {
-                out.push_str(format!("\n   :{option}: {value}").trim_end());
-            }
-        }
-        if !content.is_empty() {
-            out.push('\n');
-            content.lines().for_each(|line| out.push_str(format!("\n   {line}").trim_end_matches(' ')));
-        }
-        out
-    }
-
-    /// The signature `id`, whose brackets rstx leaves to the page.
-    pub(crate) fn signature(&self, id: NodeId) -> String {
-        let parts = |between: &str| self.tree.children(id).map(|child| self.signature(child)).collect::<Vec<_>>().join(between);
-        #[expect(clippy::wildcard_enum_match_arm, reason = "the others hold all of their text")]
-        match self.kind(id) {
-            NodeKind::DescParameterlist => format!("({})", parts(", ")),
-            NodeKind::DescTypeParameterList | NodeKind::DescOptional => format!("[{}]", parts(", ")),
-            NodeKind::DescReturns => format!(" -> {}", parts("")),
-            _ => self.tree.get(id).and_then(rstx::Node::text).map_or_else(|| parts(""), str::to_owned),
+            block.set_title(Title::new(self.nodes(&refused.reason, None, Some(refused.target..refused.target), &Run::default())));
         }
     }
 }

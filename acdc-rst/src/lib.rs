@@ -3,6 +3,7 @@
 mod blocks;
 mod includes;
 mod inlines;
+mod laid;
 mod places;
 mod reach;
 mod tabs;
@@ -16,10 +17,11 @@ use acdc_parser::{Anchor, Location, ParseResult, Position, TreeText};
 use rstx::{AttrValue, NodeId, NodeKind};
 
 pub use crate::includes::{NotRead, ReadFile};
-use crate::includes::{Files, Include};
+use crate::includes::{Files, Include, Refused};
+use crate::laid::Laid;
 use crate::places::Places;
 pub use crate::reach::{Mark, Reach};
-use crate::tabs::Tabs;
+use crate::tabs::{STOP, Tabs};
 
 /// Text this crate does not read.
 #[derive(Debug, thiserror::Error)]
@@ -54,11 +56,12 @@ pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
 ///
 /// Those of [`parse`], and [`NotRead`] once `read` was asked for every file that could be told.
 pub fn parse_with_reach(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<(ParseResult, Reach), Error> {
-    let (expanded, tabs) = Tabs::expand(source);
+    let (expanded, tabs) = Tabs::expand(source, STOP);
     let tree = tree(&expanded, file, read)?;
+    let laid = Laid::new(source, tabs, &tree);
     let (mut reach, mut includes) = (Reach::default(), Vec::new());
-    let parsed = ParseResult::from_tree(source, file, |source, text| {
-        let reader = Reader::new(source, text, &tree, tabs, read.is_some());
+    let parsed = ParseResult::from_tree(source, file, |_, text| {
+        let reader = Reader::new(source, text, &tree, &laid, read.is_some());
         reach = reader.reach();
         includes = reader.include_directives();
         reader.document()
@@ -115,15 +118,62 @@ struct Line {
     ascii: bool,
 }
 
+struct Lines {
+    all: Vec<Line>,
+    /// The line last asked for: the next one asked for is most often the same or the one after.
+    last: Cell<usize>,
+}
+
+impl Lines {
+    fn new(text: &str) -> Self {
+        let mut all = Vec::new();
+        let (mut start, mut read) = (0, 0);
+        for line in text.split_inclusive('\n') {
+            let kept = line.trim_end_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r', '\0']);
+            let len = kept.len();
+            all.push(Line { start, read, len, ascii: kept.is_ascii() });
+            start += line.len();
+            read += len + 1;
+        }
+        if text.is_empty() || text.ends_with('\n') {
+            all.push(Line { start, read, len: 0, ascii: true });
+        }
+        Self { all, last: Cell::default() }
+    }
+
+    fn get(&self, index: usize) -> Option<&Line> {
+        self.all.get(index)
+    }
+
+    /// The line `byte` is on.
+    fn of(&self, byte: usize) -> usize {
+        let last = self.last.get();
+        let holds = |&index: &usize| self.get(index).is_some_and(|line| line.start <= byte) && self.get(index + 1).is_none_or(|next| byte < next.start);
+        let index = [last, last + 1].into_iter().find(holds).unwrap_or_else(|| self.all.partition_point(|line| line.start <= byte).saturating_sub(1));
+        self.last.set(index);
+        index
+    }
+
+    /// Where that line starts.
+    fn start(&self, byte: usize) -> usize {
+        self.get(self.of(byte)).map_or(0, |line| line.start)
+    }
+}
+
+/// Every place it works with is one of `source`; [`Reader::at`] tells acdc's, of `own`.
 struct Reader<'a, 'd> {
-    source: &'a str,
+    /// The text with the files it includes laid out in it.
+    source: &'d str,
+    laid: &'d Laid<'d>,
+    lines: Lines,
+    /// The document's own text, and its lines where it is not all of `source`.
+    own: &'d str,
+    own_lines: Option<Lines>,
     text: TreeText<'a>,
     tree: &'d rstx::Document,
-    tabs: Tabs,
-    lines: Vec<Line>,
-    /// The line last asked for: the next one asked for is most often the same or the one after.
-    last_line: Cell<usize>,
+    /// By [`Laid::include`].
     includes: Vec<Include>,
+    refused: Vec<Refused>,
     places: Places,
     /// Where the notes `target-notes` makes stand, and all they hold: after the directive. rstx
     /// gives them the place of the link each is about.
@@ -139,28 +189,18 @@ struct Reader<'a, 'd> {
 }
 
 impl<'a, 'd> Reader<'a, 'd> {
-    /// `tree`: of `source` with its `tabs` expanded. `includes`: whether files were read.
-    fn new(source: &'a str, text: TreeText<'a>, tree: &'d rstx::Document, tabs: Tabs, includes: bool) -> Self {
-        let mut lines = Vec::new();
-        let (mut start, mut read) = (0, 0);
-        for line in source.split_inclusive('\n') {
-            let kept = line.trim_end_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r', '\0']);
-            let len = kept.len();
-            lines.push(Line { start, read, len, ascii: kept.is_ascii() });
-            start += line.len();
-            read += len + 1;
-        }
-        if source.is_empty() || source.ends_with('\n') {
-            lines.push(Line { start, read, len: 0, ascii: true });
-        }
+    /// `laid`: of the text `own`, read as `tree`. `includes`: whether files were read.
+    fn new(own: &'d str, text: TreeText<'a>, tree: &'d rstx::Document, laid: &'d Laid<'d>, includes: bool) -> Self {
         let mut reader = Self {
-            source,
+            source: &laid.text,
+            laid,
+            lines: Lines::new(&laid.text),
+            own,
+            own_lines: (!laid.includes.is_empty()).then(|| Lines::new(own)),
             text,
             tree,
-            tabs,
-            lines,
-            last_line: Cell::default(),
             includes: Vec::new(),
+            refused: Vec::new(),
             places: Places::default(),
             made: HashMap::new(),
             substitutions: Vec::new(),
@@ -180,8 +220,9 @@ impl<'a, 'd> Reader<'a, 'd> {
             order.extend(self.tree.children(id));
             next += 1;
         }
+        self.includes = self.laid.includes.iter().map(|at| self.include_at(at)).collect();
         if includes {
-            self.includes = self.find_includes(&order);
+            self.refused = self.find_refused(&order);
         }
         self.places = self.places(&order);
         self.made = self.made(&order);
@@ -253,8 +294,11 @@ impl<'a, 'd> Reader<'a, 'd> {
         if let Some(at) = self.made.get(&id) {
             return Some(at.clone());
         }
-        let span = self.tree.get(id)?.span();
-        let at = self.tabs.written(span.start..span.end);
+        let (file, span) = match self.tree.origin(id) {
+            Some((file, span)) => (Some(file), span),
+            None => (None, self.tree.get(id)?.span()),
+        };
+        let at = self.laid.place(file, span.start..span.end);
         (at != (0..0) && self.source.get(at.clone()).is_some()).then_some(at)
     }
 
@@ -277,7 +321,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         self.slice(at).trim().is_empty()
     }
 
-    fn slice(&self, at: Range<usize>) -> &'a str {
+    fn slice(&self, at: Range<usize>) -> &'d str {
         self.source.get(at).unwrap_or_default()
     }
 
@@ -326,26 +370,27 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     fn line_of(&self, byte: usize) -> usize {
-        let last = self.last_line.get();
-        let holds = |&index: &usize| self.lines.get(index).is_some_and(|line| line.start <= byte) && self.lines.get(index + 1).is_none_or(|next| byte < next.start);
-        let index = [last, last + 1].into_iter().find(holds).unwrap_or_else(|| self.lines.partition_point(|line| line.start <= byte).saturating_sub(1));
-        self.last_line.set(index);
-        index
+        self.lines.of(byte)
     }
 
     fn line_start(&self, byte: usize) -> usize {
-        self.lines.get(self.line_of(byte)).map_or(0, |line| line.start)
+        self.lines.start(byte)
     }
 
-    /// `byte` as acdc counts it: a byte of the text it reads, its line and its column.
+    fn own_lines(&self) -> &Lines {
+        self.own_lines.as_ref().unwrap_or(&self.lines)
+    }
+
+    /// `byte` of the document's own text as acdc counts it: a byte of the text it reads, its line and
+    /// its column.
     fn place(&self, byte: usize) -> (usize, Position) {
-        let index = self.line_of(byte);
-        let Some(line) = self.lines.get(index) else { return (0, Position::from_line_col(1, 1)) };
+        let index = self.own_lines().of(byte);
+        let Some(line) = self.own_lines().get(index) else { return (0, Position::from_line_col(1, 1)) };
         let within = byte.saturating_sub(line.start).min(line.len);
         if line.ascii {
             return (line.read + within, Position::from_line_col(index + 1, within + 1));
         }
-        let before = self.slice(line.start..line.start + within);
+        let before = self.own.get(line.start..line.start + within).unwrap_or_default();
         // The first line starts after a byte order mark.
         let before = if index == 0 { before.trim_start_matches('\u{feff}') } else { before };
         (line.read + within, Position::from_line_col(index + 1, before.chars().count() + 1))
@@ -354,30 +399,32 @@ impl<'a, 'd> Reader<'a, 'd> {
     /// The bytes `at` as acdc's location, whose end is the start of the last character; without any,
     /// acdc's unknown one.
     fn at(&self, at: impl Into<Option<Range<usize>>>) -> Location {
-        let Some(at) = at.into() else { return Location::default() };
-        let last = self.slice(at.clone()).char_indices().next_back().map_or(at.start, |(i, _)| at.start + i);
         let mut location = Location::default();
+        let Some(at) = at.into() else { return location };
+        // Without a byte: the directive's own is another file's.
+        if let Some(place) = self.include_place(&at) {
+            (location.start, location.end) = (place.clone(), place);
+            return location;
+        }
+        let at = self.laid.own(&at);
+        let last = self.own.get(at.clone()).unwrap_or_default().char_indices().next_back().map_or(at.start, |(i, _)| at.start + i);
         (location.absolute_start, location.start) = self.place(at.start);
         (location.absolute_end, location.end) = self.place(last);
-        // Nor does it say which byte: the directive's own is another file's.
-        if let Some(place) = self.include_place(&at) {
-            location = Location::default();
-            (location.start, location.end) = (place.clone(), place);
-        }
         location
     }
 
     /// The empty place at `byte`, which acdc ends at the character before it. Its line and column
     /// stay on `byte`'s line: the one before can change while the block holding `byte` does not.
     fn empty_at(&self, byte: usize) -> Location {
-        if self.included(&(byte..byte)).is_some() {
+        if self.is_included(&(byte..byte)) {
             return self.at(byte..byte);
         }
-        let before = self.slice(0..byte).char_indices().next_back().map_or(byte, |(at, _)| at);
+        let byte = self.laid.own(&(byte..byte)).start;
+        let before = self.own.get(0..byte).unwrap_or_default().char_indices().next_back().map_or(byte, |(at, _)| at);
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(byte);
         (location.absolute_end, location.end) = self.place(before);
-        if byte == self.line_start(byte) {
+        if byte == self.own_lines().start(byte) {
             location.end = location.start.clone();
         }
         location

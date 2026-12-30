@@ -9,7 +9,7 @@ use acdc_parser::{
 use rstx::{NodeId, NodeKind};
 
 use crate::Reader;
-use crate::tabs::{blanks, is_break};
+use crate::tabs::is_break;
 
 pub(crate) type Inlines<'a> = Vec<InlineNode<'a>>;
 
@@ -146,8 +146,6 @@ impl<'a> Reader<'a, '_> {
             NodeKind::DownloadReference => return self.inlines(id, run),
             NodeKind::Inline if self.has_class(id, |class| class == "xref" || class == "std") => return self.inlines(id, run),
             NodeKind::Inline if self.is_label(id) => return self.nodes(&self.text_of(id), None, self.note_head(id), run),
-            // What a role enters in the index: its text stands beside it.
-            NodeKind::Index => return Vec::new(),
             NodeKind::Reference => match self.target(id) {
                 Some(to) => link(to, self.inlines(id, run), at),
                 None => return self.inlines(id, run),
@@ -162,9 +160,10 @@ impl<'a> Reader<'a, '_> {
             }
             // No role holds blanks alone: `target-notes` made it, between a link and its note.
             NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
-            // Messages stand beside the markup they are about; a generated number is not written.
-            NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
-            _ => match self.span(id).filter(|_| !self.is_included(id)) {
+            // Messages stand beside the markup they are about, as the text of what a role enters in the
+            // index does; a generated number is not written.
+            NodeKind::Index | NodeKind::SystemMessage |NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
+            _ => match self.span(id) {
                 Some(at) => return self.written(at, run),
                 None => return self.nodes(&self.text_of(id), None, place, run),
             },
@@ -245,7 +244,7 @@ impl<'a> Reader<'a, '_> {
             text.push_str(words);
             if words.len() < part.len() {
                 let tab = start + words.len();
-                let blanks = self.tabs.blanks(tab);
+                let blanks = self.laid.blanks(tab);
                 pieces.push(Piece::new(text.len()..text.len() + blanks, tab..tab + 1));
                 text.extend(std::iter::repeat_n(' ', blanks));
             }
@@ -264,6 +263,9 @@ impl<'a> Reader<'a, '_> {
         if text.is_empty() {
             // `|version|`, which only a `conf.py` tells.
             return if written.starts_with('|') { self.written(span, run) } else { Vec::new() };
+        }
+        if self.is_included(&span) {
+            return self.nodes(text, None, Some(span), run);
         }
         if let Some(content) = role_content(written).filter(|_| written != text) {
             let content = span.start + content.start..span.start + content.end;
@@ -363,7 +365,7 @@ impl<'a> Reader<'a, '_> {
             if run.verbatim { InlineNode::VerbatimText(Verbatim::new(text, at)) } else { InlineNode::RawText(Raw::new(text, vec![Substitution::SpecialChars], at)) }
         };
         let whole = if run.filled { run.stands.clone() } else { whole };
-        let own = !run.filled && whole.as_ref().is_none_or(|whole| self.included(whole).is_none());
+        let own = !run.filled && whole.as_ref().is_none_or(|whole| !self.is_included(whole));
         let Some(pieces) = pieces.filter(|_| own) else {
             return Some(text).filter(|text| !text.is_empty()).map(|text| node(text, whole)).into_iter().collect();
         };
@@ -437,7 +439,7 @@ impl<'a> Reader<'a, '_> {
                     }
                     _ => pieces.push(Piece::new(text, start..here(rest))),
                 }
-                owed = if next == '\t' { self.tabs.blanks(start) - 1 } else { 0 };
+                owed = if next == '\t' { self.laid.blanks(start).saturating_sub(1) } else { 0 };
                 cut = c == ' ' && next != ' ';
                 break;
             }
@@ -507,7 +509,7 @@ impl<'a> Reader<'a, '_> {
                 break;
             }
             start = line + byte;
-            left = left.saturating_sub(self.tabs.blanks(start));
+            left = left.saturating_sub(self.laid.blanks(start));
         }
         start..at
     }
@@ -541,9 +543,9 @@ impl<'a> Reader<'a, '_> {
     /// The characters of `line`, each with the display column it starts at, tabs as wide as docutils
     /// reads them.
     fn columns(&self, line: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
-        let ends = self.slice(line.clone()).char_indices().scan((0, 0), |(before, width), (at, c)| {
-            let (read, wide) = if c == '\t' { (blanks(*before), blanks(*before)) } else { (1, rstx::column_width(c.encode_utf8(&mut [0; 4]))) };
-            (*before, *width) = (*before + read, *width + wide);
+        let start = line.start;
+        let ends = self.slice(line.clone()).char_indices().scan(0, move |width, (at, c)| {
+            *width += if c == '\t' { self.laid.blanks(start + at) } else { rstx::column_width(c.encode_utf8(&mut [0; 4])) };
             Some((at + c.len_utf8(), *width))
         });
         [(0, 0)].into_iter().chain(ends).map(move |(at, width)| (line.start + at, width))

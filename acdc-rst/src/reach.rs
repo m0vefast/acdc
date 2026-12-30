@@ -16,7 +16,7 @@ pub type Mark = (usize, usize, u64);
 pub struct Reach {
     /// The nodes in reading order, each with all that is not its own text: what it was read as, how
     /// deep it stands, its ids, where it leads, its number. One that holds blocks stands at its
-    /// first byte alone.
+    /// first byte alone. Then the text of each file an `include` reads, at the directive.
     pub nodes: Vec<Mark>,
     /// The definitions whose text is drawn at the references to them.
     pub carried: Vec<Range<usize>>,
@@ -74,6 +74,11 @@ impl Reader<'_, '_> {
                 }
             }
         }
+        for (at, text) in self.laid.files() {
+            let mut what = DefaultHasher::new();
+            text.hash(&mut what);
+            reach.nodes.push((at.start, at.end, what.finish()));
+        }
         reach
     }
 
@@ -83,8 +88,7 @@ impl Reader<'_, '_> {
         let numbered = matches!(parent, NodeKind::Label | NodeKind::FootnoteReference | NodeKind::CitationReference);
         // A table's own parts are made of nothing but its text.
         let Some(span) = self.span(id) else { return };
-        let included = self.included(&span).is_some();
-        if kind == NodeKind::Text && !numbered && !included || matches!(kind, NodeKind::Document | NodeKind::Tgroup | NodeKind::Colspec | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
+        if kind == NodeKind::Text && !numbered || matches!(kind, NodeKind::Document | NodeKind::Tgroup | NodeKind::Colspec | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
             return;
         }
         let mut what = DefaultHasher::new();
@@ -112,13 +116,10 @@ impl Reader<'_, '_> {
                 }
             }
         }
-        if included && let Some(node) = self.tree.get(id) {
-            // Its text is none of this one's.
-            format!("{:?}", node.attrs()).hash(&mut what);
-        }
         if matches!(kind, NodeKind::SubstitutionDefinition | NodeKind::Footnote) {
-            reach.carried.extend(self.extent(id));
+            reach.carried.extend(self.extent(id).map(|at| self.laid.own(&at)));
         }
-        reach.nodes.push((span.start, if within_a_block(kind) { span.end } else { span.start }, what.finish()));
+        let own = self.laid.own(&span);
+        reach.nodes.push((own.start, if within_a_block(kind) { own.end } else { own.start }, what.finish()));
     }
 }

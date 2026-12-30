@@ -4635,8 +4635,6 @@ dependencies = [
 [[package]]
 name = "rstx-core"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b34e72315931df5bee2990effb5d4b76d4b99c0b5f9040da8cbc1b4779deafd"
 
 [[package]]
 name = "rstx-render"

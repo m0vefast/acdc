@@ -20,7 +20,8 @@ type Blocks<'a> = Vec<Block<'a>>;
 struct Frame {
     section: u8,
     list: u8,
-    cell: bool,
+    /// In a cell, the first byte of its table.
+    table: Option<usize>,
 }
 
 /// What a node of a body gives the page.
@@ -79,14 +80,14 @@ impl<'a> Reader<'a, '_> {
             }));
         }
         let start = if self.source.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
-        document.set_blocks(self.body(&kids, start..self.source.len(), &[], Frame { section: 1, list: 1, cell: false })?);
+        document.set_blocks(self.body(&kids, start..self.laid.end, &[], Frame { section: 1, list: 1, table: None })?);
         let mut notes: Vec<(u32, NodeId)> = self.notes.values().copied().collect();
         notes.sort_unstable();
         notes.dedup();
         // A note is registered where the reference that carries its text stands, as AsciiDoc's are.
         let referred: HashMap<u32, Option<Range<usize>>> = self.referred.borrow().iter().cloned().collect();
         document.set_footnotes(notes.into_iter().filter_map(|(number, id)| Some(FootnoteDefinition::new(self.note_text(id), number, self.at(referred.get(&number)?.clone())))));
-        document.set_location(self.at(self.trimmed(start..self.source.len())));
+        document.set_location(self.at(self.trimmed(start..self.laid.end)));
         Ok(document)
     }
 
@@ -94,17 +95,8 @@ impl<'a> Reader<'a, '_> {
     /// block covers and is not `apart`, that block's own markup, is shown as it is: so is what a block
     /// without a place was read from.
     fn body(&self, kids: &[NodeId], region: Range<usize>, apart: &[Range<usize>], frame: Frame) -> Result<Blocks<'a>, Error> {
-        if frame.cell {
-            return self.cell_body(kids, frame);
-        }
-        if !region.is_empty() && self.included(&region).is_some() {
-            let mut out = Vec::new();
-            for &child in kids.iter().filter(|&&child| !self.is_messages(child)) {
-                if let Read::Drawn(block) = self.block(child, self.extent(child), frame)? {
-                    out.push(*block);
-                }
-            }
-            return Ok(out);
+        if let Some(table) = frame.table {
+            return self.cell_body(kids, table, frame);
         }
         let mut order: Vec<_> = apart.iter().filter(|at| !at.is_empty()).map(|at| (at.clone(), None)).collect();
         order.extend(kids.iter().filter(|&&child| !self.is_messages(child)).filter_map(|&child| Some((self.extent(child)?, Some(child)))));
@@ -122,7 +114,7 @@ impl<'a> Reader<'a, '_> {
                     let next = order.iter().skip(index + 1).find(|(at, next)| next.is_some_and(|next| self.kind(next) == NodeKind::Section || at.start >= self.last_end(child)));
                     at.end = next.map_or(region.end, |(next, _)| next.start);
                 }
-                match self.block(child, Some(at.clone()), frame)? {
+                match self.read(child, Some(at.clone()), frame)? {
                     Read::Drawn(block) => drawn = Some(block),
                     Read::Silent => {}
                     Read::Source => {
@@ -149,12 +141,20 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// The blocks of a table cell. Its lines share the source with other cells, so what it does not
-    /// draw cannot be shown alone: the whole table is shown as it is written.
-    fn cell_body(&self, kids: &[NodeId], frame: Frame) -> Result<Blocks<'a>, Error> {
+    /// draw cannot be shown alone: the whole table is shown as it is written. A file it includes has
+    /// lines of its own.
+    fn cell_body(&self, kids: &[NodeId], table: usize, frame: Frame) -> Result<Blocks<'a>, Error> {
         let mut out = Vec::new();
         let (mut drawn, mut unread) = (Vec::new(), Vec::new());
-        for &child in kids {
-            match self.block(child, self.extent(child), frame)? {
+        let around = self.laid.file_in_table(table);
+        let file = |child: NodeId| self.extent(child).and_then(|at| self.laid.file_in_table(at.start)).filter(|file| Some(file) != around.as_ref());
+        for together in kids.chunk_by(|&a, &b| file(a).is_some_and(|at| file(b) == Some(at))) {
+            let Some(&child) = together.first() else { continue };
+            if let Some(region) = file(child) {
+                out.extend(self.body(together, region, &[], Frame { table: None, ..frame })?);
+                continue;
+            }
+            match self.read(child, self.extent(child), frame)? {
                 Read::Drawn(block) => {
                     drawn.extend(self.extent(child));
                     out.push(*block);
@@ -175,6 +175,8 @@ impl<'a> Reader<'a, '_> {
         let mut chunks: Vec<Range<usize>> = Vec::new();
         let starts_in = |child, at: &Range<usize>| self.extent(child).is_some_and(|own| at.contains(&own.start));
         let (mut at, mut after_blank) = (gap.start, true);
+        // What two files hold is not one text.
+        let mut part = self.laid.part(gap.start);
         for line in self.slice(gap).split_inclusive('\n') {
             let here = at..at + line.trim_end().len();
             at += line.len();
@@ -182,7 +184,8 @@ impl<'a> Reader<'a, '_> {
                 after_blank = true;
                 continue;
             }
-            let starts = after_blank && unread.iter().any(|&child| starts_in(child, &here));
+            let before = std::mem::replace(&mut part, self.laid.part(here.start));
+            let starts = part != before || after_blank && unread.iter().any(|&child| starts_in(child, &here));
             match chunks.last_mut() {
                 Some(chunk) if !starts => chunk.end = here.end,
                 _ => chunks.push(here),
@@ -217,10 +220,8 @@ impl<'a> Reader<'a, '_> {
         let nodes = self.nodes(&text, Some(pieces), Some(at.clone()), &run);
         let mut block = self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", Some(at.clone()), self.named(ids, Some(&at)))?;
         let opening = self.trimmed(at.clone()).start;
-        if let Some(include) = self.includes.iter().find(|include| include.at.start == opening)
-            && let Some(reason) = &include.refused
-        {
-            self.give_reason(&mut block, reason, include.target.start);
+        if let Some(refused) = self.refused.iter().find(|refused| refused.at == opening) {
+            self.give_reason(&mut block, refused);
         }
         Ok(block)
     }
@@ -232,28 +233,31 @@ impl<'a> Reader<'a, '_> {
             && self.tree.children(id).any(|title| self.kind(title) == NodeKind::Title && self.span(title) == self.span(self.tree.root()))
     }
 
-    fn block(&self, id: NodeId, extent: Option<Range<usize>>, frame: Frame) -> Result<Read<'a>, Error> {
+    /// What the page shows for `id`, written in `extent`. A kind with no arm of its own is one nobody
+    /// decided on: clippy refuses the `_` then.
+    #[expect(clippy::too_many_lines, reason = "one line for each kind there is")]
+    fn read(&self, id: NodeId, extent: Option<Range<usize>>, frame: Frame) -> Result<Read<'a>, Error> {
         let Some(extent) = extent else { return Ok(Read::Source) };
-        match self.read(id, extent, frame)? {
-            Read::Source if self.is_included(id) => Ok(self.included_source(id)?.map_or(Read::Silent, Into::into)),
-            read => Ok(read),
-        }
-    }
-
-    fn read(&self, id: NodeId, extent: Range<usize>, frame: Frame) -> Result<Read<'a>, Error> {
+        let kind = self.kind(id);
         // Nested blocks go through here: what is built is built in the functions it calls, so that
         // its frame stays small.
-        #[expect(clippy::wildcard_enum_match_arm, reason = "every other kind shows its source")]
-        match self.kind(id) {
+        match kind {
+            // The messages about references, which docutils adds.
             NodeKind::Section if self.is_messages(id) => Ok(Read::Silent),
             NodeKind::Section => self.section(id, extent, frame),
-            // Titles are drawn by the section or document they name; docutils draws none of the others.
             // A target a directive makes (`index`, `module`) stands on that directive, which is shown.
             NodeKind::Target if self.is_directive(id) => Ok(Read::Source),
-            NodeKind::Title | NodeKind::Subtitle | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Target => Ok(Read::Silent),
+            // The section or document it names draws it.
+            NodeKind::Title | NodeKind::Subtitle
+            // Nobody reads it on the page.
+            | NodeKind::Comment
+            // Drawn where it is referred to.
+            | NodeKind::SubstitutionDefinition
+            // A name or an address for the references to it.
+            | NodeKind::Target => Ok(Read::Silent),
             NodeKind::Paragraph => self.paragraph(id, frame),
             NodeKind::Rubric => self.rubric(id, frame),
-            NodeKind::Desc if !frame.cell => self.described_object(id, frame),
+            NodeKind::Desc if frame.table.is_none() => self.described_object(id, frame),
             NodeKind::Container => self.captioned(id, frame),
             NodeKind::BulletList => self.bullets(id, frame),
             NodeKind::EnumeratedList => self.numbered(id, frame),
@@ -269,7 +273,134 @@ impl<'a> Reader<'a, '_> {
             // The page lists it at its end.
             NodeKind::Footnote if self.list(id, "ids").iter().any(|name| self.notes.contains_key(name.as_str())) => Ok(Read::Silent),
             NodeKind::Footnote => self.footnote(id, frame),
-            kind => variant(kind).map_or(Ok(Read::Source), |variant| self.admonition(id, variant, frame)),
+            NodeKind::Note
+            | NodeKind::Seealso
+            | NodeKind::VersionModified
+            | NodeKind::Tip
+            | NodeKind::Hint
+            | NodeKind::Important
+            | NodeKind::Attention
+            | NodeKind::Caution
+            | NodeKind::Danger
+            | NodeKind::Error
+            | NodeKind::Warning => variant(kind).map_or(Ok(Read::Source), |variant| self.admonition(id, variant, frame)),
+            // Blocks this crate does not draw.
+            NodeKind::Document
+            | NodeKind::Topic
+            | NodeKind::Sidebar
+            | NodeKind::Transition
+            | NodeKind::Docinfo
+            | NodeKind::Author
+            | NodeKind::Authors
+            | NodeKind::Organization
+            | NodeKind::Address
+            | NodeKind::Contact
+            | NodeKind::Version
+            | NodeKind::Revision
+            | NodeKind::Status
+            | NodeKind::Date
+            | NodeKind::Copyright
+            | NodeKind::Decoration
+            | NodeKind::Header
+            | NodeKind::Footer
+            | NodeKind::Compound
+            | NodeKind::FieldList
+            | NodeKind::OptionList
+            | NodeKind::DoctestBlock
+            | NodeKind::MathBlock
+            | NodeKind::LineBlock
+            | NodeKind::Admonition
+            | NodeKind::Citation
+            | NodeKind::Figure
+            | NodeKind::SystemMessage
+            | NodeKind::Pending
+            | NodeKind::Raw
+            | NodeKind::Meta
+            | NodeKind::Generic
+            | NodeKind::Centered
+            | NodeKind::Highlightlang
+            | NodeKind::Glossary
+            | NodeKind::Index
+            | NodeKind::Hlist
+            | NodeKind::Acks
+            | NodeKind::TabularColSpec
+            | NodeKind::Only
+            | NodeKind::Desc
+            | NodeKind::Toctree
+            | NodeKind::CompactParagraph
+            | NodeKind::Productionlist
+            // Parts of blocks, which those that hold them read.
+            | NodeKind::ListItem
+            | NodeKind::DefinitionListItem
+            | NodeKind::Term
+            | NodeKind::Classifier
+            | NodeKind::Definition
+            | NodeKind::Field
+            | NodeKind::FieldName
+            | NodeKind::FieldBody
+            | NodeKind::OptionListItem
+            | NodeKind::OptionGroup
+            | NodeKind::Option
+            | NodeKind::OptionString
+            | NodeKind::OptionArgument
+            | NodeKind::Description
+            | NodeKind::Line
+            | NodeKind::Attribution
+            | NodeKind::Label
+            | NodeKind::Caption
+            | NodeKind::Legend
+            | NodeKind::Tgroup
+            | NodeKind::Colspec
+            | NodeKind::Thead
+            | NodeKind::Tbody
+            | NodeKind::Row
+            | NodeKind::Entry
+            | NodeKind::Hlistcol
+            | NodeKind::Production
+            | NodeKind::DescSignature
+            | NodeKind::DescContent
+            | NodeKind::DescName
+            | NodeKind::DescAddname
+            | NodeKind::DescAnnotation
+            | NodeKind::DescInline
+            | NodeKind::DescParameterlist
+            | NodeKind::DescParameter
+            | NodeKind::DescOptional
+            | NodeKind::DescReturns
+            | NodeKind::DescTypeParameterList
+            | NodeKind::DescTypeParameter
+            | NodeKind::DescSigSpace
+            | NodeKind::DescSigName
+            | NodeKind::DescSigOperator
+            | NodeKind::DescSigPunctuation
+            | NodeKind::DescSigKeyword
+            | NodeKind::DescSigKeywordType
+            | NodeKind::DescSigLiteralNumber
+            | NodeKind::DescSigLiteralString
+            | NodeKind::DescSigLiteralChar
+            // Inline markup, which `inline` reads.
+            | NodeKind::Text
+            | NodeKind::Emphasis
+            | NodeKind::Strong
+            | NodeKind::Literal
+            | NodeKind::FootnoteReference
+            | NodeKind::CitationReference
+            | NodeKind::SubstitutionReference
+            | NodeKind::TitleReference
+            | NodeKind::Abbreviation
+            | NodeKind::Acronym
+            | NodeKind::Superscript
+            | NodeKind::Subscript
+            | NodeKind::Math
+            | NodeKind::Inline
+            | NodeKind::Problematic
+            | NodeKind::Generated
+            | NodeKind::LiteralEmphasis
+            | NodeKind::LiteralStrong
+            | NodeKind::Manpage
+            | NodeKind::PendingXref
+            | NodeKind::DownloadReference
+            | _ => Ok(Read::Source),
         }
     }
 
@@ -293,12 +424,7 @@ impl<'a> Reader<'a, '_> {
         let kids = self.kids(id);
         let of = |kind| kids.iter().copied().filter(move |&child| self.kind(child) == kind);
         let [head, _] = self.markup(id);
-        let written = if self.is_included(id) {
-            let signatures: Vec<String> = of(NodeKind::DescSignature).map(|named| self.signature(named)).collect();
-            self.nodes(&signatures.join("\n"), None, Some(head.clone()), &Run::default())
-        } else {
-            self.nodes(self.slice(head.clone()), Some(vec![Piece::new(0..head.len(), head.clone())]), Some(head.clone()), &Run::default())
-        };
+        let written = self.nodes(self.slice(head.clone()), Some(vec![Piece::new(0..head.len(), head.clone())]), Some(head.clone()), &Run::default());
         let words = Monospace::new(written, FormattingForm::Unconstrained, self.at(head.clone()));
         let mut term = DescriptionListTerm::new(vec![InlineNode::MonospaceText(words)], "::", self.at(head.clone()));
         term.set_anchors(of(NodeKind::DescSignature).flat_map(|named| self.list(named, "ids")).map(|name| self.anchor(name, Some(head.clone()))));
@@ -372,7 +498,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn run(&self, id: NodeId, frame: Frame) -> Run {
-        Run { column: self.span(id).filter(|_| frame.cell).map(|at| self.column(at.start)), ..Run::default() }
+        Run { column: self.span(id).filter(|_| frame.table.is_some()).map(|at| self.column(at.start)), ..Run::default() }
     }
 
     fn metadata(&self, id: NodeId) -> BlockMetadata<'a> {
@@ -407,7 +533,7 @@ impl<'a> Reader<'a, '_> {
         let deeper = Frame { section: (frame.section + 1).min(5), ..frame };
         let blocks = self.body(&kids, extent.clone(), &[], deeper)?;
         // An included heading's section may go on in this document: it stands on the directive.
-        let all = place.clone().filter(|at| self.included(at).is_some()).unwrap_or_else(|| self.trimmed(extent));
+        let all = place.clone().filter(|at| self.is_included(at)).unwrap_or_else(|| self.trimmed(extent));
         let mut section = Section::new(Title::new(heading), frame.section, blocks, self.at(all));
         section.set_heading_location(self.at(place.clone()));
         Ok(Block::Section(section.with_metadata(self.named(own, place.as_ref()))?).into())
@@ -539,6 +665,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn table(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
+        let Some(start) = self.span(id).map(|at| at.start) else { return Ok(Read::Source) };
         let kids = self.kids(id);
         let outer = self.lost.replace(false);
         let referred = self.referred.borrow().clone();
@@ -550,7 +677,7 @@ impl<'a> Reader<'a, '_> {
                 continue;
             }
             let of_head = kind == NodeKind::Thead;
-            let mut read = self.kids(part).into_iter().map(|row| self.row(row, if of_head { &[] } else { &stubs }, frame)).collect::<Result<Vec<_>, _>>()?.into_iter();
+            let mut read = self.kids(part).into_iter().map(|row| self.row(row, start, if of_head { &[] } else { &stubs }, frame)).collect::<Result<Vec<_>, _>>()?.into_iter();
             if of_head {
                 header = read.next();
             }
@@ -576,7 +703,7 @@ impl<'a> Reader<'a, '_> {
         let body = head.end.max(all.start)..all.end;
         self.slice(body.clone()).match_indices(".. ").map(|(at, _)| body.start + at).any(|at| {
             let opens = self.slice(body.start..at).ends_with([' ', '|', '\n']);
-            opens && !self.accounts_for(id, at)
+            opens && !self.laid.is_read_aside(at) && !self.accounts_for(id, at)
         })
     }
 
@@ -593,11 +720,12 @@ impl<'a> Reader<'a, '_> {
         })
     }
 
-    fn row(&self, id: NodeId, stubs: &[bool], frame: Frame) -> Result<TableRow<'a>, Error> {
+    /// The row `id` of the table that starts at `table`.
+    fn row(&self, id: NodeId, table: usize, stubs: &[bool], frame: Frame) -> Result<TableRow<'a>, Error> {
         let span = |entry, name| self.number(entry, name).and_then(|more| usize::try_from(more).ok()).unwrap_or_default() + 1;
         let read = |(column, entry): (usize, NodeId)| {
             let kids = self.kids(entry);
-            let mut cell = TableCell::new(self.body(&kids, 0..0, &[], Frame { cell: true, ..frame })?);
+            let mut cell = TableCell::new(self.body(&kids, 0..0, &[], Frame { table: Some(table), ..frame })?);
             let at = self.extent(entry);
             let start = at.as_ref().map_or_default(|at| self.empty_at(at.start));
             cell.set_location(at.filter(|at| !at.is_empty()).map_or_else(|| start.clone(), |at| self.at(at)), start);

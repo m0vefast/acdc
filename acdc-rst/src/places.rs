@@ -83,10 +83,6 @@ impl Reader<'_, '_> {
         places.0.resize_with(self.tree.len(), || None);
         for &id in order {
             let Some(at) = self.span(id) else { continue };
-            if self.included(&at).is_some() {
-                places.insert(id, Place { head: at.start..at.start, rest: at.end..at.end, all: at });
-                continue;
-            }
             let parent = self.tree.get(id).and_then(rstx::Node::parent).and_then(|parent| places.get(parent));
             let head = self.head(id, &at, parent.map_or(0, |parent: &Place| parent.head.end));
             // A message stands for the source it quotes.
@@ -100,7 +96,8 @@ impl Reader<'_, '_> {
         }
         for &id in order.iter().rev() {
             let kind = self.kind(id);
-            let of = |child: NodeId| places.get(child).map_or_default(|place| place.all.clone());
+            let start = places.get(id).map_or_default(|place| place.all.start);
+            let of = |child: NodeId| places.get(child).map_or_default(|place| self.laid.seen_from(start, place.all.clone()));
             // A message that quotes nothing stands for no text of the block.
             let written = |&child: &NodeId| self.kind(child) != NodeKind::SystemMessage || self.quoted(child).is_some();
             let end = if ends_with_its_blocks(kind) { self.tree.children(id).filter(written).map(|child| of(child).end).max().unwrap_or_default() } else { 0 };
@@ -147,7 +144,7 @@ impl Reader<'_, '_> {
 
     /// The empty place after the first directive `name` from `from` on and its options.
     fn after_directive(&self, from: usize, name: &str) -> Option<Range<usize>> {
-        let mut lines = (self.line_of(from)..self.lines.len()).map(|index| self.line(index));
+        let mut lines = (self.line_of(from)..self.lines.all.len()).map(|index| self.line(index));
         let opens = |line: &Range<usize>| directive_name(self.slice(self.trimmed(line.start.max(from).min(line.end)..line.end))).is_some_and(|written| written.eq_ignore_ascii_case(name));
         let first = lines.find(opens)?;
         let end = lines.take_while(|line| !self.is_blank(line.clone())).last().map_or(first.end, |last| last.end);
@@ -159,7 +156,7 @@ impl Reader<'_, '_> {
     fn place_cells(&self, table: NodeId, places: &mut Places) {
         let Some(all) = self.span(table) else { return };
         let written = |entry: NodeId| {
-            let blocks = self.tree.children(entry).filter_map(|child| places.get(child)).map(|place| place.all.clone());
+            let blocks = self.tree.children(entry).filter_map(|child| places.get(child)).map(|place| self.laid.seen_from(all.start, place.all.clone()));
             let inside = blocks.filter(|at| !at.is_empty() && all.start <= at.start && at.end <= all.end);
             inside.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)).map(|at| self.trimmed(at)).filter(|at| !at.is_empty())
         };
@@ -359,7 +356,7 @@ impl Reader<'_, '_> {
     /// below the lines that go with it.
     fn above(&self, at: usize, inside: usize, opens: impl Fn(&str) -> bool) -> Option<Range<usize>> {
         let mut seen = false;
-        for line in self.lines.get(..self.line_of(at))?.iter().rev() {
+        for line in self.lines.all.get(..self.line_of(at))?.iter().rev() {
             let end = line.start + line.len;
             if end < inside {
                 return None;

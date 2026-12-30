@@ -90,6 +90,10 @@ url = "2"
 percent-encoding = "2"
 usvg = "0.48.1"
 
+# Our fork, a submodule of the Glyph repository beside this one: what we changed is in its UPSTREAM.md.
+[patch.crates-io]
+rstx-core = { path = "../rstx-fork/crates/rstx-core" }
+
 [workspace.lints.rust]
 unreachable_pub = "deny"
 unsafe_code = "forbid"

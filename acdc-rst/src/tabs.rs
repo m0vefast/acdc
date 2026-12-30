@@ -9,16 +9,11 @@ use std::cell::Cell;
 use std::ops::Range;
 
 /// docutils' `tab_width`.
-const STOP: usize = 8;
+pub(crate) const STOP: usize = 8;
 
 /// Whether docutils ends a line at `c`.
 pub(crate) fn is_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
-}
-
-/// The blanks a tab after `before` characters of its line is read as.
-pub(crate) fn blanks(before: usize) -> usize {
-    STOP - before % STOP
 }
 
 struct Tab {
@@ -37,8 +32,8 @@ pub(crate) struct Tabs {
 }
 
 impl Tabs {
-    /// `source` as rstx is to read it.
-    pub(crate) fn expand(source: &str) -> (Cow<'_, str>, Self) {
+    /// `source` as rstx is to read it, with a tab stop every `stop` characters; 0 drops the tabs.
+    pub(crate) fn expand(source: &str, stop: usize) -> (Cow<'_, str>, Self) {
         // One at a time: the search for one byte reads many at once.
         if !['\t', '\x0b', '\x0c'].iter().any(|&c| source.contains(c)) {
             return (source.into(), Self::default());
@@ -56,8 +51,8 @@ impl Tabs {
                 None => before + run.chars().count() - usize::from(from == 0 && run.starts_with('\u{feff}')),
             };
             // docutils reads the other two as one blank each.
-            let blanks = if found == "\t" { blanks(before) } else { 1 };
-            if blanks > 1 {
+            let blanks = if found == "\t" { stop - before.checked_rem(stop).unwrap_or_default() } else { 1 };
+            if blanks != 1 {
                 tabs.push(Tab { read: text.len(), blanks, at });
             }
             text.extend(std::iter::repeat_n(' ', blanks));
@@ -95,7 +90,7 @@ impl Tabs {
     fn byte(&self, read: usize, end: bool) -> usize {
         let Some(tab) = self.before(read).checked_sub(1).and_then(|index| self.tabs.get(index)) else { return read };
         match read - tab.read {
-            0 => tab.at,
+            0 if end || tab.blanks > 0 => tab.at,
             into if into < tab.blanks => tab.at + usize::from(end),
             into => tab.at + 1 + into - tab.blanks,
         }
