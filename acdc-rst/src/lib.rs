@@ -5,6 +5,7 @@ mod includes;
 mod inlines;
 mod places;
 mod reach;
+mod tabs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ pub use crate::includes::{NotRead, ReadFile};
 use crate::includes::{Files, Include};
 use crate::places::Places;
 pub use crate::reach::{Mark, Reach};
+use crate::tabs::Tabs;
 
 /// Text this crate does not read.
 #[derive(Debug, thiserror::Error)]
@@ -52,10 +54,11 @@ pub fn parse(source: &str, file: Option<&Path>) -> Result<ParseResult, Error> {
 ///
 /// Those of [`parse`], and [`NotRead`] once `read` was asked for every file that could be told.
 pub fn parse_with_reach(source: &str, file: Option<&Path>, read: Option<ReadFile<'_>>) -> Result<(ParseResult, Reach), Error> {
-    let tree = tree(source, file, read)?;
+    let (expanded, tabs) = Tabs::expand(source);
+    let tree = tree(&expanded, file, read)?;
     let (mut reach, mut includes) = (Reach::default(), Vec::new());
     let parsed = ParseResult::from_tree(source, file, |source, text| {
-        let reader = Reader::new(source, text, &tree, read.is_some());
+        let reader = Reader::new(source, text, &tree, tabs, read.is_some());
         reach = reader.reach();
         includes = reader.include_directives();
         reader.document()
@@ -116,6 +119,7 @@ struct Reader<'a, 'd> {
     source: &'a str,
     text: TreeText<'a>,
     tree: &'d rstx::Document,
+    tabs: Tabs,
     lines: Vec<Line>,
     /// The line last asked for: the next one asked for is most often the same or the one after.
     last_line: Cell<usize>,
@@ -129,14 +133,14 @@ struct Reader<'a, 'd> {
     notes: HashMap<&'d str, (u32, NodeId)>,
     /// Those a reference drawn so far carries the text of, with where that reference stands, in
     /// the order drawn.
-    referred: RefCell<Vec<(u32, Range<usize>)>>,
+    referred: RefCell<Vec<(u32, Option<Range<usize>>)>>,
     /// A table cell holds something the page would not show.
     lost: Cell<bool>,
 }
 
 impl<'a, 'd> Reader<'a, 'd> {
-    /// `includes`: whether files were read.
-    fn new(source: &'a str, text: TreeText<'a>, tree: &'d rstx::Document, includes: bool) -> Self {
+    /// `tree`: of `source` with its `tabs` expanded. `includes`: whether files were read.
+    fn new(source: &'a str, text: TreeText<'a>, tree: &'d rstx::Document, tabs: Tabs, includes: bool) -> Self {
         let mut lines = Vec::new();
         let (mut start, mut read) = (0, 0);
         for line in source.split_inclusive('\n') {
@@ -153,6 +157,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             source,
             text,
             tree,
+            tabs,
             lines,
             last_line: Cell::default(),
             includes: Vec::new(),
@@ -187,7 +192,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         for &id in &order {
             let kind = self.kind(id);
             if kind == NodeKind::SubstitutionDefinition {
-                self.substitutions.push(self.span(id));
+                self.substitutions.extend(self.span(id));
             } else if kind == NodeKind::Footnote
                 && let Some(number) = self.model_number(id).filter(|&number| numbers.insert(number))
             {
@@ -196,7 +201,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         }
         // Without those nothing refers to, which `document` would draw the whole page to find.
         let mut referring: Vec<NodeId> = order.iter().copied().filter(|&id| self.kind(id) == NodeKind::FootnoteReference).collect();
-        referring.sort_by_key(|&id| self.span(id).start);
+        referring.sort_by_key(|&id| self.span(id).map(|at| at.start));
         loop {
             let bodies: HashSet<NodeId> = self.notes.values().map(|&(_, id)| id).collect();
             let in_a_note = |id: NodeId| std::iter::successors(Some(id), |&id| self.tree.get(id)?.parent()).any(|id| bodies.contains(&id));
@@ -225,7 +230,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         if self.kind(label) != NodeKind::Label || self.kind(body) != NodeKind::Paragraph {
             return None;
         }
-        let (all, [head, _], text) = (self.extent(id), self.markup(id), self.extent(body));
+        let (all, [head, _], text) = (self.extent(id)?, self.markup(id), self.extent(body)?);
         let alone = self.is_blank(head.end..text.start) && self.is_blank(text.end..all.end);
         self.text_of(label).parse().ok().filter(|&number| number > 0 && alone)
     }
@@ -243,17 +248,24 @@ impl<'a, 'd> Reader<'a, 'd> {
         self.tree.get(id).map_or(NodeKind::Generic, rstx::Node::kind)
     }
 
-    fn span(&self, id: NodeId) -> Range<usize> {
+    /// Where `id` stands; none for what rstx made without a place, which it says as an empty one at 0.
+    fn span(&self, id: NodeId) -> Option<Range<usize>> {
         if let Some(at) = self.made.get(&id) {
-            return at.clone();
+            return Some(at.clone());
         }
-        let span = self.tree.get(id).map_or_default(rstx::Node::span);
-        if self.source.get(span.start..span.end).is_some() { span.start..span.end } else { 0..0 }
+        let span = self.tree.get(id)?.span();
+        let at = self.tabs.written(span.start..span.end);
+        (at != (0..0) && self.source.get(at.clone()).is_some()).then_some(at)
     }
 
     /// All the bytes a block is written in.
-    fn extent(&self, id: NodeId) -> Range<usize> {
-        self.places.get(id).map_or_else(|| self.span(id), |place| place.all.clone())
+    fn extent(&self, id: NodeId) -> Option<Range<usize>> {
+        self.places.get(id).map(|place| place.all.clone())
+    }
+
+    /// Those without the blanks around them.
+    fn place_of(&self, id: NodeId) -> Option<Range<usize>> {
+        self.extent(id).map(|at| self.trimmed(at))
     }
 
     /// Those of them that are its own markup.
@@ -309,7 +321,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         Some(self.text.keep(&to))
     }
 
-    fn anchor(&self, name: &str, at: Range<usize>) -> Anchor<'a> {
+    fn anchor(&self, name: &str, at: Option<Range<usize>>) -> Anchor<'a> {
         Anchor::new(self.text.keep(name), self.at(at))
     }
 
@@ -339,8 +351,10 @@ impl<'a, 'd> Reader<'a, 'd> {
         (line.read + within, Position::from_line_col(index + 1, before.chars().count() + 1))
     }
 
-    /// The bytes `at` as acdc's location, whose end is the start of the last character.
-    fn at(&self, at: Range<usize>) -> Location {
+    /// The bytes `at` as acdc's location, whose end is the start of the last character; without any,
+    /// acdc's unknown one.
+    fn at(&self, at: impl Into<Option<Range<usize>>>) -> Location {
+        let Some(at) = at.into() else { return Location::default() };
         let last = self.slice(at.clone()).char_indices().next_back().map_or(at.start, |(i, _)| at.start + i);
         let mut location = Location::default();
         (location.absolute_start, location.start) = self.place(at.start);

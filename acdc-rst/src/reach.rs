@@ -82,7 +82,7 @@ impl Reader<'_, '_> {
         let parent = self.tree.get(id).and_then(rstx::Node::parent).map_or(NodeKind::Generic, |parent| self.kind(parent));
         let numbered = matches!(parent, NodeKind::Label | NodeKind::FootnoteReference | NodeKind::CitationReference);
         // A table's own parts are made of nothing but its text.
-        let span = self.span(id);
+        let Some(span) = self.span(id) else { return };
         let included = self.included(&span).is_some();
         if kind == NodeKind::Text && !numbered && !included || matches!(kind, NodeKind::Document | NodeKind::Tgroup | NodeKind::Colspec | NodeKind::Thead | NodeKind::Tbody | NodeKind::Row | NodeKind::Entry) {
             return;
@@ -99,7 +99,7 @@ impl Reader<'_, '_> {
                 self.word(id, "refuri").hash(&mut what);
                 self.word(id, "refid").hash(&mut what);
                 // `ref` and `doc` show the title of what they name.
-                if self.slice(self.span(id)).starts_with(':') {
+                if self.slice(span.clone()).starts_with(':') {
                     self.text_of(id).hash(&mut what);
                 }
             }
@@ -117,7 +117,7 @@ impl Reader<'_, '_> {
             format!("{:?}", node.attrs()).hash(&mut what);
         }
         if matches!(kind, NodeKind::SubstitutionDefinition | NodeKind::Footnote) {
-            reach.carried.push(self.extent(id));
+            reach.carried.extend(self.extent(id));
         }
         reach.nodes.push((span.start, if within_a_block(kind) { span.end } else { span.start }, what.finish()));
     }

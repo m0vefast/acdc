@@ -951,7 +951,9 @@ fn literal_pages() -> Vec<(String, Written)> {
             [
                 ("one line", vec![vec![drawn(word)]]),
                 ("two lines", vec![vec![drawn(word)], second.clone()]),
-                ("a blank line and a deeper one", vec![second, vec![], vec![drawn(&format!("  {word}"))], vec![drawn("last")]]),
+                ("a blank line and a deeper one", vec![second.clone(), vec![], vec![drawn(&format!("  {word}"))], vec![drawn("last")]]),
+                ("a first line deeper by a tab", vec![vec![Part::Tab, drawn(word)], second.clone()]),
+                ("a line deeper by two tabs, one inside", vec![second, vec![Part::Tab, Part::Tab, drawn(word), Part::Tab, drawn("b")], vec![drawn("last")]]),
             ]
         };
         for (form, head, second) in [

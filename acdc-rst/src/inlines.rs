@@ -9,13 +9,15 @@ use acdc_parser::{
 use rstx::{NodeId, NodeKind};
 
 use crate::Reader;
+use crate::tabs::{blanks, is_break};
 
 pub(crate) type Inlines<'a> = Vec<InlineNode<'a>>;
 
 /// How a run of inline nodes is read.
 #[derive(Clone, Default)]
 pub(crate) struct Run {
-    /// Where all of it stands: at the reference a substitution fills.
+    /// In what fills a substitution, all of which stands at the reference, `stands`.
+    pub(crate) filled: bool,
     pub(crate) stands: Option<Range<usize>>,
     /// Where a text that only knows its parent's place is looked for.
     pub(crate) within: Option<Range<usize>>,
@@ -29,12 +31,12 @@ pub(crate) struct Run {
 /// Part of a text beside the bytes that spell it.
 pub(crate) struct Piece {
     text: Range<usize>,
-    at: Range<usize>,
+    pub(crate) at: Range<usize>,
 }
 
 /// The line break at or after the start of `text`: its last character, and where the next line starts.
 fn line_break(text: &str) -> Option<(Range<usize>, usize)> {
-    let (at, c) = text.char_indices().find(|(_, c)| matches!(c, '\n' | '\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'))?;
+    let (at, c) = text.char_indices().find(|&(_, c)| is_break(c))?;
     let at = at + usize::from(c == '\r' && text.get(at + 1..).is_some_and(|rest| rest.starts_with('\n')));
     Some((at..at + c.len_utf8(), at + c.len_utf8()))
 }
@@ -56,8 +58,11 @@ fn opening(kind: NodeKind, markup: &str) -> usize {
 
 /// What stands between the backticks of the role written as `markup`, before or after its name.
 fn role_content(markup: &str) -> Option<Range<usize>> {
+    if !(markup.starts_with(':') && markup.ends_with('`') || markup.starts_with('`') && markup.ends_with(':')) {
+        return None;
+    }
     let (first, last) = (markup.find('`')?, markup.rfind('`')?);
-    let role = first > 1 && markup.starts_with(':') && markup.ends_with('`') || first == 0 && markup.ends_with(':') && last + 1 < markup.len();
+    let role = first > 1 || first == 0 && last + 1 < markup.len();
     (role && first < last).then_some(first + 1..last)
 }
 
@@ -69,16 +74,17 @@ impl<'a> Reader<'a, '_> {
     pub(crate) fn inlines(&self, id: NodeId, run: &Run) -> Inlines<'a> {
         let kids = self.kids(id);
         let own = self.span(id);
-        let filled = |child: NodeId| run.stands.is_none() && self.substituted(&self.span(child)) && !self.substituted(&own);
+        let filled = |child: NodeId| !run.filled && self.substituted(self.span(child).as_ref()) && !self.substituted(own.as_ref());
         let mut out = Vec::new();
-        let mut before = own.start;
+        let mut before = own.as_ref().map(|own| own.start);
         for (index, &child) in kids.iter().enumerate() {
             if filled(child) {
-                let after = kids.iter().skip(index).find(|&&next| !filled(next)).map_or(own.end, |&next| self.span(next).start);
-                let run = Run { stands: Some(self.reference_in(before..after)), ..run.clone() };
-                out.extend(self.inline(child, &run));
+                let next = kids.iter().skip(index).find(|&&next| !filled(next));
+                let after = next.map_or_else(|| own.as_ref().map(|own| own.end), |&next| self.span(next).map(|next| next.start));
+                let stands = before.zip(after).map(|(before, after)| self.reference_in(before..after));
+                out.extend(self.inline(child, &Run { filled: true, stands, ..run.clone() }));
             } else {
-                before = self.span(child).end;
+                before = self.span(child).map_or(before, |at| Some(at.end));
                 out.extend(self.inline(child, run));
             }
         }
@@ -86,8 +92,31 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// Whether `at` is written in a substitution's definition.
-    fn substituted(&self, at: &Range<usize>) -> bool {
-        self.substitutions.iter().any(|definition| definition.start <= at.start && at.end <= definition.end)
+    fn substituted(&self, at: Option<&Range<usize>>) -> bool {
+        at.is_some_and(|at| self.substitutions.iter().any(|definition| definition.start <= at.start && at.end <= definition.end))
+    }
+
+    /// Where the inline `id` stands. Of the pieces of a role, `kbd`, `samp`, `file`, to all of which
+    /// rstx gives the place of the role, each stands on its own texts.
+    fn stands(&self, id: NodeId, run: &Run) -> Option<Range<usize>> {
+        let span = self.span(id)?;
+        let Some(content) = role_content(self.slice(span.clone())) else { return Some(span) };
+        let content = span.start + content.start..span.start + content.end;
+        let (mut own, all) = (Vec::new(), self.role_texts(id, &span));
+        self.texts(id, &mut own);
+        if own.len() == all.len() {
+            return Some(span);
+        }
+        let written = |text: NodeId| {
+            let pieces = self.in_role(text, &self.text_of(text), &all, &content, run)?;
+            Some(pieces.first()?.at.start..pieces.last()?.at.end)
+        };
+        let texts = || match own.as_slice() {
+            &[only] => written(only),
+            &[first, .., last] => Some(written(first)?.start..written(last)?.end),
+            [] => None,
+        };
+        Some(texts().unwrap_or(span))
     }
 
     /// The `|name|` in `at`.
@@ -100,12 +129,14 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn inline(&self, id: NodeId, run: &Run) -> Inlines<'a> {
-        let place = run.stands.clone().unwrap_or_else(|| self.span(id));
+        if self.kind(id) == NodeKind::Text {
+            return self.words(id, run);
+        }
+        let place = if run.filled { run.stands.clone() } else { self.stands(id, run) };
         let at = self.at(place.clone());
         let form = FormattingForm::Unconstrained;
         #[expect(clippy::wildcard_enum_match_arm, reason = "every other kind shows its source")]
         let node = match self.kind(id) {
-            NodeKind::Text => return self.words(id, run),
             NodeKind::Emphasis => InlineNode::ItalicText(Italic::new(self.inlines(id, run), form, at)),
             NodeKind::Strong => InlineNode::BoldText(Bold::new(self.inlines(id, run), form, at)),
             NodeKind::Literal => InlineNode::MonospaceText(Monospace::new(self.inlines(id, run), form, at)),
@@ -123,9 +154,9 @@ impl<'a> Reader<'a, '_> {
             },
             NodeKind::FootnoteReference => return self.footnote_reference(id, run, place),
             NodeKind::Image => InlineNode::Macro(InlineMacro::Image(Box::new(self.inline_image(id, at, run)))),
-            NodeKind::Target if self.slice(self.span(id)).starts_with(':') => return Vec::new(),
+            NodeKind::Target if self.span(id).is_some_and(|at| self.slice(at).starts_with(':')) => return Vec::new(),
             NodeKind::Target => {
-                let mut out = self.anchors(self.list(id, "ids"), &place);
+                let mut out = self.anchors(self.list(id, "ids"), place.as_ref());
                 out.extend(self.inlines(id, run));
                 return out;
             }
@@ -133,14 +164,16 @@ impl<'a> Reader<'a, '_> {
             NodeKind::Inline if self.text_of(id).trim().is_empty() => return self.inlines(id, run),
             // Messages stand beside the markup they are about; a generated number is not written.
             NodeKind::SystemMessage | NodeKind::Comment | NodeKind::SubstitutionDefinition | NodeKind::Generated => return Vec::new(),
-            _ if self.included(&self.span(id)).is_some() => return self.nodes(&self.text_of(id), None, place, run),
-            _ => return self.written(self.span(id), run),
+            _ => match self.span(id).filter(|_| !self.is_included(id)) {
+                Some(at) => return self.written(at, run),
+                None => return self.nodes(&self.text_of(id), None, place, run),
+            },
         };
         vec![node]
     }
 
-    pub(crate) fn anchors(&self, ids: &[String], place: &Range<usize>) -> Inlines<'a> {
-        ids.iter().map(|id| InlineNode::InlineAnchor(self.anchor(id, place.clone()))).collect()
+    pub(crate) fn anchors(&self, ids: &[String], place: Option<&Range<usize>>) -> Inlines<'a> {
+        ids.iter().map(|id| InlineNode::InlineAnchor(self.anchor(id, place.cloned()))).collect()
     }
 
     fn inline_image(&self, id: NodeId, at: Location, run: &Run) -> InlineImage<'a> {
@@ -152,17 +185,24 @@ impl<'a> Reader<'a, '_> {
     pub(crate) fn alt(&self, id: NodeId, run: &Run) -> Option<ContentAttribute<'a>> {
         let alt = self.word(id, "alt")?;
         let span = self.span(id);
-        let option = self.slice(span.clone()).find(":alt:").map_or(span.start, |at| span.start + at + ":alt:".len());
-        let first = self.first_line(alt, &(option..span.end), true);
-        Some(ContentAttribute::new(self.nodes(alt, first.and_then(|first| self.lines_from(alt, first, None, true)), span, run)))
+        let pieces = |span: &Range<usize>| {
+            let option = self.slice(span.clone()).find(":alt:").map_or(span.start, |at| span.start + at + ":alt:".len());
+            self.lines_from(alt, self.first_line(alt, &(option..span.end), true)?, None, true)
+        };
+        Some(ContentAttribute::new(self.nodes(alt, span.as_ref().and_then(pieces), span, run)))
     }
 
-    fn footnote_reference(&self, id: NodeId, run: &Run, place: Range<usize>) -> Inlines<'a> {
+    fn footnote_reference(&self, id: NodeId, run: &Run, place: Option<Range<usize>>) -> Inlines<'a> {
         let at = self.at(place.clone());
-        let Some(to) = self.word(id, "refid") else { return self.written(place, run) };
+        let Some(to) = self.word(id, "refid") else {
+            return match place {
+                Some(place) => self.written(place, run),
+                None => self.nodes(&format!("[{}]_", self.text_of(id)), None, None, run),
+            };
+        };
         let Some(&(number, note)) = self.notes.get(to) else {
             let label = format!("[{}]", self.text_of(id));
-            let mut out = self.anchors(self.list(id, "ids"), &place);
+            let mut out = self.anchors(self.list(id, "ids"), place.as_ref());
             out.push(link(self.text.keep(&format!("#{to}")), vec![self.label(&label, place)], at));
             return out;
         };
@@ -181,30 +221,45 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// A footnote's `[label]`, at the brackets first written in `at`.
-    pub(crate) fn label(&self, label: &str, at: Range<usize>) -> InlineNode<'a> {
-        let text = self.slice(at.clone());
-        let brackets = text.find('[').and_then(|open| Some(at.start + open..at.start + open + text.get(open..)?.find(']')? + 1));
-        InlineNode::RawText(Raw::new(self.text.keep(label), vec![Substitution::SpecialChars], self.at(brackets.unwrap_or(at))))
+    pub(crate) fn label(&self, label: &str, at: Option<Range<usize>>) -> InlineNode<'a> {
+        let brackets = |at: &Range<usize>| {
+            let text = self.slice(at.clone());
+            let open = text.find('[')?;
+            Some(at.start + open..at.start + open + text.get(open..)?.find(']')? + 1)
+        };
+        InlineNode::RawText(Raw::new(self.text.keep(label), vec![Substitution::SpecialChars], self.at(at.as_ref().and_then(brackets).or(at))))
     }
 
-    /// The source `at`, as text.
+    /// The source `at`, as text: its tabs as the blanks docutils reads.
     fn written(&self, at: Range<usize>, run: &Run) -> Inlines<'a> {
-        let text = self.slice(at.clone());
-        if run.column.is_some() && text.contains('\n') {
+        let source = self.slice(at.clone());
+        if run.column.is_some() && source.contains('\n') {
             // Its lines are its neighbours' too.
             self.lost.set(true);
         }
-        let whole = Piece { text: 0..text.len(), at: at.clone() };
-        self.nodes(text, Some(vec![whole]), at, run)
+        let (mut text, mut pieces) = (String::new(), Vec::new());
+        for part in source.split_inclusive('\t') {
+            let start = at.start + (part.as_ptr() as usize - source.as_ptr() as usize);
+            let words = part.trim_end_matches('\t');
+            pieces.push(Piece::new(text.len()..text.len() + words.len(), start..start + words.len()));
+            text.push_str(words);
+            if words.len() < part.len() {
+                let tab = start + words.len();
+                let blanks = self.tabs.blanks(tab);
+                pieces.push(Piece::new(text.len()..text.len() + blanks, tab..tab + 1));
+                text.extend(std::iter::repeat_n(' ', blanks));
+            }
+        }
+        self.nodes(&text, Some(pieces), Some(at), run)
     }
 
     fn words(&self, id: NodeId, run: &Run) -> Inlines<'a> {
         let node = self.tree.get(id);
         let text = node.and_then(rstx::Node::text).unwrap_or_default();
-        let span = self.span(id);
-        if run.stands.is_some() {
-            return self.nodes(text, None, span, run);
-        }
+        let span = match self.span(id) {
+            Some(span) if !run.filled => span,
+            span => return self.nodes(text, None, span, run),
+        };
         let written = self.slice(span.clone());
         if text.is_empty() {
             // `|version|`, which only a `conf.py` tells.
@@ -212,17 +267,18 @@ impl<'a> Reader<'a, '_> {
         }
         if let Some(content) = role_content(written).filter(|_| written != text) {
             let content = span.start + content.start..span.start + content.end;
-            return self.nodes(text, self.in_role(id, text, &content, run), span, run);
+            let texts = self.role_texts(id, &span);
+            return self.nodes(text, self.in_role(id, text, &texts, &content, run), Some(span), run);
         }
         let parent = node.and_then(rstx::Node::parent);
         let kind = parent.map_or(NodeKind::Generic, |parent| self.kind(parent));
-        let shared = parent.is_some_and(|parent| self.span(parent) == span);
+        let shared = parent.and_then(|parent| self.span(parent)).is_some_and(|parent| parent == span);
         let within = match &run.within {
             Some(within) if shared => within.clone(),
             _ if shared && !matches!(kind, NodeKind::Paragraph | NodeKind::Problematic) => span.start + opening(kind, self.slice(span.clone()))..span.end,
             // rstx looks for the first text of a version note from the directive's name on.
-            _ => match parent.and_then(|parent| self.tree.children(parent).next()).filter(|&first| self.is_label(first)) {
-                Some(label) => span.start.max(self.note_head(label).end).min(span.end)..span.end,
+            _ => match parent.and_then(|parent| self.tree.children(parent).next()).filter(|&first| self.is_label(first)).and_then(|label| self.note_head(label)) {
+                Some(head) => span.start.max(head.end).min(span.end)..span.end,
                 None => span.clone(),
             },
         };
@@ -231,7 +287,7 @@ impl<'a> Reader<'a, '_> {
             let first = self.first_line(text, &within, escapes)?;
             self.lines_from(text, first, run.column, escapes)
         };
-        self.nodes(text, pieces(escapes).or_else(|| pieces(false)), span, run)
+        self.nodes(text, pieces(escapes).or_else(|| pieces(false)), Some(span), run)
     }
 
     fn has_class(&self, id: NodeId, wanted: impl Fn(&str) -> bool) -> bool {
@@ -244,20 +300,24 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// The directive and version of the note the label `id` opens.
-    fn note_head(&self, id: NodeId) -> Range<usize> {
+    fn note_head(&self, id: NodeId) -> Option<Range<usize>> {
         let note = successors(Some(id), |&id| self.tree.get(id)?.parent()).find(|&id| self.kind(id) == NodeKind::VersionModified);
-        note.map_or_else(|| self.span(id), |note| self.markup(note)[0].clone())
+        note.map_or_else(|| self.span(id), |note| Some(self.places.get(note)?.head.clone()))
     }
 
-    /// Where `text`, the node `id`, is written in `content`, what stands between its role's
-    /// backticks. rstx gives every text of a role the place of all of it.
-    fn in_role(&self, id: NodeId, text: &str, content: &Range<usize>, run: &Run) -> Option<Vec<Piece>> {
-        let span = self.span(id);
-        let same = |&id: &NodeId| self.span(id) == span;
-        let outer = successors(Some(id), |&id| self.tree.get(id)?.parent()).take_while(same).last()?;
-        let first = successors(Some(outer), |&id| self.tree.get(id)?.prev_sibling()).take_while(same).last()?;
+    /// The texts of the role written at `span`, which `id` is in.
+    fn role_texts(&self, id: NodeId, span: &Range<usize>) -> Vec<NodeId> {
+        let same = |&id: &NodeId| self.span(id).is_some_and(|at| at == *span);
+        let outer = successors(Some(id), |&id| self.tree.get(id)?.parent()).take_while(same).last();
+        let first = successors(outer, |&id| self.tree.get(id)?.prev_sibling()).take_while(same).last();
         let mut texts = Vec::new();
-        successors(Some(first), |&id| self.tree.get(id)?.next_sibling()).take_while(same).for_each(|part| self.texts(part, &mut texts));
+        successors(first, |&id| self.tree.get(id)?.next_sibling()).take_while(same).for_each(|part| self.texts(part, &mut texts));
+        texts
+    }
+
+    /// Where `text`, the node `id`, is written in `content`, what stands between the backticks of
+    /// its role, whose texts are `texts`. rstx gives every one of them the place of all of it.
+    fn in_role(&self, id: NodeId, text: &str, texts: &[NodeId], content: &Range<usize>, run: &Run) -> Option<Vec<Piece>> {
         if texts.len() == 1 {
             // Its title, or the end of its target, to which a function's role adds `()`.
             let written = self.slice(content.clone());
@@ -277,7 +337,7 @@ impl<'a> Reader<'a, '_> {
         }
         // `kbd`, `samp`, `file`: each after the one before it.
         let mut at = content.start;
-        for part in texts {
+        for &part in texts {
             let text = self.text_of(part);
             let pieces = self.lines_from(&text, self.first_line(&text, &(at..content.end), true)?, run.column, true)?;
             at = pieces.last()?.at.end;
@@ -295,12 +355,17 @@ impl<'a> Reader<'a, '_> {
         self.tree.children(id).for_each(|child| self.texts(child, out));
     }
 
-    /// The nodes of `text`; without pieces it stands at `whole`.
-    pub(crate) fn nodes(&self, text: &str, pieces: Option<Vec<Piece>>, whole: Range<usize>, run: &Run) -> Inlines<'a> {
-        let pieces = match (&run.stands, pieces) {
-            (Some(stands), _) => vec![Piece { text: 0..text.len(), at: stands.clone() }],
-            (None, Some(pieces)) if self.included(&whole).is_none() => pieces,
-            (None, _) => vec![Piece { text: 0..text.len(), at: whole }],
+    /// The nodes of `text`; without pieces it stands at `whole`, the markup it is drawn for, and
+    /// without that at acdc's unknown place.
+    pub(crate) fn nodes(&self, text: &str, pieces: Option<Vec<Piece>>, whole: Option<Range<usize>>, run: &Run) -> Inlines<'a> {
+        let node = |text: &str, at: Option<Range<usize>>| {
+            let (text, at) = (self.text.keep(text), self.at(at));
+            if run.verbatim { InlineNode::VerbatimText(Verbatim::new(text, at)) } else { InlineNode::RawText(Raw::new(text, vec![Substitution::SpecialChars], at)) }
+        };
+        let whole = if run.filled { run.stands.clone() } else { whole };
+        let own = !run.filled && whole.as_ref().is_none_or(|whole| self.included(whole).is_none());
+        let Some(pieces) = pieces.filter(|_| own) else {
+            return Some(text).filter(|text| !text.is_empty()).map(|text| node(text, whole)).into_iter().collect();
         };
         let mut joined: Vec<Piece> = Vec::new();
         let spelled = |piece: &Piece| text.get(piece.text.clone()) == Some(self.slice(piece.at.clone()));
@@ -313,13 +378,7 @@ impl<'a> Reader<'a, '_> {
                 _ => joined.push(piece),
             }
         }
-        joined
-            .into_iter()
-            .map(|piece| {
-                let (text, at) = (self.text.keep(text.get(piece.text).unwrap_or_default()), self.at(piece.at));
-                if run.verbatim { InlineNode::VerbatimText(Verbatim::new(text, at)) } else { InlineNode::RawText(Raw::new(text, vec![Substitution::SpecialChars], at)) }
-            })
-            .collect()
+        joined.into_iter().map(|piece| node(text.get(piece.text).unwrap_or_default(), Some(piece.at))).collect()
     }
 
     /// Where the first line of `text` is written in `within`.
@@ -340,18 +399,18 @@ impl<'a> Reader<'a, '_> {
         let mut rest = self.source.get(at..)?;
         let here = |rest: &str| self.source.len() - rest.len();
         let mut pieces: Vec<Piece> = Vec::new();
-        let (mut tab, mut cut) = (false, true);
+        // The blanks still to come of the tab read last.
+        let (mut owed, mut cut) = (0, true);
         for (index, c) in line.char_indices() {
             let text = index..index + c.len_utf8();
+            if c == ' ' && owed > 0 {
+                pieces.last_mut()?.text.end = text.end;
+                owed -= 1;
+                continue;
+            }
             loop {
                 let mut chars = rest.chars();
-                let Some(next) = chars.next() else {
-                    if tab && c == ' ' {
-                        pieces.last_mut()?.text.end = text.end;
-                        break;
-                    }
-                    return None;
-                };
+                let next = chars.next()?;
                 let mut start = here(rest);
                 if escapes && next == '\\' {
                     let after = chars.as_str();
@@ -368,10 +427,6 @@ impl<'a> Reader<'a, '_> {
                 } else if c == ' ' && matches!(next, '\t' | '\x0b' | '\x0c') {
                     cut = true;
                 } else if next != c {
-                    if c == ' ' && tab {
-                        pieces.last_mut()?.text.end = text.end;
-                        break;
-                    }
                     return None;
                 }
                 rest = chars.as_str();
@@ -382,7 +437,7 @@ impl<'a> Reader<'a, '_> {
                     }
                     _ => pieces.push(Piece::new(text, start..here(rest))),
                 }
-                tab = next == '\t';
+                owed = if next == '\t' { self.tabs.blanks(start) - 1 } else { 0 };
                 cut = c == ' ' && next != ' ';
                 break;
             }
@@ -423,7 +478,7 @@ impl<'a> Reader<'a, '_> {
         let lead = line.len() - body.len();
         let text = from..from + line.len();
         if body.is_empty() {
-            return Some(vec![Piece { text, at: at + blank.saturating_sub(lead)..at + blank }]);
+            return Some(vec![Piece { text, at: self.blanks_before(at + blank, lead) }]);
         }
         let found = match column {
             Some(column) => {
@@ -433,41 +488,75 @@ impl<'a> Reader<'a, '_> {
             None => self.spell(body, at + blank, escapes),
         };
         let found = found.or_else(|| self.scan(body, &(at..end), escapes))?;
-        let opens = found.first()?.at.start;
-        let start = opens.saturating_sub(lead).max(at);
-        let blanks = self.slice(at..opens);
-        let blanks = if self.slice(start..opens) == line.get(..lead)? { start } else { opens - (blanks.len() - blanks.trim_end().len()) };
-        let body = found.into_iter().map(|piece| Piece::new(from + lead + piece.text.start..from + lead + piece.text.end, piece.at));
-        Some([Piece::new(from..from + lead, blanks..opens)].into_iter().chain(body).collect())
+        Some(self.indented(lead, found).map(|piece| Piece::new(from + piece.text.start..from + piece.text.end, piece.at)).collect())
     }
 
-    /// The pieces of a literal block's text, the last lines of `at`.
-    pub(crate) fn block_lines(&self, text: &str, at: &Range<usize>, column: Option<usize>) -> Option<Vec<Piece>> {
-        let written = self.trimmed(at.clone());
-        let last = self.line_of(written.end.saturating_sub(1));
-        let line = self.lines.get((last + 1).checked_sub(text.split('\n').count())?)?;
+    /// The pieces of a line of `lead` blanks and what `body` is.
+    fn indented(&self, lead: usize, body: Vec<Piece>) -> impl Iterator<Item = Piece> {
+        let at = self.blanks_before(body.first().map_or(0, |first| first.at.start), lead);
+        let blanks = self.spell(&" ".repeat(lead), at.start, false).unwrap_or_else(|| vec![Piece::new(0..lead, at)]);
+        blanks.into_iter().chain(body.into_iter().map(move |piece| Piece::new(lead + piece.text.start..lead + piece.text.end, piece.at)))
+    }
+
+    /// The bytes just before `at` in its line that were read as `count` blanks, or as many as there are.
+    fn blanks_before(&self, at: usize, count: usize) -> Range<usize> {
+        let line = self.line_start(at);
+        let (mut start, mut left) = (at, count);
+        for (byte, _) in self.slice(line..at).char_indices().rev().take_while(|(_, c)| c.is_whitespace()) {
+            if left == 0 {
+                break;
+            }
+            start = line + byte;
+            left = left.saturating_sub(self.tabs.blanks(start));
+        }
+        start..at
+    }
+
+    /// The pieces of the text of the literal block `id` at `at`, which begins with a directive's name
+    /// if one made it: its content starts after the first blank line then.
+    pub(crate) fn block_lines(&self, id: NodeId, text: &str, at: &Range<usize>, column: Option<usize>) -> Option<Vec<Piece>> {
         let first = text.split('\n').next()?;
-        let mut pieces = self.next_line(first, 0, line.start, column, false)?;
-        let mut rest = self.lines_from(text, vec![Piece::new(0..0, 0..pieces.last()?.at.end)], column, false)?;
-        rest.remove(0);
-        pieces.append(&mut rest);
-        Some(pieces)
+        let body = first.trim_start_matches(' ');
+        let lead = first.len() - body.len();
+        // Sphinx sets it on the blocks its code directives make alone.
+        let directive = self.word(id, "highlight_args").is_some();
+        let opens = |index: usize| {
+            let line = self.lines.get(index)?;
+            let start = column.map_or(line.start, |column| self.at_column(line.start..line.start + line.len, column));
+            let written = self.trimmed(start..line.start + line.len);
+            (!written.is_empty()).then_some(written.start)
+        };
+        // Its first line is no argument or option: such a one stands no deeper than the line below it.
+        // What a cell's blank line shows is its border or its neighbour, further right.
+        let named = |index: usize, at: usize| directive && opens(index - 1).is_some_and(|above| self.column(above) <= self.column(at));
+        let from = self.line_of(at.start) + if directive { 2 } else { 0 };
+        (from..=self.line_of(at.end.saturating_sub(1))).find_map(|index| {
+            let at = opens(index).filter(|&at| !named(index, at))?;
+            let written = self.spell(body, at, false)?;
+            let column = column.map(|_| self.column(at).saturating_sub(lead));
+            self.lines_from(text, self.indented(lead, written).collect(), column, false)
+        })
+    }
+
+    /// The characters of `line`, each with the display column it starts at, tabs as wide as docutils
+    /// reads them.
+    fn columns(&self, line: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
+        let ends = self.slice(line.clone()).char_indices().scan((0, 0), |(before, width), (at, c)| {
+            let (read, wide) = if c == '\t' { (blanks(*before), blanks(*before)) } else { (1, rstx::column_width(c.encode_utf8(&mut [0; 4]))) };
+            (*before, *width) = (*before + read, *width + wide);
+            Some((at + c.len_utf8(), *width))
+        });
+        [(0, 0)].into_iter().chain(ends).map(move |(at, width)| (line.start + at, width))
     }
 
     /// The display column of `byte`.
     pub(crate) fn column(&self, byte: usize) -> usize {
-        rstx::column_width(self.slice(self.line_start(byte)..byte))
+        self.columns(self.line_start(byte)..byte).last().map_or(0, |(_, width)| width)
     }
 
     /// The byte of `line` at display column `column`.
     pub(crate) fn at_column(&self, line: Range<usize>, column: usize) -> usize {
-        let mut width = 0;
-        let passed = self.slice(line.clone()).char_indices().find(|&(_, c)| {
-            let here = width;
-            width += rstx::column_width(c.encode_utf8(&mut [0; 4]));
-            here >= column
-        });
-        passed.map_or(line.end, |(at, _)| line.start + at)
+        self.columns(line.clone()).find(|&(_, width)| width >= column).map_or(line.end, |(at, _)| at)
     }
 }
 

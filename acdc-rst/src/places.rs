@@ -82,19 +82,19 @@ impl Reader<'_, '_> {
         let mut places = Places(Vec::new());
         places.0.resize_with(self.tree.len(), || None);
         for &id in order {
-            let at = self.span(id);
+            let Some(at) = self.span(id) else { continue };
             if self.included(&at).is_some() {
                 places.insert(id, Place { head: at.start..at.start, rest: at.end..at.end, all: at });
                 continue;
             }
             let parent = self.tree.get(id).and_then(rstx::Node::parent).and_then(|parent| places.get(parent));
-            let head = self.head(id, parent.map_or(0, |parent: &Place| parent.head.end));
+            let head = self.head(id, &at, parent.map_or(0, |parent: &Place| parent.head.end));
             // A message stands for the source it quotes.
-            let span = self.span(Some(id).filter(|&id| self.kind(id) == NodeKind::SystemMessage).and_then(|id| self.quoted(id)).unwrap_or(id));
+            let span = Some(id).filter(|&id| self.kind(id) == NodeKind::SystemMessage).and_then(|id| self.span(self.quoted(id)?)).unwrap_or(at);
             let mut all = head.start.min(span.start)..span.end;
             if let Some(note) = parent.filter(|_| self.tree.children(id).next().is_some_and(|first| self.is_label(first))) {
                 // rstx gives it the place of all of the note.
-                all = note.head.start..self.tree.children(id).skip(1).map(|child| self.span(child).end).max().unwrap_or(note.head.end);
+                all = note.head.start..self.tree.children(id).skip(1).filter_map(|child| Some(self.span(child)?.end)).max().unwrap_or(note.head.end);
             }
             places.insert(id, Place { all, head, rest: span.end..span.end });
         }
@@ -135,8 +135,8 @@ impl Reader<'_, '_> {
             let at = if let Some(at) = made.get(&parent) {
                 Some(at.clone())
             } else if is_made(id) {
-                let before = self.tree.children(parent).take_while(|&child| child != id).filter(|&child| !is_made(child)).last();
-                self.after_directive(before.map_or_else(|| self.extent(parent).start, |before| self.extent(before).end), "target-notes")
+                let before = self.tree.children(parent).take_while(|&child| child != id).filter(|&child| !is_made(child)).filter_map(|child| self.extent(child)).last();
+                before.map(|before| before.end).or_else(|| Some(self.extent(parent)?.start)).and_then(|from| self.after_directive(from, "target-notes"))
             } else {
                 None
             };
@@ -157,7 +157,7 @@ impl Reader<'_, '_> {
     /// The places of the cells of `table`, to all of which rstx gives the table's own: what is
     /// written in one or, for an empty one, the empty range its text would start at.
     fn place_cells(&self, table: NodeId, places: &mut Places) {
-        let all = self.span(table);
+        let Some(all) = self.span(table) else { return };
         let written = |entry: NodeId| {
             let blocks = self.tree.children(entry).filter_map(|child| places.get(child)).map(|place| place.all.clone());
             let inside = blocks.filter(|at| !at.is_empty() && all.start <= at.start && at.end <= all.end);
@@ -311,9 +311,9 @@ impl Reader<'_, '_> {
         self.lines.get(index).map_or_default(|line| line.start..line.start + line.len)
     }
 
-    /// What opens the block `id`. `inside` is where the content of the block that holds it begins.
-    fn head(&self, id: NodeId, inside: usize) -> Range<usize> {
-        let span = self.span(id);
+    /// What opens the block `id` at `span`. `inside` is where the content of the block that holds it
+    /// begins.
+    fn head(&self, id: NodeId, span: &Range<usize>, inside: usize) -> Range<usize> {
         let written = self.slice(span.clone());
         let to = |len: Option<usize>| span.start..span.start + len.unwrap_or_default();
         let kind = self.kind(id);
@@ -321,7 +321,7 @@ impl Reader<'_, '_> {
         match kind {
             NodeKind::ListItem => to(Some(written.find(char::is_whitespace).unwrap_or(written.len()))),
             NodeKind::Footnote => to(written.find(']').map(|at| at + 1)),
-            NodeKind::DefinitionListItem => self.tree.children(id).find(|&child| self.kind(child) == NodeKind::Term).map_or_else(|| to(None), |term| self.span(term)),
+            NodeKind::DefinitionListItem => self.tree.children(id).find(|&child| self.kind(child) == NodeKind::Term).and_then(|term| self.span(term)).unwrap_or_else(|| to(None)),
             // A `::` right under a paragraph is the paragraph's last line.
             NodeKind::LiteralBlock => self.above(span.start, inside, |line| line == "::").filter(|head| self.opens_a_block(head.start, inside)).unwrap_or_else(|| to(None)),
             NodeKind::BlockQuote => self.list(id, "classes").first().and_then(|class| self.directive_above(span.start, inside, class)).unwrap_or_else(|| to(None)),

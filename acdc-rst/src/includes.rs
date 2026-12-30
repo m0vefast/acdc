@@ -65,7 +65,7 @@ impl<'a> Reader<'a, '_> {
         for &id in order {
             // A message stands on the source it quotes, blanks before it and all.
             let quoted = self.quoted(id).filter(|_| self.kind(id) == NodeKind::SystemMessage);
-            let span = self.span(quoted.unwrap_or(id));
+            let Some(span) = self.span(quoted.unwrap_or(id)) else { continue };
             let at = self.trimmed(span.clone()).start..span.end;
             let written = self.slice(at.clone());
             let first = written.lines().next();
@@ -133,6 +133,10 @@ impl<'a> Reader<'a, '_> {
         self.includes.iter().find(|include| include.refused.is_none() && include.at.start <= at.start && at.end <= include.at.end)
     }
 
+    pub(crate) fn is_included(&self, id: NodeId) -> bool {
+        self.span(id).is_some_and(|at| self.included(&at).is_some())
+    }
+
     /// The place in its file of what an include brought in at `at`: rstx does not say which line.
     pub(crate) fn include_place(&self, at: &Range<usize>) -> Option<Position> {
         let include = self.included(at)?;
@@ -154,8 +158,8 @@ impl<'a> Reader<'a, '_> {
         }
         let at = self.span(id);
         let nodes = self.nodes(text, None, at.clone(), &Run { verbatim: true, ..Run::default() });
-        let mut block = self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", at.clone(), self.named(self.list(id, "ids"), at.clone()))?;
-        if refused {
+        let mut block = self.delimited(DelimitedBlockType::DelimitedLiteral(nodes), "....", at.clone(), self.named(self.list(id, "ids"), at.as_ref()))?;
+        if let Some(at) = at.filter(|_| refused) {
             self.give_reason(&mut block, &self.reason(id), at.start);
         }
         Ok(Some(block))
@@ -165,7 +169,7 @@ impl<'a> Reader<'a, '_> {
     /// at the path, `at`, since the page tells a title from its block's text by where each starts.
     pub(crate) fn give_reason(&self, block: &mut Block<'a>, reason: &str, at: usize) {
         if let Block::DelimitedBlock(block) = block {
-            block.set_title(Title::new(self.nodes(reason, None, at..at, &Run::default())));
+            block.set_title(Title::new(self.nodes(reason, None, Some(at..at), &Run::default())));
         }
     }
 
