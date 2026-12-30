@@ -484,8 +484,7 @@ impl<'a> Reader<'a, '_> {
 
     /// Whether what `id` stands on is a directive.
     fn is_directive(&self, id: NodeId) -> bool {
-        let written = self.span(id).map_or_default(|at| self.slice(self.trimmed(at)));
-        places::directive_name(written.lines().next().unwrap_or_default()).is_some_and(|name| !name.starts_with('_'))
+        self.directive(id).is_some_and(|at| at.lines(self.source).next().and_then(places::directive_name).is_some_and(|name| !name.starts_with('_')))
     }
 
     fn bullets(&self, id: NodeId, frame: Frame) -> Result<Read<'a>, Error> {
@@ -588,7 +587,9 @@ impl<'a> Reader<'a, '_> {
     fn item(&self, id: NodeId, kids: &[NodeId], frame: Frame) -> Result<(Inlines<'a>, Blocks<'a>), Error> {
         // Without a place it has no source of its own to look for things left out in.
         let (all, [head, rest]) = (self.extent(id).unwrap_or_default(), self.markup(id));
-        let own = |id: NodeId| self.extent(id).filter(|at| self.kind(id) == NodeKind::Paragraph && self.list(id, "ids").is_empty() && self.is_blank(head.end..at.start));
+        // In a table the other cells stand between; what is left out there shows the whole table.
+        let follows = |at: &Range<usize>| frame.table.is_some() || self.is_blank(head.end..at.start);
+        let own = |id: NodeId| self.extent(id).filter(|at| self.kind(id) == NodeKind::Paragraph && self.list(id, "ids").is_empty() && follows(at));
         if let Some((&first, others)) = kids.split_first()
             && let Some(at) = own(first)
         {

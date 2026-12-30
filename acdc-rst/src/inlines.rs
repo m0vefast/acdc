@@ -364,17 +364,7 @@ impl<'a> Reader<'a, '_> {
         let Some(pieces) = pieces.filter(|_| !run.filled) else {
             return Some(text).filter(|text| !text.is_empty()).map(|text| node(text, whole)).into_iter().collect();
         };
-        let mut joined: Vec<Piece> = Vec::new();
-        let spelled = |piece: &Piece| text.get(piece.text.clone()) == Some(self.slice(piece.at.clone()));
-        for piece in pieces.into_iter().filter(|piece| !piece.text.is_empty()) {
-            match joined.last_mut() {
-                Some(last) if last.at.end == piece.at.start && spelled(last) && spelled(&piece) => {
-                    last.text.end = piece.text.end;
-                    last.at.end = piece.at.end;
-                }
-                _ => joined.push(piece),
-            }
-        }
+        let joined = joined(pieces, |piece| text.get(piece.text.clone()) == Some(self.slice(piece.at.clone())));
         joined.into_iter().map(|piece| node(text.get(piece.text).unwrap_or_default(), Some(piece.at))).collect()
     }
 
@@ -560,5 +550,56 @@ impl<'a> Reader<'a, '_> {
 impl Piece {
     pub(crate) fn new(text: Range<usize>, at: Range<usize>) -> Self {
         Self { text, at }
+    }
+}
+
+/// `pieces` with those as one that stand next to each other and are `spelled` as the text is.
+fn joined(pieces: Vec<Piece>, spelled: impl Fn(&Piece) -> bool) -> Vec<Piece> {
+    let mut joined: Vec<Piece> = Vec::new();
+    let mut last_is_spelled = false;
+    for piece in pieces.into_iter().filter(|piece| !piece.text.is_empty()) {
+        let is_spelled = spelled(&piece);
+        match joined.last_mut() {
+            Some(last) if last.at.end == piece.at.start && last_is_spelled && is_spelled => {
+                last.text.end = piece.text.end;
+                last.at.end = piece.at.end;
+            }
+            _ => joined.push(piece),
+        }
+        last_is_spelled = is_spelled;
+    }
+    joined
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::{Piece, joined};
+
+    /// The pieces of `lines` lines of ten bytes, every `odd`th not spelled as it is written and
+    /// every `apart`th behind a gap; what they join to, and the bytes compared for it.
+    fn compared(lines: usize, odd: usize, apart: usize) -> (Vec<(usize, usize, usize, usize)>, usize) {
+        let gaps = |line: usize| line / apart;
+        let pieces = (0..lines).map(|line| Piece::new(line * 10..line * 10 + 10, line * 10 + gaps(line)..line * 10 + 10 + gaps(line)));
+        let bytes = Cell::new(0);
+        let joined = joined(pieces.collect(), |piece| {
+            bytes.set(bytes.get() + piece.text.len());
+            piece.text.len() > 10 || (piece.text.start / 10 + 1) % odd != 0
+        });
+        (joined.into_iter().map(|piece| (piece.text.start, piece.text.end, piece.at.start, piece.at.end)).collect(), bytes.get())
+    }
+
+    #[test]
+    fn joining_reads_each_byte_once() {
+        assert_eq!(compared(6, 99, 99).0, [(0, 60, 0, 60)]);
+        assert_eq!(compared(6, 3, 99).0, [(0, 20, 0, 20), (20, 30, 20, 30), (30, 50, 30, 50), (50, 60, 50, 60)]);
+        assert_eq!(compared(6, 99, 4).0, [(0, 40, 0, 40), (40, 60, 41, 61)]);
+        for (odd, apart) in [(usize::MAX, usize::MAX), (3, usize::MAX), (usize::MAX, 4), (7, 5)] {
+            for lines in [10, 100, 1000] {
+                let (_, bytes) = compared(lines, odd, apart);
+                assert!(bytes <= lines * 10, "{bytes} bytes compared of {} (odd {odd}, apart {apart})", lines * 10);
+            }
+        }
     }
 }

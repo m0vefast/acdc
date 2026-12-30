@@ -9,6 +9,7 @@ use acdc_parser::{Block, IncludeDirective, Position, Title, normalize_lexical};
 use rstx::{FileError, FileRequest, FileResolver, NodeId, NodeKind};
 
 use crate::inlines::Run;
+use crate::laid::Directive;
 use crate::places::directive_name;
 use crate::{Reader, last_character};
 
@@ -58,19 +59,10 @@ pub(crate) struct Refused {
     include: Option<Include>,
 }
 
-/// Where the argument of the directive `written` is in it.
-pub(crate) fn argument(written: &str) -> Range<usize> {
-    let name = written.find("::").map_or(0, |name| name + 2);
-    let argument = written.get(name..).unwrap_or_default();
-    let start = name + argument.len() - argument.trim_start().len();
-    start..start + argument.trim_start().lines().next().unwrap_or_default().trim_end().len()
-}
-
 impl<'a> Reader<'a, '_> {
     /// The include of the document written at `at` of its own text.
-    pub(crate) fn include_at(&self, at: &Range<usize>) -> Include {
-        let target = argument(self.own.get(at.clone()).unwrap_or_default());
-        Include { line: self.own_lines().of(at.start) + 1, target: at.start + target.start..at.start + target.end }
+    pub(crate) fn include_at(&self, at: &Directive) -> Include {
+        Include { line: self.own_lines().of(at.all.start) + 1, target: at.argument(self.own) }
     }
 
     /// The includes a message says why nothing was read of, among the nodes `order`.
@@ -78,15 +70,14 @@ impl<'a> Reader<'a, '_> {
         let mut found = BTreeMap::new();
         for &id in order.iter().filter(|&&id| self.kind(id) == NodeKind::SystemMessage) {
             let Some(quoted) = self.quoted(id) else { continue };
-            let Some(at) = self.span(quoted).map(|at| self.trimmed(at)) else { continue };
-            let written = self.slice(at.clone());
-            let first = written.lines().next();
+            let Some(at) = self.directive(quoted) else { continue };
+            let first = at.lines(self.source).next();
             let opens = first.and_then(directive_name).is_some_and(|name| name.eq_ignore_ascii_case("include"));
             // A literal block may show a directive.
             let shown = self.text_of(quoted).lines().next().map(str::trim_start) == first;
             if opens && shown && !self.above_message(id) {
-                let include = self.laid.include(&at).is_none().then(|| self.include_at(&self.laid.own(&at)));
-                found.entry(at.start).or_insert_with(|| Refused { at: at.start, target: at.start + argument(written).start, reason: self.reason(id), include });
+                let include = self.laid.include(&at.all).is_none().then(|| self.include_at(&at.placed(|line| self.laid.own(line))));
+                found.entry(at.all.start).or_insert_with(|| Refused { at: at.all.start, target: at.argument(self.source).start, reason: self.reason(id), include });
             }
         }
         found.into_values().collect()

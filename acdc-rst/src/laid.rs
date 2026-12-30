@@ -7,10 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use acdc_parser::Position;
-use rstx::{NodeId, NodeKind};
+use rstx::{NodeId, NodeKind, Span};
 
 use crate::Lines;
-use crate::includes::argument;
 use crate::tabs::Tabs;
 
 /// The document, or a file as it was included.
@@ -31,7 +30,59 @@ struct Text<'t> {
     /// The tables in it, whose lines hold several cells: a file has no place among them.
     tables: Vec<Range<usize>>,
     /// The files it includes, by where their directives stand.
-    includes: Vec<(Range<usize>, usize)>,
+    includes: Vec<(Directive, usize)>,
+}
+
+/// Where a directive is written: in a table others' words may stand between its lines.
+#[derive(Clone)]
+pub(crate) struct Directive {
+    /// From its first byte to its last, those words too.
+    pub(crate) all: Range<usize>,
+    /// What of that is its own: each line if words stand between them, otherwise all of it.
+    own: Vec<Range<usize>>,
+}
+
+impl Directive {
+    /// The directive rstx read at `span` of `file`, or of the document, each part of it where
+    /// `place` has it in `text`.
+    pub(crate) fn new(tree: &rstx::Document, file: Option<usize>, span: Span, text: &str, place: impl Fn(Range<usize>) -> Range<usize>) -> Self {
+        let lines = tree.directive_lines(file, span.start);
+        let lines = if lines.is_empty() { &[span][..] } else { lines };
+        Self::of(lines.iter().map(|line| trimmed(text, place(line.start..line.end))).collect())
+    }
+
+    fn of(own: Vec<Range<usize>>) -> Self {
+        let start = own.first().map_or(0, |line| line.start);
+        Self { all: start..own.last().map_or(start, |line| line.end), own }
+    }
+
+    pub(crate) fn placed(&self, place: impl Fn(&Range<usize>) -> Range<usize>) -> Self {
+        Self::of(self.own.iter().map(place).collect())
+    }
+
+    /// Whether `at` begins and ends in it.
+    fn holds(&self, at: &Range<usize>) -> bool {
+        self.own.iter().any(|line| line.contains(&at.start)) && self.own.iter().any(|line| line.start <= at.end && at.end <= line.end)
+    }
+
+    /// Its lines, as they are in `text`.
+    pub(crate) fn lines<'l>(&'l self, text: &'l str) -> impl Iterator<Item = &'l str> {
+        self.own.iter().flat_map(|line| text.get(line.clone()).unwrap_or_default().lines())
+    }
+
+    /// Where its argument stands in `text`.
+    pub(crate) fn argument(&self, text: &str) -> Range<usize> {
+        let mut name = self.own.first().and_then(|line| text.get(line.clone())?.find("::")).map_or(0, |name| name + 2);
+        for line in &self.own {
+            let from = line.start + std::mem::take(&mut name);
+            let rest = trimmed(text, from..line.end);
+            if !rest.is_empty() {
+                let argument = text.get(rest.clone()).and_then(|rest| rest.lines().next()).map_or(0, |line| line.trim_end().len());
+                return rest.start..rest.start + argument;
+            }
+        }
+        self.all.end..self.all.end
+    }
 }
 
 struct Stretch {
@@ -48,7 +99,7 @@ struct Part {
 
 /// A file included in a table: laid out after the document, its directive left where it is.
 struct Aside {
-    directive: Range<usize>,
+    directive: Directive,
     file: Range<usize>,
     text: usize,
 }
@@ -63,7 +114,7 @@ pub(crate) struct Laid<'t> {
     parts: Vec<Part>,
     asides: Vec<Aside>,
     /// Where the document's own includes stand in it, one for each it has.
-    pub(crate) includes: Vec<Range<usize>>,
+    pub(crate) includes: Vec<Directive>,
     /// The part last asked for: the next one asked for is most often the same.
     last: Cell<usize>,
 }
@@ -131,11 +182,10 @@ impl<'t> Laid<'t> {
         for (index, file) in tree.inserted().iter().enumerate() {
             let holder = file.parent.map_or(0, |parent| parent + 1);
             let Some(text) = laid.texts.get_mut(holder) else { continue };
-            let at = trimmed(text.written, text.tabs.written(file.directive.start..file.directive.end));
+            let at = Directive::new(tree, file.parent, file.directive, text.written, |read| text.tabs.written(read));
             text.includes.push((at.clone(), index + 1));
             let outer = text.outer.unwrap_or(laid.includes.len());
-            let directive = text.written.get(at.clone()).unwrap_or_default();
-            let target = directive.get(argument(directive)).unwrap_or_default().to_owned();
+            let target = text.written.get(at.argument(text.written)).unwrap_or_default().to_owned();
             let chain = text.chain.iter().cloned().chain([target]).collect();
             if holder == 0 {
                 laid.includes.push(at);
@@ -166,7 +216,7 @@ impl<'t> Laid<'t> {
             out.push('\n');
             let start = out.len();
             laid.lay(text, &mut out, &mut aside);
-            laid.asides.push(Aside { directive: laid.in_text(holder, directive), file: start..out.len(), text });
+            laid.asides.push(Aside { directive: directive.placed(|line| laid.in_text(holder, line.clone())), file: start..out.len(), text });
         }
         out.push('\n');
         laid.text = Cow::Owned(out);
@@ -174,21 +224,21 @@ impl<'t> Laid<'t> {
     }
 
     /// Add `text` to `out` with the files it includes; those in its tables go to `aside`.
-    fn lay(&mut self, text: usize, out: &mut String, aside: &mut Vec<(usize, Range<usize>, usize)>) {
+    fn lay(&mut self, text: usize, out: &mut String, aside: &mut Vec<(usize, Directive, usize)>) {
         let Some((written, mut includes)) = self.texts.get_mut(text).map(|text| (text.written, std::mem::take(&mut text.includes))) else { return };
-        includes.sort_by_key(|(at, _)| at.start);
+        includes.sort_by_key(|(at, _)| at.all.start);
         let mut from = 0;
         for (at, file) in includes {
-            let in_a_table = self.texts.get(text).is_some_and(|text| text.tables.iter().any(|table| table.contains(&at.start)));
-            if at.start < from || in_a_table {
+            let in_a_table = self.texts.get(text).is_some_and(|text| text.tables.iter().any(|table| table.contains(&at.all.start)));
+            if at.all.start < from || in_a_table {
                 aside.push((text, at, file));
                 continue;
             }
-            self.stretch(text, from..at.start, written, out);
+            self.stretch(text, from..at.all.start, written, out);
             out.push('\n');
             self.lay(file, out, aside);
             out.push('\n');
-            from = at.end;
+            from = at.all.end;
         }
         self.stretch(text, from..written.len(), written, out);
     }
@@ -233,7 +283,7 @@ impl<'t> Laid<'t> {
     pub(crate) fn include(&self, at: &Range<usize>) -> Option<usize> {
         let of = |at| self.text_at(at).and_then(|(_, text)| text.outer);
         of(at.start).filter(|&start| of(at.end) == Some(start)).or_else(|| {
-            let aside = self.asides.iter().find(|aside| aside.directive.start <= at.start && at.end <= aside.directive.end)?;
+            let aside = self.asides.iter().find(|aside| aside.directive.holds(at))?;
             self.texts.get(aside.text)?.outer
         })
     }
@@ -250,7 +300,7 @@ impl<'t> Laid<'t> {
             let end = if last >= end.0.at { end } else { of(last)? };
             return Some((start.1.outer?, place(start, at.start), place(end, last)));
         }
-        let aside = self.asides.iter().find(|aside| aside.directive.start <= at.start && at.end <= aside.directive.end)?;
+        let aside = self.asides.iter().find(|aside| aside.directive.holds(at))?;
         let text = self.texts.get(aside.text)?;
         Some((text.outer?, text.place(0), text.place(0)))
     }
@@ -260,8 +310,8 @@ impl<'t> Laid<'t> {
         let of = |at: usize, end: bool| {
             let Some((part, text)) = self.text_at(at) else { return at };
             match text.outer.and_then(|outer| self.includes.get(outer)) {
-                Some(directive) if end => directive.end,
-                Some(directive) => directive.start,
+                Some(directive) if end => directive.all.end,
+                Some(directive) => directive.all.start,
                 None => (part.own.start + at - part.at).min(part.own.end),
             }
         };
@@ -291,18 +341,18 @@ impl<'t> Laid<'t> {
     pub(crate) fn seen_from(&self, beside: usize, mut at: Range<usize>) -> Range<usize> {
         let around = self.aside(beside).map(|aside| aside.text);
         while let Some(aside) = self.aside(at.start).filter(|aside| Some(aside.text) != around) {
-            at = aside.directive.clone();
+            at = aside.directive.all.clone();
         }
         at
     }
 
     /// Whether `at` is in the directive of a file in a table, some of which was read.
     pub(crate) fn is_read_aside(&self, at: usize) -> bool {
-        self.asides.iter().any(|aside| aside.directive.contains(&at) && self.texts.get(aside.text).is_some_and(|text| text.read))
+        self.asides.iter().any(|aside| aside.directive.own.iter().any(|line| line.contains(&at)) && self.texts.get(aside.text).is_some_and(|text| text.read))
     }
 
     /// The text of each file, with the include of the document that brought it in.
     pub(crate) fn files(&self) -> impl Iterator<Item = (&Range<usize>, &'t str)> {
-        self.texts.iter().filter_map(|text| Some((self.includes.get(text.outer?)?, text.written)))
+        self.texts.iter().filter_map(|text| Some((&self.includes.get(text.outer?)?.all, text.written)))
     }
 }

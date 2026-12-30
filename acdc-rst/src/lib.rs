@@ -18,7 +18,7 @@ use rstx::{AttrValue, NodeId, NodeKind};
 
 pub use crate::includes::{NotRead, ReadFile};
 use crate::includes::{Files, Include, Refused};
-use crate::laid::Laid;
+use crate::laid::{Directive, Laid};
 use crate::places::Places;
 pub use crate::reach::{Mark, Reach};
 use crate::tabs::{STOP, Tabs};
@@ -309,15 +309,29 @@ impl<'a, 'd> Reader<'a, 'd> {
         self.tree.get(id).map_or(NodeKind::Generic, rstx::Node::kind)
     }
 
-    /// Where `id` stands; none for what rstx made without a place, which it says as an empty one at 0.
+    /// Where rstx read `id`, in the file it is from.
+    fn read_at(&self, id: NodeId) -> Option<(Option<usize>, rstx::Span)> {
+        match self.tree.origin(id) {
+            Some((file, span)) => Some((Some(file), span)),
+            None => Some((None, self.tree.get(id)?.span())),
+        }
+    }
+
+    /// Where the directive `id` stands for is written.
+    fn directive(&self, id: NodeId) -> Option<Directive> {
+        self.span(id)?;
+        let (file, span) = self.read_at(id)?;
+        Some(Directive::new(self.tree, file, span, self.source, |read| self.laid.place(file, read)))
+    }
+
+    /// Where `id` stands, from its first byte to its last; none for what rstx made without a place,
+    /// which it says as an empty one at 0. In a table a directive of several lines has others' words
+    /// between them: [`Self::directive`] tells its own.
     fn span(&self, id: NodeId) -> Option<Range<usize>> {
         if let Some(at) = self.made.get(&id) {
             return Some(at.clone());
         }
-        let (file, span) = match self.tree.origin(id) {
-            Some((file, span)) => (Some(file), span),
-            None => (None, self.tree.get(id)?.span()),
-        };
+        let (file, span) = self.read_at(id)?;
         let at = self.laid.place(file, span.start..span.end);
         (at != (0..0) && self.source.get(at.clone()).is_some()).then_some(at)
     }
