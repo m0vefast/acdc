@@ -25,7 +25,7 @@ use std::{
 use bumpalo::Bump;
 
 use crate::{
-    Document, InlineNode, Location, SourceLocation, Warning, WarningKind, model::SourceRange,
+    Document, Error, InlineNode, Location, SourceLocation, Warning, WarningKind, model::SourceRange,
     warning::WarningCollection,
 };
 
@@ -38,12 +38,22 @@ pub(crate) struct SourceFiles {
 }
 
 impl SourceFiles {
-    pub(crate) fn new(primary: Option<PathBuf>, ranges: &[SourceRange], source: &str) -> Self {
+    /// # Errors
+    ///
+    /// An included range that is not in `source`: what it holds is unknown.
+    pub(crate) fn new(primary: Option<PathBuf>, ranges: &[SourceRange], source: &str) -> Result<Self, Error> {
         let mut included = HashMap::new();
         let mut content = DefaultHasher::new();
         for range in ranges {
             if range.include_line.is_some() {
-                let text = source.get(range.start_offset..range.end_offset);
+                // A range counts its last line's break, which the text's last line has none of.
+                let end = if range.end_offset == source.len() + 1 { source.len() } else { range.end_offset };
+                let text = source.get(range.start_offset..end).ok_or_else(|| {
+                    Error::Parse(
+                        Box::new(SourceLocation { file: range.file.clone(), location: Location::point(crate::Position::from_line_col(range.start_line, 1)) }),
+                        format!("included text at {}..{} of {} bytes cannot be read", range.start_offset, range.end_offset, source.len()),
+                    )
+                })?;
                 (&range.file_chain, range.start_line, range.column_shift, text).hash(&mut content);
             }
             if !range.file_chain.is_empty()
@@ -53,7 +63,12 @@ impl SourceFiles {
                 included.insert(range.file_chain.clone(), file.clone());
             }
         }
-        Self { primary, included, content: content.finish() }
+        Ok(Self { primary, included, content: content.finish() })
+    }
+
+    /// Those of a tree another language's parser builds: the file it was read from, no includes.
+    fn of_tree(primary: Option<PathBuf>) -> Self {
+        Self { primary, included: HashMap::new(), content: DefaultHasher::new().finish() }
     }
 
     fn location(&self, location: &Location) -> SourceLocation {
@@ -231,7 +246,7 @@ impl ParseResult {
         Self::try_new(
             OwnedInput::new(source.into()),
             Rc::default(),
-            SourceFiles::new(file.map(Path::to_path_buf), &[], ""),
+            SourceFiles::of_tree(file.map(Path::to_path_buf)),
             Vec::new(),
             |owner| build(&owner.source, TreeText(&owner.arena)),
         )

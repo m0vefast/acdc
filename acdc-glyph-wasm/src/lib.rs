@@ -1471,28 +1471,35 @@ fn compose_envelope(input: &compose::ComposeInput<'_>, builder: OptionsBuilder<'
             let units: Vec<serde_json::Value> = composed
                 .units
                 .into_iter()
+                .zip(&composed.places)
                 .skip(sent.start)
                 .take(sent.len())
-                .map(|unit| match unit {
-                    compose::Unit::Kept { index, from, start } => {
-                        serde_json::json!({ "index": index, "kept": true, "from": from, "start": start })
+                .map(|(unit, stand)| match unit {
+                    compose::Unit::Kept { index, from, .. } => {
+                        serde_json::json!({ "index": index, "kept": true, "from": from, "was": stand.was, "at": stand.at })
                     }
-                    compose::Unit::Changed { index, tree, html, start } => {
-                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html, "start": start })
+                    compose::Unit::Changed { index, tree, html, .. } => {
+                        serde_json::json!({ "index": index, "kept": false, "tree": tree, "html": html, "at": stand.at })
                     }
                 })
                 .collect();
             let near = composed.near.map(|near| serde_json::json!({ "at": near.at, "gone": near.gone, "shift": near.shift }));
-            let edit = composed.edit.map(|edit| serde_json::json!({ "at": edit.at, "oldEnd": edit.old_end, "newEnd": edit.new_end, "lines": edit.lines, "reaching": composed.reaching }));
+            let edit = composed.edit.map(|edit| serde_json::json!({ "at": edit.at, "oldEnd": edit.old_end, "newEnd": edit.new_end, "lines": edit.lines, "firstLine": edit.first_line, "lastLine": edit.last_line, "columns": edit.columns, "reaching": composed.reaching }));
             let lists: Vec<[usize; 2]> = composed.lists.iter().map(|range| [range.start, range.end]).collect();
             let preamble = composed.preamble.as_ref().map(|range| [range.start, range.end]);
             let footnotes: Vec<serde_json::Value> = composed
                 .footnotes
                 .into_iter()
-                .map(|note| match note {
-                    compose::Note::Kept { from, start } => serde_json::json!({ "kept": true, "from": from, "start": start }),
-                    compose::Note::Changed { number, id, html, start, end } => {
-                        serde_json::json!({ "kept": false, "number": number, "id": id, "html": html, "start": start, "end": end })
+                .zip(&composed.note_places)
+                .map(|(note, compose::NoteStand { stand, writer })| {
+                    let writer = match writer {
+                        None => serde_json::Value::Null,
+                        Some(compose::Writer::Header) => serde_json::json!("header"),
+                        Some(compose::Writer::Unit(index)) => serde_json::json!(index),
+                    };
+                    match note {
+                        compose::Note::Kept { from, .. } => serde_json::json!({ "kept": true, "from": from, "was": stand.was, "at": stand.at, "writer": writer }),
+                        compose::Note::Changed { number, id, .. } => serde_json::json!({ "kept": false, "number": number, "id": id, "at": stand.at, "writer": writer }),
                     }
                 })
                 .collect();
@@ -1505,18 +1512,22 @@ fn compose_envelope(input: &compose::ComposeInput<'_>, builder: OptionsBuilder<'
                 ("edit", edit.unwrap_or(serde_json::Value::Null)),
                 ("document", composed.document),
                 ("header", serde_json::json!(composed.header)),
+                ("headerKept", serde_json::Value::Bool(composed.header_kept)),
                 ("lists", serde_json::json!(lists)),
                 ("preamble", serde_json::json!(preamble)),
                 ("warnings", serde_json::json!(composed.warnings)),
                 ("rows", serde_json::json!(composed.rows)),
-                ("footnotes", serde_json::Value::Array(footnotes)),
                 ("ms", serde_json::json!(composed.ms)),
                 ("work", serde_json::json!(composed.work)),
                 ("wholeBecause", serde_json::json!(composed.whole_because)),
             ] {
                 envelope.insert(key.into(), value);
             }
-            to_js(&envelope)
+            let envelope = to_js(&envelope)?;
+            // Every note of the document, on every key: crossed as one string, not value by value.
+            let footnotes = js_sys::JSON::parse(&serde_json::Value::Array(footnotes).to_string())?;
+            js_sys::Reflect::set(&envelope, &JsValue::from_str("footnotes"), &footnotes)?;
+            Ok(envelope)
         }
         Err(e) => err_envelope(e),
     }
