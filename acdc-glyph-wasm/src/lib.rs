@@ -32,6 +32,8 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 mod compose;
+#[cfg(test)]
+mod include_letters;
 mod shell;
 mod shell_doc;
 mod shell_table;
@@ -445,6 +447,7 @@ fn unread_include_at(
             map.get("location").and_then(serde_json::Value::as_array).map(Vec::as_slice),
         )
         && start.get("file").is_none()
+        && end.get("file").is_none()
     {
         let at = |p: &serde_json::Value| Some((usize::try_from(p.get("line")?.as_u64()?).ok()?, usize::try_from(p.get("col")?.as_u64()?).ok()?));
         if let (Some(s), Some(e)) = (at(start), at(end))
@@ -595,7 +598,7 @@ fn field_range(field: &serde_json::Value, positions: &acdc_parser::SourcePositio
     let after = positions.byte(end.0, end.1 + 1)?;
     let line_end = positions.line_around(span.end)?.content_end.max(span.end);
     let to = after.clamp(span.end, line_end);
-    Some(serde_json::json!({ "from": positions.utf16_at(span.start), "to": positions.utf16_at(to) }))
+    Some(serde_json::json!({ "from": positions.utf16_at(span.start)?, "to": positions.utf16_at(to)? }))
 }
 
 /// What the serialized tree leaves out of one table: its cells' extras, its body format, its
@@ -906,12 +909,17 @@ fn js_serializer() -> serde_wasm_bindgen::Serializer {
         .serialize_large_number_types_as_bigints(false)
 }
 
-/// Install a panic hook that surfaces Rust panics in the browser console.
+/// Install a panic hook that surfaces Rust panics in the browser console and has the next call
+/// start a fresh instance: a panic aborts, leaving its stack taken and its borrows held, and
+/// after enough of them no document composes.
 fn ensure_panic_hook() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        console_error_panic_hook::set_once();
+        std::panic::set_hook(Box::new(|info| {
+            console_error_panic_hook::hook(info);
+            wasm_bindgen::handler::schedule_reinit();
+        }));
     });
 }
 
