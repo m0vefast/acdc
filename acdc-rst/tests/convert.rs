@@ -462,7 +462,7 @@ fn every_text_stands_where_it_is_written() -> TestResult {
                 let byte = positions.byte(usize::try_from(place.line())?, usize::try_from(place.column())?);
                 // acdc's two counts name a line break by its first blank or by its `\n`.
                 let breaks = byte.and_then(|byte| source.get(byte..)).is_none_or(|rest| rest.starts_with('\n'));
-                if !breaks && byte != Some(positions.input_byte(absolute)) {
+                if !breaks && byte != positions.input_byte(absolute) {
                     wrong.push(format!("{source:?}: offset {absolute} is not line {} column {}", place.line(), place.column()));
                 }
             }

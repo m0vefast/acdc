@@ -189,7 +189,7 @@ pub fn page_rows(parsed: &acdc_parser::ParseResult, source: &str, file: Option<&
 fn place_rows(rows: &mut [PageRow], includes: &Includes<'_>) {
     for row in rows {
         if let Some(span) = row.span.take() {
-            row.place = Some(place_of(span, includes));
+            row.place = place_of(span, includes);
         }
     }
 }
@@ -496,15 +496,15 @@ fn row_span(row: TableRowRef<'_>, includes: &Includes<'_>) -> Option<(u32, u32, 
         let (content, spec) = (cell.location(), cell.spec_location());
         // Content an include brought in stands on its `include::` line, the whole line.
         let start_of = |p: acdc_parser::ast::PositionRef<'_>| match p.include_line() {
-            Some(line) => (line, includes.line_span(line as usize).0),
-            None => (p.line(), includes.byte_at(p.line(), p.column())),
+            Some(line) => Some((line, includes.line_span(line as usize)?.0)),
+            None => Some((p.line(), includes.byte_at(p.line(), p.column())?)),
         };
-        let opener = start_of(spec.start());
-        let first = start_of(content.start());
+        let opener = start_of(spec.start())?;
+        let first = start_of(content.start())?;
         let (last_line, end, inclusive) = match content.end().include_line() {
             line if line == content.start().include_line() && content.absolute_end() < content.absolute_start() => (first.0, first.1, false),
-            Some(line) => (line, includes.line_span(line as usize).1, false),
-            None => (content.end().line(), includes.byte_at(content.end().line(), content.end().column()), true),
+            Some(line) => (line, includes.line_span(line as usize)?.1, false),
+            None => (content.end().line(), includes.byte_at(content.end().line(), content.end().column())?, true),
         };
         let (first_line, start) = if opener.1 <= first.1 { opener } else { first };
         found = Some(match found {
@@ -526,45 +526,41 @@ struct Includes<'a> {
 }
 
 impl Includes<'_> {
-    fn line_start(&self, line: usize) -> usize {
-        self.positions.line_start(line).unwrap_or(self.source.len())
-    }
-
     /// The byte of a line and column (characters, 1-based). A place's line and column are where
     /// it is written; its absolute offset counts the text as the parser read it
-    /// (`SourcePositions::input_byte`).
-    fn byte_at(&self, line: u32, column: u32) -> usize {
-        let from = self.line_start(line as usize);
-        from + self.source[from..].chars().take(column as usize - 1).map(char::len_utf8).sum::<usize>()
+    /// (`SourcePositions::input_byte`). `None` for a place this file has not.
+    fn byte_at(&self, line: u32, column: u32) -> Option<usize> {
+        self.positions.byte(line as usize, column as usize)
     }
 
     /// A line's bytes, its end before its line feed.
-    fn line_span(&self, line: usize) -> (usize, usize) {
-        let from = self.line_start(line);
-        (from, self.source[from..].find('\n').map_or(self.source.len(), |at| from + at))
+    fn line_span(&self, line: usize) -> Option<(usize, usize)> {
+        let from = self.positions.line_start(line)?;
+        Some((from, self.source[from..].find('\n').map_or(self.source.len(), |at| from + at)))
     }
 }
 
 /// A table row's place: from its first cell's opener to the end of its last line, or to where
 /// the next row of its table starts when that is sooner. Rows one include brought in start at
 /// one place, and each takes the whole directive line.
-fn place_of(span: RowSpan, includes: &Includes<'_>) -> PagePlace {
+fn place_of(span: RowSpan, includes: &Includes<'_>) -> Option<PagePlace> {
     let source = includes.source;
     let content_end = if span.inclusive { source[span.end..].chars().next().map_or(span.end, |c| span.end + c.len_utf8()) } else { span.end };
     let line_end = source[content_end..].find('\n').map_or(source.len(), |at| content_end + at);
-    let end = span.next.filter(|next| *next > span.start).map_or(line_end,|next| line_end.min(next));
-    PagePlace { start: point_at(span.start, includes), end: point_at(end, includes) }
+    let end = span.next.filter(|next| *next > span.start).map_or(line_end, |next| line_end.min(next));
+    Some(PagePlace { start: point_at(span.start, includes)?, end: point_at(end, includes)? })
 }
 
-fn point_at(byte: usize, includes: &Includes<'_>) -> PagePoint {
+fn point_at(byte: usize, includes: &Includes<'_>) -> Option<PagePoint> {
     let (source, positions) = (includes.source, includes.positions);
+    let offset = positions.utf16_at(byte)?;
     let line = positions.line_of(byte);
-    let from = includes.line_start(line);
-    PagePoint {
+    let from = positions.line_start(line)?;
+    Some(PagePoint {
         line: u32::try_from(line).unwrap_or(u32::MAX),
         column: u32::try_from(source[from..byte].chars().count() + 1).unwrap_or(u32::MAX),
-        offset: u32::try_from(positions.utf16_at(byte)).unwrap_or(u32::MAX),
-    }
+        offset: u32::try_from(offset).unwrap_or(u32::MAX),
+    })
 }
 
 fn items<'d>(items: impl Iterator<Item = ListItemRef<'d>>, out: &mut Vec<PageRow>, depth: usize, refs: ReferencesRef<'d>, includes: &Includes<'_>, inline: bool) {

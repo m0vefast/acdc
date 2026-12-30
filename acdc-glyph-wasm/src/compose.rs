@@ -543,7 +543,7 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
     let places = Places { source: input.source, positions: &positions };
     let (header, marked) = marked_tree(&html)?;
     // A header that draws nothing (no title, no contents) is none.
-    let header = header.map(|range| utf16_markers(&html[range], &positions)).filter(|h| h.trim() != "<!--H--><!--/H-->");
+    let header = header.map(|range| utf16_markers(&html[range], &positions)).transpose()?.filter(|h| h.trim() != "<!--H--><!--/H-->");
     let length = input.source.encode_utf16().count();
     let reach = reach.unwrap_or_else(|| Reach::AsciiDoc { directives: directive_spans(&parsed, &positions, input.source.len()), included: parsed.included_content(), counters: counter_spans(&parsed, &positions) });
     clock.lap("marks");
@@ -638,22 +638,22 @@ pub fn compose(input: &ComposeInput<'_>, parser: OptionsBuilder<'static>) -> Res
         let (html, tree) = unit.drawn(&annotations, &positions)?;
         Ok(Unit::Changed { index, tree, html, start })
     };
-    let edit16 = edit.zip(base.as_ref()).map(|(edit, base)| {
-        let at = positions.utf16_at(edit.at);
+    let edit16 = edit.zip(base.as_ref()).map(|(edit, base)| -> Result<EditSpan, String> {
+        let at = utf16_here(edit.at, &positions)?;
         let moved = LinesMoved::of(edit, &base.text, input.source);
         let column = |text: &str, at: usize| text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at].chars().count().cast_signed();
-        EditSpan {
+        Ok(EditSpan {
             at,
             old_end: at + base.text[edit.at..edit.old_end].encode_utf16().count(),
-            new_end: positions.utf16_at(edit.new_end),
+            new_end: utf16_here(edit.new_end, &positions)?,
             lines: moved.by,
             first_line: moved.first + moved.gone,
             last_line: base.text[..edit.old_end].matches('\n').count() + 1,
             columns: column(input.source, edit.new_end) - column(&base.text, edit.old_end),
-        }
-    });
+        })
+    }).transpose()?;
     let move16 = |at: usize| edit16.map_or(at, |e| if at >= e.old_end { at + e.new_end - e.old_end } else { at });
-    let sideways16 = edit.zip(base.as_ref()).map_or(0, |(edit, base)| positions.utf16_at(edit.at) + base.text[edit.at..columns_moved(&base.text, input.source, edit)].encode_utf16().count());
+    let sideways16 = edit.zip(base.as_ref()).zip(edit16).map_or(0, |((edit, base), e)| e.at + base.text[edit.at..columns_moved(&base.text, input.source, edit)].encode_utf16().count());
     let lines_moved = edit.zip(base.as_ref()).map(|(edit, base)| LinesMoved::of(edit, &base.text, input.source));
     let line_moved = |lines: &[usize]| lines_moved.map_or_else(|| Some(lines.to_vec()), |moved| moved.all(lines));
     let calls_moved = |calls: &[NoteCall]| calls.iter().map(|call| NoteCall { at: call.at.map(move16), ..*call }).collect::<Vec<_>>();
@@ -946,14 +946,14 @@ fn footnote_entries(html: &str, syntax: Syntax, parsed: &acdc_parser::ParseResul
                 let entry = open.take().ok_or("a footnote marker closes nothing")?;
                 let number: u32 = entry.kind.parse().map_err(|e| format!("footnote marker number {:?}: {e}", entry.kind))?;
                 let (id, line) = ids.get(&number).cloned().ok_or_else(|| format!("footnote {number} not registered"))?;
-                let own = entry.numbers.map(|(start, end)| (positions.input_byte(start), positions.input_byte(end)));
+                let own = entry.numbers.map(|(start, end)| Ok::<_, String>((byte_of(start, positions)?, byte_of(end, positions)?))).transpose()?;
                 let at = own.or(line).ok_or("a footnote marker without its place")?;
-                let place = places.place(at.0);
+                let place = places.place(at.0)?;
+                let whole = (place.offset, utf16_here(at.1, positions)?);
                 // What an include brought in stands at its line's start.
-                let (start, end) = (place.offset, if own.is_some() { positions.utf16_at(at.1) } else { place.offset });
-                let text = utf16_markers(&html[entry.at.end..comment.at.start], positions);
+                let (start, end) = (whole.0, if own.is_some() { whole.1 } else { whole.0 });
+                let text = utf16_markers(&html[entry.at.end..comment.at.start], positions)?;
                 let held = comments(&text).filter_map(|c| c.numbers).reduce(|(first, last), (s, e)| (first.min(s), last.max(e)));
-                let whole = (start, positions.utf16_at(at.1));
                 let (key, span) = match syntax {
                     Syntax::AsciiDoc => (relative_key(&html[entry.at.start..comment.at.end]), held.map_or(whole, |(first, last)| (first.min(whole.0), last.max(whole.1)))),
                     // Of the text alone: words typed between it and its call change neither.
@@ -1012,28 +1012,42 @@ fn glyph_html(parsed: &acdc_parser::ParseResult, parser: OptionsBuilder<'static>
 
 /// `html` with every main-file marker's span counted as the tree counts: UTF-16 offsets of
 /// the caller's text (the parser's own offsets count the text as read, lines trimmed).
-fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> String {
-    let at = |byte: usize| utf16_of(byte, positions);
+///
+/// # Errors
+///
+/// A marker counting a place this text has not.
+fn utf16_markers(html: &str, positions: &acdc_parser::SourcePositions<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
     for c in comments(html) {
         let (Some((s, e)), None) = (c.numbers, c.chain) else { continue };
         out.push_str(&html[last..c.at.start]);
         last = c.at.end;
+        let (s, e) = (utf16_of(s, positions)?, utf16_of(e, positions)?);
         if c.kind.is_empty() {
             let (space, field) = c.field_parts();
-            out.push_str(&format!("<!--{} {} {}{space}{field}-->", c.tag, at(s), at(e)));
+            out.push_str(&format!("<!--{} {s} {e}{space}{field}-->", c.tag));
         } else {
-            out.push_str(&format!("<!--{} {} {} {}-->", c.tag, c.kind_token(), at(s), at(e)));
+            out.push_str(&format!("<!--{} {} {s} {e}-->", c.tag, c.kind_token()));
         }
     }
     out.push_str(&html[last..]);
-    out
+    Ok(out)
+}
+
+/// The input byte of a marker number as the converter writes it.
+fn byte_of(number: usize, positions: &acdc_parser::SourcePositions<'_>) -> Result<usize, String> {
+    positions.input_byte(number).ok_or_else(|| format!("a marker at {number}, which this text has not"))
 }
 
 /// The UTF-16 offset of a marker number as the converter writes it.
-fn utf16_of(byte: usize, positions: &acdc_parser::SourcePositions<'_>) -> usize {
-    positions.utf16_at(positions.input_byte(byte))
+fn utf16_of(number: usize, positions: &acdc_parser::SourcePositions<'_>) -> Result<usize, String> {
+    utf16_here(byte_of(number, positions)?, positions)
+}
+
+/// The UTF-16 offset of byte `at` of this text.
+fn utf16_here(at: usize, positions: &acdc_parser::SourcePositions<'_>) -> Result<usize, String> {
+    positions.utf16_at(at).ok_or_else(|| format!("byte {at}, which this text has not"))
 }
 
 fn base_frame(syntax: Syntax, doc_key: &str, tick: u32) -> Option<Frame> {
@@ -1201,9 +1215,14 @@ impl Places<'_> {
     }
 
     /// Where byte `at` stands.
-    fn place(&self, at: usize) -> Place {
+    ///
+    /// # Errors
+    ///
+    /// A byte that is no place of this text.
+    fn place(&self, at: usize) -> Result<Place, String> {
+        let offset = utf16_here(at, self.positions)?;
         let line_start = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
-        Place { offset: self.positions.utf16_at(at), line: self.positions.line_of(at), column: self.source[line_start..at].chars().count() + 1 }
+        Ok(Place { offset, line: self.positions.line_of(at), column: self.source[line_start..at].chars().count() + 1 })
     }
 
     /// The bytes of line `line`, the blanks at its end left out.
@@ -1338,7 +1357,7 @@ fn check_pair(marked: &Marked<'_>, tree: &Value, positions: &acdc_parser::Source
     let (offset, chain) = tree_start(tree, positions);
     let marker_chain = marked.open.chain.map(decode_chain).unwrap_or_default();
     let same = if chain.is_empty() {
-        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| utf16_of(s, positions))
+        marker_chain.is_empty() && offset.is_some() && offset == marked.open.numbers.map(|(s, _)| utf16_of(s, positions)).transpose()?
     } else {
         chain == marker_chain
     };
@@ -1419,7 +1438,7 @@ impl RawUnit {
                 list
             }
         };
-        let html = format!("{}{}", &self.html[..self.written], utf16_markers(&self.html[self.written..], positions));
+        let html = format!("{}{}", &self.html[..self.written], utf16_markers(&self.html[self.written..], positions)?);
         Ok((html, tree))
     }
 }
@@ -1444,9 +1463,10 @@ impl Context<'_> {
         let (seat, reach) = (found.seat, found.reach);
         let key = self.key(digest, &html, seat.range.0..reach.max(seat.range.0))?;
         let positions = self.places.positions;
-        let start = at.map(|at| positions.utf16_at(at));
-        let place = self.places.place(at.unwrap_or(seat.range.0));
-        let own = positions.utf16_at(seat.range.0)..positions.utf16_at(reach.max(seat.range.0));
+        // No `start`: the unit has no mark of its own. A mark this text has not is an error.
+        let start = at.map(|at| utf16_here(at, positions)).transpose()?;
+        let place = self.places.place(at.unwrap_or(seat.range.0))?;
+        let own = utf16_here(seat.range.0, positions)?..utf16_here(reach.max(seat.range.0), positions)?;
         let values: Vec<&Value> = match &tree {
             Shape::Whole(node) => vec![node],
             Shape::Heading { section, .. } => vec![section],
@@ -1465,18 +1485,20 @@ impl Context<'_> {
             }
         }
         // What `written` covers is counted in UTF-16 already.
-        let numbers = |c: &Comment<'_>| c.numbers.map(|(s, e)| if c.at.start < written { (s, e) } else { (utf16_of(s, positions), utf16_of(e, positions)) });
-        let foreign = comments(&html)
-            .filter_map(|c| numbers(&c))
-            .flat_map(|(s, e)| [s, e])
+        let numbered = comments(&html)
+            .filter_map(|c| c.numbers.map(|(s, e)| if c.at.start < written { Ok((c, (s, e))) } else { Ok((c, (utf16_of(s, positions)?, utf16_of(e, positions)?))) }))
+            .collect::<Result<Vec<_>, String>>()?;
+        let foreign = numbered
+            .iter()
+            .flat_map(|&(_, (s, e))| [s, e])
             .chain(drawn_from.into_iter().flat_map(|node| tree_places(node, &positions)))
             .filter(|n| start.is_none() || *n < own.start || *n > own.end)
             .collect();
         let container = |c: &Comment<'_>| c.tag == "B" && (c.kind == "Section" || LIST_KINDS.contains(&c.kind));
-        let marks = comments(&html)
-            .filter(|c| start.is_none() || !container(c))
-            .filter_map(|c| numbers(&c))
-            .fold(None, |span: Option<(usize, usize)>, (s, e)| Some(span.map_or((s.min(e), s.max(e)), |(a, b)| (a.min(s).min(e), b.max(s).max(e)))));
+        let marks = numbered
+            .iter()
+            .filter(|(c, _)| start.is_none() || !container(c))
+            .fold(None, |span: Option<(usize, usize)>, &(_, (s, e))| Some(span.map_or((s.min(e), s.max(e)), |(a, b)| (a.min(s).min(e), b.max(s).max(e)))));
         Ok(RawUnit { seen: Seen { key, seat, before, facts: digest.facts(), sets: digest.sets_attributes, heading: false, list: None, start, place, notes, reach, foreign, directives: digest.directives.clone(), marks }, html, written, tree })
     }
 
@@ -1911,17 +1933,16 @@ impl Walk<'_> {
     /// The bytes of the caller's text a node took in, end exclusive (`Places::taken`).
     /// `location` reads the node's tree `location`, needed only where an include may have brought in
     /// one of its ends (`glyph_markers` `write_place`).
+    /// A marker counting a place this text has not has no span; `utf16_markers` refuses it.
     fn span(&mut self, node: &Marked<'_>, location: &mut dyn FnMut() -> Option<Value>) -> Option<(usize, usize)> {
         let places = self.places;
         let mut include_line = |end: usize| places.line(usize::try_from(location()?.get(end)?.get("includeLine")?.as_u64()?).ok()?);
         let own = match node.open.numbers {
-            Some((s, e)) => {
-                let start = places.positions.input_byte(s);
-                let last = places.positions.input_byte(e);
+            Some((s, e)) => places.positions.input_byte(s).zip(places.positions.input_byte(e)).map(|(start, last)| {
                 let end = if e < s { start } else { last + places.source.get(last..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8) };
                 let included = (e == s).then(|| include_line(1)).flatten().map_or(0, |(_, end)| end);
-                Some((start, end.max(start).max(included)))
-            }
+                (start, end.max(start).max(included))
+            }),
             None => location().and_then(|location| places.taken(&location)),
         };
         if own.is_none() && self.every() {
@@ -2317,7 +2338,7 @@ fn near_build(base: &Frame, window: Window, marked: &[Marked<'_>], blocks: &mut 
     }
     // A unit kept beside the window keeps its HTML, marked from its start: none of its marks may
     // stand across the edit from it, as a title written above a heading the edit moved (D725).
-    let at16 = context.places.positions.utf16_at(edit.at);
+    let at16 = utf16_here(edit.at, context.places.positions)?;
     let old_end16 = at16 + base.text[edit.at..edit.old_end].encode_utf16().count();
     let across = old[..a].iter().any(|u| u.marks.is_some_and(|(_, last)| last >= at16)) || old[b..].iter().any(|u| u.marks.is_some_and(|(first, _)| first < old_end16));
     if across {

@@ -840,9 +840,9 @@ pub struct SourcePositions<'a> {
     starts: Vec<usize>,
     utf16_starts: Vec<usize>,
     read: Option<Vec<usize>>,
-    /// Per line, where it starts in the text as read and in the input; absent when the
-    /// text as read is the input.
-    read_lines: Option<Vec<(usize, usize)>>,
+    /// Per line, where it starts in the text as read and in the input, and where the text as
+    /// read ends; absent when that text is the input.
+    read_lines: Option<(Vec<(usize, usize)>, usize)>,
 }
 
 impl<'a> SourcePositions<'a> {
@@ -868,7 +868,7 @@ impl<'a> SourcePositions<'a> {
                     read_at += line.trim_end_matches(crate::is_ruby_space).len() + 1;
                     input_at += line.len() + input[input_at + line.len()..].find('\n').map_or(0, |n| n + 1);
                 }
-                (Some(text.split('\n').map(|line| line.chars().count()).collect()), Some(lines))
+                (Some(text.split('\n').map(|line| line.chars().count()).collect()), Some((lines, text.len())))
             }
         };
         Self { input, starts, utf16_starts, read, read_lines }
@@ -876,21 +876,31 @@ impl<'a> SourcePositions<'a> {
 
     /// The input byte of `offset` in the text as the parser read it, each line's `\r` and
     /// trailing blanks dropped: the parser's own offsets (`Location::absolute_start`) count
-    /// that text.
+    /// that text. `None` past its end or inside a character: no place of this text, as one of
+    /// an included file is not.
     #[must_use]
-    pub fn input_byte(&self, offset: usize) -> usize {
-        let Some(lines) = &self.read_lines else { return offset };
-        let index = lines.partition_point(|&(read, _)| read <= offset).saturating_sub(1);
-        lines.get(index).map_or(offset, |&(read, input)| input + (offset - read))
+    pub fn input_byte(&self, offset: usize) -> Option<usize> {
+        let byte = match &self.read_lines {
+            None => offset,
+            Some((_, end)) if offset > *end => return None,
+            Some((lines, _)) => {
+                let &(read, input) = lines.get(lines.partition_point(|&(read, _)| read <= offset).checked_sub(1)?)?;
+                input + (offset - read)
+            }
+        };
+        self.input.is_char_boundary(byte).then_some(byte)
     }
 
-    /// The UTF-16 offset of input byte `byte`.
+    /// The UTF-16 offset of input byte `byte`; `None` past the input's end or inside a character.
     #[must_use]
-    pub fn utf16_at(&self, byte: usize) -> usize {
+    pub fn utf16_at(&self, byte: usize) -> Option<usize> {
+        if !self.input.is_char_boundary(byte) {
+            return None;
+        }
         let index = self.starts.partition_point(|&s| s <= byte).saturating_sub(1);
         let start = self.starts[index].min(byte);
-        self.utf16_starts[index] - self.input[start..self.starts[index]].encode_utf16().count()
-            + self.input[start..byte].encode_utf16().count()
+        Some(self.utf16_starts[index] - self.input[start..self.starts[index]].encode_utf16().count()
+            + self.input[start..byte].encode_utf16().count())
     }
 
     /// The byte offset of the character at `line` and `column` (1-based; columns count
@@ -915,9 +925,7 @@ impl<'a> SourcePositions<'a> {
     /// [`Self::byte`] counted in UTF-16 code units.
     #[must_use]
     pub fn utf16(&self, line: usize, column: usize) -> Option<usize> {
-        let byte = self.byte(line, column)?;
-        let index = line - 1;
-        Some(self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count())
+        self.utf16_at(self.byte(line, column)?)
     }
 
     /// The bytes a location from `start` to `end` (`(line, column)`, its end inclusive) covers,
@@ -935,11 +943,7 @@ impl<'a> SourcePositions<'a> {
     #[must_use]
     pub fn utf16_span(&self, start: (usize, usize), end: (usize, usize)) -> Option<std::ops::Range<usize>> {
         let span = self.span(start, end)?;
-        let utf16 = |byte: usize| {
-            let index = self.starts.partition_point(|&s| s <= byte).saturating_sub(1);
-            self.utf16_starts[index] + self.input[self.starts[index]..byte].encode_utf16().count()
-        };
-        Some(utf16(span.start)..utf16(span.end))
+        Some(self.utf16_at(span.start)?..self.utf16_at(span.end)?)
     }
 
     /// Where each line ends, in UTF-16 code units: its content's end, then the next line's
@@ -2062,13 +2066,54 @@ mod tests {
         let input = "\u{feff}a😀  \r\n\r\nb\t\r\nc";
         let at = SourcePositions::new(input);
         let parsed = crate::parse(input, &Options::default())?;
-        let starts: Vec<usize> = parsed.document().blocks().map(|b| at.input_byte(b.location().absolute_start())).collect();
+        let starts: Vec<usize> = parsed.document().blocks().filter_map(|b| at.input_byte(b.location().absolute_start())).collect();
         assert_eq!(starts, [3, input.find('b').ok_or("b")?]);
         let read = "\u{feff}a😀\n\nb\nc";
-        assert_eq!(at.input_byte(read.find('c').ok_or("c")?), input.find('c').ok_or("c")?);
-        assert_eq!(at.utf16_at(input.find('b').ok_or("b")?), input.encode_utf16().position(|u| u == u16::from(b'b')).ok_or("b")?);
-        assert_eq!(SourcePositions::new("plain\ntext").input_byte(7), 7);
+        assert_eq!(at.input_byte(read.find('c').ok_or("c")?), Some(input.find('c').ok_or("c")?));
+        assert_eq!(at.utf16_at(input.find('b').ok_or("b")?), Some(input.encode_utf16().position(|u| u == u16::from(b'b')).ok_or("b")?));
+        assert_eq!(SourcePositions::new("plain\ntext").input_byte(7), Some(7));
         Ok(())
+    }
+
+    /// Every offset of every text, and some past its end: a place in the text answers which
+    /// UTF-16 unit it is, one past the end or inside a character answers that it is none.
+    #[test]
+    fn a_place_the_text_has_not_is_none() {
+        let mut wrong = Vec::new();
+        for input in ["", "ab", "ab\n", "ab\ncd", "中文", "a中\r\nb😀", "😀  \n\né\t\n", "\u{feff}中a\nb ", " \n ", "\r\n"] {
+            let at = SourcePositions::new(input);
+            let units = |byte: usize| input.get(..byte).map(|text| text.encode_utf16().count());
+            for byte in 0..=input.len() + 4 {
+                if at.utf16_at(byte) != units(byte) {
+                    wrong.push(format!("{input:?} utf16_at({byte}): {:?}, wanted {:?}", at.utf16_at(byte), units(byte)));
+                }
+            }
+            // The text as read, each of its characters beside the input byte it was read from.
+            let mut read = Vec::new();
+            let mut from = 0;
+            let lines: Vec<&str> = input.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                let kept = line.trim_end_matches(crate::is_ruby_space);
+                read.extend((0..kept.len()).map(|n| kept.is_char_boundary(n).then_some(from + n)));
+                read.push(Some(from + kept.len()));
+                from += line.len() + input[from + line.len()..].find('\n').map_or(0, |n| n + 1);
+                if index + 1 == lines.len() {
+                    break;
+                }
+            }
+            if lines.is_empty() {
+                read.push(Some(0));
+            }
+            for offset in 0..read.len() + 4 {
+                // Nothing dropped but the last break: the offsets are the input's own bytes.
+                let as_written = matches!(Preprocessor::normalize(input), Cow::Borrowed(_));
+                let want = if as_written { units(offset).map(|_| offset) } else { read.get(offset).copied().flatten() };
+                if at.input_byte(offset) != want {
+                    wrong.push(format!("{input:?} input_byte({offset}): {:?}, wanted {want:?}", at.input_byte(offset)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// A leading byte order mark is not a character of line 1: positions agree with the
