@@ -741,12 +741,12 @@ fn walk(source: &str, positions: &SourcePositions<'_>, node: &Value, inside: Opt
         return;
     }
     let own = at.as_ref().or(inside);
-    let (Value::Array(_) | Value::Object(_)) = node else { return };
     let fields: Vec<&Value> = match node {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => return,
         Value::Array(_) => vec![node],
         // A note's text is written at its definition, and drawn at its reference.
         Value::Object(_) if word(node, "name") == "footnote" => return,
-        _ => node.as_object().into_iter().flat_map(|fields| fields.iter()).filter(|(field, _)| !matches!(field.as_str(), "location" | "metadata" | "anchors" | "footnotes")).map(|(_, value)| value).collect(),
+        Value::Object(fields) => fields.iter().filter(|(field, _)| !matches!(field.as_str(), "location" | "metadata" | "anchors" | "footnotes")).map(|(_, value)| value).collect(),
     };
     for field in fields {
         let Value::Array(kids) = field else {
@@ -1665,8 +1665,8 @@ fn included_text_stands_on_its_directive() -> TestResult {
         }
         let page = serde_json::to_value(parsed.document())?;
         // The page tells a block's title from its text by where each starts.
-        for block in page["blocks"].as_array().into_iter().flatten() {
-            let start = |field: &str| block[field][0]["location"][0].clone();
+        for block in page.get("blocks").and_then(Value::as_array).into_iter().flatten() {
+            let start = |field: &str| block.pointer(&format!("/{field}/0/location/0")).cloned().unwrap_or_default();
             if start("title").is_object() && start("title").get("file").is_none() && start("title") == start("inlines") {
                 wrong.push(format!("{kind}: a title and its text both start at {}", start("title")));
             }
@@ -1695,7 +1695,7 @@ fn included_text_stands_on_its_directive() -> TestResult {
 
 /// Only `include` reads files, and it asks for each by its path from the main file's.
 #[test]
-fn every_file_an_include_needs_is_asked_for() -> TestResult {
+fn every_file_an_include_needs_is_asked_for() {
     let rows: &[(&str, &[&str])] = &[
         (".. include:: long.rst\n", &["doc/long.rst", "doc/sub/deep.rst", "doc/lines.txt"]),
         (".. Include:: ../up.rst\n\n.. include:: /abs/x.rst\n\n.. include:: <isonum.txt>\n", &["up.rst", "/abs/x.rst"]),
@@ -1729,7 +1729,6 @@ fn every_file_an_include_needs_is_asked_for() -> TestResult {
         expected.sort_unstable();
         assert_eq!(asked, expected, "{source}");
     }
-    Ok(())
 }
 
 fn file(path: &str) -> Option<String> {
