@@ -150,6 +150,7 @@ pub(super) fn build_paragraph<'a>(
         process_block_passthrough(
             Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content,
                 location: state.create_block_location(content_start, end, offset),
                 subs: Vec::new(),

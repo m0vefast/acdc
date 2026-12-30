@@ -228,6 +228,7 @@ pub(super) fn resolve_shared<'a>(
     } else {
         vec![InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: value.text,
             location: state.create_location(
                 value.source_map.map_position(0)?,

@@ -121,6 +121,8 @@ pub(crate) struct StandsFor {
     drawn_last_column: u32,
     /// The drawn text ends with the line as written.
     shows_line: bool,
+    /// The line is an include directive, not an escaped one drawn without its backslash.
+    directive: bool,
 }
 
 impl StandsFor {
@@ -132,7 +134,13 @@ impl StandsFor {
             drawn_bytes: drawn.len(),
             drawn_last_column: columns(drawn),
             shows_line: !line.is_empty() && drawn.ends_with(line),
+            directive: true,
         }
+    }
+
+    /// An escaped directive's line, drawn without its backslash.
+    pub(crate) fn escaped(line: &str) -> Self {
+        Self { directive: false, ..Self::new(line, &line[1..]) }
     }
 
     /// The drawn bytes before the line shows, when it does.
@@ -199,6 +207,16 @@ impl SourceRange {
         gaps.sort_unstable();
         gaps.dedup();
         gaps
+    }
+
+    /// The preprocessed bytes of the text drawn in place of an include directive: where it
+    /// starts, where the directive as written starts in it (its end when it does not show),
+    /// and where it ends.
+    #[must_use]
+    pub(crate) fn drawn_directive(&self) -> Option<(usize, usize, usize)> {
+        let line = self.stands_for.filter(|line| line.directive)?;
+        let lead = line.lead_bytes().unwrap_or(line.drawn_bytes);
+        Some((self.start_offset, self.start_offset + lead, self.start_offset + line.drawn_bytes))
     }
 
     /// Whether `from..=to` reads part of the text drawn in place of a construct but not all

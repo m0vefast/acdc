@@ -213,6 +213,7 @@ fn literal_attribute_inlines<'a>(
     let raw = |content: &'a str, range: std::ops::Range<usize>| {
         InlineNode::RawText(crate::Raw {
             metadata: None,
+            pieces: Vec::new(),
             content,
             location: state.create_block_location(range.start, range.end, 0),
             subs: vec![Substitution::SpecialChars],

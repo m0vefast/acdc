@@ -57,14 +57,17 @@
 //! preprocessed == source), the pass is skipped entirely and node locations — whose
 //! positions carry no file, matching the primary input — are final.
 
-use std::{cell::Cell, collections::HashMap, sync::Arc};
+use std::{cell::Cell, collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
     grammar::{
         LineMap,
-        location_walk::{walk_document_locations_mut, walk_inline_locations_mut},
+        location_walk::{
+            walk_document_inline_lists_mut, walk_document_locations_mut, walk_inline_lists_mut,
+            walk_inline_locations_mut,
+        },
     },
-    model::{Document, InlineNode, Location, SourceRange},
+    model::{Document, DrawnLine, InlineNode, Location, Plain, RawPiece, SourceRange},
 };
 
 /// Rewrite every location in `doc` to original-source coordinates using the
@@ -79,6 +82,9 @@ pub(crate) fn remap_document_to_source(
         return;
     }
     let remapper = Remapper::new(ranges, input, line_map);
+    if remapper.reads_more_than_the_page() {
+        walk_document_inline_lists_mut(doc, &mut |list| remapper.split_list(list));
+    }
     walk_document_locations_mut(doc, &mut |loc| remapper.remap_one(loc));
     for location in doc.attribute_references.iter_mut().chain(&mut doc.counter_references) {
         remapper.remap_one(location);
@@ -91,10 +97,10 @@ pub(crate) fn remap_document_to_source(
     }
 }
 
-/// Rewrite every location in a standalone inline slice (the inline-only parse
+/// Rewrite every location in a standalone inline list (the inline-only parse
 /// entry point) to original-source coordinates. No-op when there are no ranges.
 pub(crate) fn remap_inlines_to_source(
-    inlines: &mut [InlineNode<'_>],
+    inlines: &mut Vec<InlineNode<'_>>,
     ranges: &[SourceRange],
     input: &str,
     line_map: &LineMap,
@@ -103,9 +109,28 @@ pub(crate) fn remap_inlines_to_source(
         return;
     }
     let remapper = Remapper::new(ranges, input, line_map);
+    if remapper.reads_more_than_the_page() {
+        walk_inline_lists_mut(inlines, &mut |list| remapper.split_list(list));
+    }
     for node in inlines {
         walk_inline_locations_mut(node, &mut |loc| remapper.remap_one(loc));
     }
+}
+
+/// A text node as it is, or cut into texts of one stretch of one file each.
+enum SmallCut<'a> {
+    Whole(InlineNode<'a>),
+    Cut(Vec<InlineNode<'a>>),
+}
+
+/// How the bytes on both sides of an offset are written.
+#[derive(PartialEq)]
+enum Seam {
+    /// One after the other in one file.
+    Joined,
+    /// In the page itself, with lines the page leaves out between them.
+    PageGap,
+    Apart,
 }
 
 struct Remapper<'a> {
@@ -230,6 +255,224 @@ impl<'a> Remapper<'a> {
         Some((range.source_offset(abs), source_line, range))
     }
 
+    /// Whether any text can be other than the page's own: an include read or drawn, or a
+    /// line the preprocessor wrote.
+    fn reads_more_than_the_page(&self) -> bool {
+        self.ranges
+            .iter()
+            .any(|range| !range.file_chain.is_empty() || range.drawn_directive().is_some())
+            || self.segment_cover.contains(&None)
+            || self.boundaries.first().is_some_and(|&first| first > 0)
+            || self.boundaries.last().is_some_and(|&last| last < self.input.len())
+    }
+
+    fn split_list(&self, list: &mut Vec<InlineNode<'_>>) {
+        let mut at = 0;
+        while let Some(slot) = list.get_mut(at) {
+            let placeholder = InlineNode::PlainText(Plain::new("", Location::default()));
+            match self.split(std::mem::replace(slot, placeholder)) {
+                SmallCut::Whole(node) => {
+                    *slot = node;
+                    at += 1;
+                }
+                SmallCut::Cut(nodes) => {
+                    let count = nodes.len();
+                    list.splice(at..=at, nodes);
+                    at += count;
+                }
+            }
+        }
+    }
+
+    /// Cut a text node where its words stop following each other in one file. Its location,
+    /// and each piece's, is still in the preprocessed text. A text that is not what is read
+    /// at its location, once and only once, is not cut and loses its place.
+    fn split<'n>(&self, mut node: InlineNode<'n>) -> SmallCut<'n> {
+        let (content, location) = if let InlineNode::PlainText(text) = &node {
+            (text.content, &text.location)
+        } else if let InlineNode::VerbatimText(text) = &node {
+            (text.content, &text.location)
+        } else if let InlineNode::RawText(text) = &node {
+            (text.content, &text.location)
+        } else {
+            return SmallCut::Whole(node);
+        };
+        if content.is_empty() || location.is_unknown() || location.absolute_end < location.absolute_start {
+            return SmallCut::Whole(node);
+        }
+        let from = location.absolute_start;
+        let Some(last) = self.input.get(location.absolute_end..).and_then(|rest| rest.chars().next()) else {
+            return SmallCut::Whole(node);
+        };
+        let to = location.absolute_end + last.len_utf8();
+        let cuts = self.cuts(from, to);
+        if cuts.is_empty() && self.drawn(from, to).is_none() {
+            return SmallCut::Whole(node);
+        }
+        let Some(start) = self.read_at(from..to, content) else {
+            return SmallCut::Whole(piece_of(node, content, Location::default(), None));
+        };
+        let end = start + content.len();
+        let edges = || {
+            std::iter::once(start)
+                .chain(cuts.iter().copied().filter(|&cut| cut > start && cut < end))
+                .chain([end])
+        };
+        let pieces = edges().zip(edges().skip(1)).filter_map(|(a, b)| {
+            let text = content.get(a - start..b - start)?;
+            Some((text, self.piece_location(a, b), self.drawn(a, b)))
+        });
+        if let InlineNode::RawText(raw) = &mut node {
+            raw.pieces = pieces
+                .map(|(content, location, drawn)| RawPiece { content, location, drawn })
+                .collect();
+            return SmallCut::Whole(node);
+        }
+        SmallCut::Cut(
+            pieces
+                .map(|(content, location, drawn)| piece_of(node.clone(), content, location, drawn))
+                .collect(),
+        )
+    }
+
+    /// Where `content` is read in `within`, a line break drawn as a space at the same byte;
+    /// `None` when it is read there nowhere, or in more than one place.
+    fn read_at(&self, within: Range<usize>, content: &str) -> Option<usize> {
+        let read = self.input.get(within.clone())?.as_bytes();
+        let mut found = read
+            .windows(content.len())
+            .enumerate()
+            .filter(|(_, read)| {
+                read.iter()
+                    .zip(content.as_bytes())
+                    .all(|(read, drawn)| read == drawn || (*read == b'\n' && *drawn == b' '))
+            })
+            .map(|(at, _)| within.start + at);
+        let at = found.next()?;
+        found.next().is_none().then_some(at)
+    }
+
+    /// The offsets inside `from..to` where a text of it has to be cut, sorted.
+    fn cuts(&self, from: usize, to: usize) -> Vec<usize> {
+        let first = self.boundaries.partition_point(|&at| at <= from);
+        let inner = self
+            .boundaries
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .take_while(|&at| at < to);
+        let mut cuts = Vec::new();
+        let mut page_gaps = Vec::new();
+        for at in inner.clone() {
+            match self.seam(at) {
+                Seam::Joined => {}
+                Seam::PageGap => page_gaps.push(at),
+                Seam::Apart => cuts.push(at),
+            }
+        }
+        let mut stretch_start = from;
+        for stretch_end in inner.chain([to]) {
+            if let Some((_, _, range)) = self.map_offset(stretch_start) {
+                cuts.extend(range.drawn_directive().map(|(_, _, end)| end));
+                if range.column_shift != 0 {
+                    self.shifted_lines(stretch_start..stretch_end, range.column_shift, &mut cuts);
+                }
+            }
+            stretch_start = stretch_end;
+        }
+        cuts.retain(|&at| at > from && at < to);
+        if !cuts.is_empty() {
+            cuts.append(&mut page_gaps);
+            cuts.sort_unstable();
+            cuts.dedup();
+        }
+        cuts
+    }
+
+    fn seam(&self, at: usize) -> Seam {
+        let (before, here) = match (self.map_offset(at - 1), self.map_offset(at)) {
+            (Some(before), Some(here)) => (before, here),
+            (None, None) => return Seam::Joined,
+            _ => return Seam::Apart,
+        };
+        let ((before, _, a), (here, _, b)) = (before, here);
+        if a.file_chain != b.file_chain
+            || a.include_line != b.include_line
+            || b.drawn_directive().is_some_and(|(start, ..)| start == at)
+        {
+            Seam::Apart
+        } else if here == before + 1 {
+            Seam::Joined
+        } else if b.file_chain.is_empty() {
+            Seam::PageGap
+        } else {
+            Seam::Apart
+        }
+    }
+
+    /// The cuts of a stretch `indent=` moved: each line is at its own column, after the
+    /// blanks added before it.
+    fn shifted_lines(&self, stretch: Range<usize>, shift: isize, cuts: &mut Vec<usize>) {
+        let mut line = self.line_start(stretch.start);
+        while line < stretch.end {
+            cuts.extend([line, self.placed_from(line, shift)]);
+            match self.input.get(line..stretch.end).and_then(|rest| rest.find('\n')) {
+                Some(end) => line += end + 1,
+                None => break,
+            }
+        }
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.input.get(..at).and_then(|before| before.rfind('\n')).map_or(0, |end| end + 1)
+    }
+
+    /// The first byte with a place of the moved line starting at `line`.
+    fn placed_from(&self, line: usize, shift: isize) -> usize {
+        if self.is_blank_line(line) {
+            return line;
+        }
+        line + usize::try_from(shift).unwrap_or(0)
+    }
+
+    /// Whether `at` is the break of an empty line, which `indent=` does not move.
+    fn is_blank_line(&self, at: usize) -> bool {
+        self.input.as_bytes().get(at) == Some(&b'\n') && self.line_start(at) == at
+    }
+
+    /// The location of the piece `from..to` in the preprocessed text, unknown for one that is
+    /// written in no file.
+    fn piece_location(&self, from: usize, to: usize) -> Location {
+        let written = self.map_offset(from).is_some_and(|(_, _, range)| {
+            range.column_shift == 0
+                || from >= self.placed_from(self.line_start(from), range.column_shift)
+        });
+        let last = self.input.get(from..to).and_then(|text| text.char_indices().next_back());
+        let Some((last, _)) = last.filter(|_| written) else {
+            return Location::default();
+        };
+        Location {
+            absolute_start: from,
+            absolute_end: from + last,
+            start: self.line_map.offset_to_position(from, self.input),
+            end: self.line_map.offset_to_position(from + last, self.input),
+        }
+    }
+
+    /// How much of `from..to` the preprocessor wrote and how much is the directive as written,
+    /// for text drawn in place of an include directive.
+    fn drawn(&self, from: usize, to: usize) -> Option<DrawnLine> {
+        let (_, _, range) = self.map_offset(from)?;
+        let (_, lead, _) = range.drawn_directive().filter(|&(_, _, end)| from < end)?;
+        let lead = lead.clamp(from, to);
+        let count = |range| {
+            let chars = self.input.get(range).map_or(0, |text: &str| text.chars().count());
+            u32::try_from(chars).unwrap_or(u32::MAX)
+        };
+        Some(DrawnLine { words: count(from..lead), own: count(lead..to) })
+    }
+
     /// The interned `include::` chain for a range, or `None` for primary-input ranges
     /// (empty chain) so their content keeps `file: None`.
     fn range_file(&self, range: &SourceRange) -> Option<Arc<Vec<String>>> {
@@ -303,11 +546,20 @@ impl<'a> Remapper<'a> {
             .or_else(|| self.map_offset(self.source_end(loc, end_probe)))
             .unwrap_or((src_start, start_line, start_range));
 
+        let empty = loc.absolute_end < loc.absolute_start;
+        let starts_blank = start_range.column_shift != 0 && self.is_blank_line(loc.absolute_start);
+        let ends_blank = end_range.column_shift != 0 && !empty && self.is_blank_line(end_probe);
         remap_endpoints(
             loc,
             (src_start, start_line, start_range),
             (src_end, end_line, end_range),
         );
+        if starts_blank {
+            loc.start.column = 1;
+        }
+        if ends_blank {
+            loc.end.column = 1;
+        }
         // `range_file` hashes the include chain, so resolve once and reuse when start and
         // end fall in the same range — the case for nearly every node (single-file spans),
         // including the end-probe fallback, which reuses `start_range`.
@@ -322,6 +574,23 @@ impl<'a> Remapper<'a> {
         loc.start.include_line = start_range.include_line.and_then(|line| u32::try_from(line).ok());
         loc.end.include_line = end_range.include_line.and_then(|line| u32::try_from(line).ok());
     }
+}
+
+/// The text node holding `content` alone, at `location`.
+fn piece_of<'a>(
+    mut node: InlineNode<'a>,
+    content: &'a str,
+    location: Location,
+    drawn: Option<DrawnLine>,
+) -> InlineNode<'a> {
+    if let InlineNode::PlainText(text) = &mut node {
+        (text.content, text.location, text.drawn) = (content, location, drawn);
+    } else if let InlineNode::VerbatimText(text) = &mut node {
+        (text.content, text.location, text.drawn) = (content, location, drawn);
+    } else if let InlineNode::RawText(text) = &mut node {
+        (text.content, text.location) = (content, location);
+    }
+    node
 }
 
 /// The byte whose range maps a location's end: its last byte (`absolute_end` is inclusive),
@@ -415,6 +684,308 @@ fn shift_column(column: u32, column_shift: isize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        DrawnLine, IncludeLoader, IncludeSource, IncludeSourceError, IncludeSourceErrorKind,
+        IncludeSourceTarget, Options, SafeMode, ast::InlineKind, parse,
+    };
+
+    type Error = Box<dyn std::error::Error>;
+
+    /// What holds the words, `$` where the lines go.
+    const STRUCTURES: &[(&str, &str)] = &[
+        ("paragraph", "$"),
+        ("listing", "----\n$\n----"),
+        ("literal", "....\n$\n...."),
+        ("literal paragraph", "[literal]\n$"),
+        ("verse", "[verse]\n____\n$\n____"),
+        ("listing with callouts", "----\ncall <1>\n$\nend <2>\n----\n<1> one"),
+        ("bold", "say **go\n$\nend** now"),
+        ("link", "say https://x.org[go\n$\nend] now"),
+        ("list item", "* item\n$"),
+        ("described item", "term:: item\n$"),
+        ("footnote", "say footnote:[go\n$\nend] now"),
+        ("index term", "say ((go\n$\nend)) now"),
+        ("hidden index term", "say (((go\n$\nend))) now"),
+        ("cell", "|===\n|go\n$\n|==="),
+        ("AsciiDoc cell", "|===\na|go\n$\n|==="),
+        ("literal cell", "|===\nl|go\n$\n|==="),
+        ("button", "say btn:[go\n$\nend] now"),
+        ("passthrough", "++++\n<b>\n$\n</b>\n++++"),
+        ("inline passthrough", "say +++<b>\n$\n</b>+++ now"),
+        ("passthrough with characters", "say pass:c[<b>\n$\n</b>] now"),
+    ];
+
+    /// Where the directive stands among the page's own lines.
+    const AROUND: &[&str] = &["$", "$\nbelow 下", "above 上\n$", "above 上\n$\nbelow 下", "above 上\n// left out\nmore\n$\n$"];
+
+    const DIRECTIVES: &[&str] = &[
+        "held.adoc[]",
+        "held.py[]",
+        "held.adoc[lines=1;3;6]",
+        "held.py[lines=1;3;6]",
+        "held.adoc[tag=t]",
+        "held.py[tag=t]",
+        "held.py[indent=0]",
+        "held.py[indent=3]",
+        "held.adoc[indent=3,lines=1;3;6]",
+        "held.adoc[leveloffset=+1]",
+        "outer.adoc[]",
+        "outer.adoc[leveloffset=+1]",
+        "outer.py[]",
+        "gone.adoc[]",
+        "{away}.adoc[]",
+        "unread.adoc[]",
+    ];
+
+    const HELD: &[&str] = &[
+        "alpha 😀 one\n// tag::t[]\nbeta two\nbeta 二\n// end::t[]\ngamma\n// tag::t[]\ndelta\n// end::t[]\nomega",
+        "  alpha 😀 one\n// tag::t[]\n    beta two\n  beta 二\n// end::t[]\n  gamma\n// tag::t[]\n   delta\n// end::t[]\n  omega\n",
+        "\u{feff}alpha 😀 one\r\n// tag::t[]\r\nbeta two\r\nbeta 二\r\n// end::t[]\r\ngamma\r\n// tag::t[]\r\ndelta\r\n// end::t[]\r\nomega\r\n",
+        "  alpha 😀 one\n\n    beta two\n// tag::t[]\n   \n  gamma\n\n   delta\n// end::t[]\n",
+    ];
+
+    /// The page's files; one the page reads by `outer` includes another again, `unread` one that is gone.
+    fn files(held: &str) -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("held.adoc", held.to_owned()),
+            // Its tag lines are no comments of the page's.
+            ("held.py", held.replace("//", "%")),
+            ("outer.adoc", "outer one\ninclude::held.adoc[lines=1;3]\nouter two".to_owned()),
+            ("outer.py", "outer one\nouter two".to_owned()),
+            ("unread.adoc", "outer one\ninclude::gone.adoc[]\nouter two".to_owned()),
+        ])
+    }
+
+    fn read(page: &str, files: &HashMap<&'static str, String>) -> Result<crate::ParseResult, Error> {
+        let files = files.clone();
+        let load = move |target: &IncludeSourceTarget| {
+            let name = match target {
+                IncludeSourceTarget::File(path) => path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
+                IncludeSourceTarget::Uri(_) => "",
+            };
+            files
+                .get(name)
+                .map(|text| IncludeSource::from_string(text.clone()))
+                .ok_or_else(|| IncludeSourceError::new(IncludeSourceErrorKind::NotFound, name.to_owned()))
+        };
+        let options = Options::builder()
+            .with_safe_mode(SafeMode::Unsafe)
+            .with_base_dir(std::env::temp_dir())
+            .with_include_loader(IncludeLoader::custom(load))
+            .build()?;
+        Ok(parse(page, &options)?)
+    }
+
+    /// A text of the tree, or a piece of one.
+    struct Text {
+        content: String,
+        location: Location,
+        drawn: Option<DrawnLine>,
+    }
+
+    /// Every text a document holds, and each list of inlines with its neighbouring texts joined.
+    fn texts(parsed: &crate::ParseResult) -> (Vec<Text>, Vec<String>) {
+        let (mut texts, mut lists) = (Vec::new(), Vec::new());
+        for field in parsed.document().content_occurrences() {
+            let mut joined = String::new();
+            for node in field.content().inlines() {
+                let (content, drawn) = if let InlineKind::Plain(text) = node.kind() {
+                    (text.text(), text.drawn())
+                } else if let InlineKind::Verbatim(text) = node.kind() {
+                    (text.text(), text.drawn())
+                } else if let InlineKind::Raw(raw) = node.kind() {
+                    joined.push_str("<raw>");
+                    joined.push_str(raw.text());
+                    if raw.pieces().is_empty() {
+                        texts.push(Text { content: raw.text().to_owned(), location: node.location().as_location().clone(), drawn: None });
+                    } else {
+                        assert_eq!(raw.pieces().iter().map(|piece| piece.content).collect::<String>(), raw.text());
+                    }
+                    for piece in raw.pieces() {
+                        texts.push(Text { content: piece.content.to_owned(), location: piece.location.clone(), drawn: piece.drawn });
+                    }
+                    continue;
+                } else {
+                    joined.push_str("<node>");
+                    continue;
+                };
+                joined.push_str(content);
+                texts.push(Text { content: content.to_owned(), location: node.location().as_location().clone(), drawn });
+            }
+            lists.push(joined);
+        }
+        (texts, lists)
+    }
+
+    /// The characters written from a line and column on, of a file as the parser reads it:
+    /// blanks at a line's end are not read, and the last line ends as the others do.
+    fn written(text: &str, line: u32, column: u32) -> Option<String> {
+        let skip = usize::try_from(line).ok()?.checked_sub(1)?;
+        let rest: String = text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .skip(skip)
+            .flat_map(|line| [line.trim_end(), "\n"])
+            .collect();
+        Some(rest.chars().skip(usize::try_from(column).ok()?.checked_sub(1)?).collect())
+    }
+
+    /// What is wrong with where a text says it is written, if anything is.
+    fn misplaced(text: &Text, page: &str, files: &HashMap<&'static str, String>) -> Option<String> {
+        let Text { content, location, drawn } = text;
+        let (start, end) = (&location.start, &location.end);
+        if location.is_unknown() {
+            let made = content.trim_start_matches(' ').is_empty()
+                || content.contains(":leveloffset") && content.split('\n').all(|line| line.is_empty() || line.starts_with(":leveloffset"));
+            return (!made).then(|| "words written somewhere have no place".to_owned());
+        }
+        if start.file != end.file || start.include_line != end.include_line {
+            return Some("it is of two files".to_owned());
+        }
+        let file = start.file.as_ref().and_then(|chain| chain.last()).map(String::as_str);
+        let source = file.map_or(Some(page), |file| files.get(file).map(String::as_str))?;
+        if let Some(DrawnLine { words, own }) = *drawn {
+            let count = content.chars().count();
+            let line = written(source, start.line, 1).unwrap_or_default();
+            let line = line.split('\n').next().unwrap_or_default();
+            let tail: String = content.chars().skip(words as usize).collect();
+            if (words + own) as usize != count || !line.starts_with("include::") || !line.contains(&tail) {
+                return Some(format!("drawn {words} + {own} of {count} characters for {line:?}"));
+            }
+            return None;
+        }
+        if content.contains("Unresolved directive") {
+            return Some("it does not say it is drawn".to_owned());
+        }
+        let there = written(source, start.line, start.column).unwrap_or_default();
+        let same = |(a, b): (char, char)| a == b || (a == ' ' && b == '\n');
+        if there.chars().count() < content.chars().count() || !content.chars().zip(there.chars()).all(same) {
+            return Some(format!("{:?} is written there", there.chars().take(30).collect::<String>()));
+        }
+        let before = there.chars().take(content.chars().count().saturating_sub(1)).collect::<String>();
+        let lines = before.matches('\n').count();
+        let last = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+        let last = if lines == 0 { last + start.column as usize - 1 } else { last };
+        (end.line as usize != start.line as usize + lines || end.column as usize != last)
+            .then(|| format!("it ends at {}:{last}, not {}:{}", start.line as usize + lines, end.line, end.column))
+    }
+
+    /// Each page of the table, with its files.
+    fn pages() -> impl Iterator<Item = (&'static str, &'static str, String, HashMap<&'static str, String>)> {
+        STRUCTURES.iter().flat_map(|&(structure, holds)| {
+            AROUND.iter().flat_map(move |around| {
+                DIRECTIVES.iter().flat_map(move |&directive| {
+                    HELD.iter().map(move |held| {
+                        let lines = around.replace('$', &format!("include::{directive}"));
+                        (structure, directive, format!(":away: gone\n:experimental:\n\n{}\n",holds.replace('$', &lines)), files(held))
+                    })
+                })
+            })
+        })
+    }
+
+    fn report(rows: usize, wrong: Vec<(String, String)>) {
+        let mut kinds: std::collections::BTreeMap<String, (usize, String)> = std::collections::BTreeMap::new();
+        for (kind, said) in wrong {
+            kinds.entry(kind).or_insert((0, said)).0 += 1;
+        }
+        let said: Vec<String> = kinds.into_iter().map(|(kind, (count, first))| format!("{kind}: {count}, first\n    {first}")).collect();
+        assert!(said.is_empty(), "of {rows} pages\n{}", said.join("\n"));
+    }
+
+    #[test]
+    fn a_text_node_is_of_one_file() -> Result<(), Error> {
+        let (mut rows, mut wrong) = (0, Vec::new());
+        for (structure, directive, page, files) in pages() {
+            rows += 1;
+            let parsed = read(&page, &files)?;
+            let (texts, lists) = texts(&parsed);
+            // The same words with no include among them, so with nothing to cut.
+            let flat = parsed.preprocessed_source().to_owned();
+            if lists != self::texts(&read(&flat, &files)?).1 {
+                wrong.push((format!("{structure}, the words are others"), format!("{page:?}\n    {lists:?}")));
+            }
+            for text in &texts {
+                if let Some(said) = misplaced(text, &page, &files) {
+                    wrong.push((
+                        format!("{structure}, {directive}"),
+                        format!("{page:?}\n    held {:?}\n    {:?}: {said}", files.get("held.adoc"), text.content),
+                    ));
+                }
+            }
+            let from_file = texts.iter().any(|text| text.location.start.file.is_some() || text.drawn.is_some());
+            if !from_file {
+                wrong.push((format!("{structure}, {directive}, no text of the file"), format!("{page:?}")));
+            }
+        }
+        report(rows, wrong);
+        Ok(())
+    }
+
+    #[test]
+    fn html_of_two_files_stays_one_text_with_its_pieces() -> Result<(), Error> {
+        for page in ["++++\n<b>\n$\n</b>\n++++", "say +++<b>\n$\n</b>+++ now"] {
+            for held in ["<i>held", "<i>held\n</i>"] {
+                let page = page.replace('$', "include::held.adoc[]");
+                let files = files(held);
+                let parsed = read(&page, &files)?;
+                let mut raws = Vec::new();
+                for field in parsed.document().content_occurrences() {
+                    for node in field.content().inlines() {
+                        if let InlineKind::Raw(raw) = node.kind() {
+                            raws.push((
+                                raw.text().to_owned(),
+                                raw.pieces()
+                                    .iter()
+                                    .map(|piece| (piece.content.to_owned(), piece.location.start.file.is_some(), piece.location.start.line, piece.location.start.column))
+                                    .collect::<Vec<_>>(),
+                            ));
+                        }
+                    }
+                }
+                let column = if page.starts_with("say") { 8 } else { 1 };
+                let line = if page.starts_with("say") { 1 } else { 2 };
+                assert_eq!(
+                    raws,
+                    [(
+                        format!("<b>\n{held}\n</b>"),
+                        vec![
+                            ("<b>\n".to_owned(), false, line, column),
+                            (format!("{held}\n"), true, 1, 1),
+                            ("</b>".to_owned(), false, line + 2, 1),
+                        ]
+                    )],
+                    "{page:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_leveloffset_line_is_a_text_of_its_own() -> Result<(), Error> {
+        let files = files("held");
+        let parsed = read("page words\ninclude::held.adoc[leveloffset=+1]\n", &files)?;
+        let said: Vec<_> = texts(&parsed)
+            .0
+            .into_iter()
+            .map(|text| (text.content, text.location.is_unknown(), text.location.start.line, text.location.start.column))
+            .collect();
+        assert_eq!(
+            said.iter().map(|(content, unknown, line, column)| (content.as_str(), *unknown, *line, *column)).collect::<Vec<_>>(),
+            [("page words\n", false, 1, 1), (":leveloffset: +1", true, 0, 0), ("held", false, 1, 1)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_document_with_no_include_is_cut_nowhere() -> Result<(), Error> {
+        let page = "----\none\nifdef::never[]\nthree\nendif::[]\n\\include::held.adoc[]\nfour\n----\n";
+        let texts = texts(&read(page, &files("held"))?).0;
+        assert_eq!(texts.iter().map(|text| text.content.as_str()).collect::<Vec<_>>(), ["one\ninclude::held.adoc[]\nfour"]);
+        assert!(texts.iter().all(|text| text.drawn.is_none()));
+        Ok(())
+    }
 
     fn range(start: usize, end: usize) -> SourceRange {
         SourceRange {

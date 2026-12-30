@@ -350,6 +350,7 @@ pub(super) fn place_enclosing_parentheses<'a>(
                 content: &state.input[position..=position],
                 location: state.create_location(position, position),
                 escaped: false,
+                drawn: None,
             }));
         }
     }

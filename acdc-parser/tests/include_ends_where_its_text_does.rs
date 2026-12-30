@@ -44,8 +44,14 @@ fn misplaced(parsed: &acdc_parser::ParseResult, main: &str, files: &HashMap<&'st
                 InlineKind::Verbatim(verbatim) => verbatim.text(),
                 _ => continue,
             };
-            let Some(first) = text.split_whitespace().next().filter(|first| *first != ":leveloffset:") else { continue };
+            let Some(first) = text.split_whitespace().next() else { continue };
             let start = node.location().start();
+            if first.starts_with(":leveloffset") || start.line() == 0 {
+                if !first.starts_with(":leveloffset") || start.line() != 0 {
+                    wrong.push(format!("{text:?} at {}:{}", start.line(), start.column()));
+                }
+                continue;
+            }
             let file = start.include_chain().and_then(Iterator::last).map_or("the document", |target| target);
             let written = files.get(file).map_or(main, String::as_str);
             let line = written.lines().nth(start.line() as usize - 1).unwrap_or_default();

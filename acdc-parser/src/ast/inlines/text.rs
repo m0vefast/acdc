@@ -1,6 +1,7 @@
 use crate::{
-    LineBreak, Passthrough, PassthroughKind, Plain, Raw, StandaloneCurvedApostrophe, Substitution,
-    Verbatim, ast::TextPartRef,
+    DrawnLine, LineBreak, Passthrough, PassthroughKind, Plain, Raw, RawPiece,
+    StandaloneCurvedApostrophe, Substitution, Verbatim,
+    ast::{LocationRef, TextPartRef},
 };
 
 use super::{
@@ -20,6 +21,30 @@ impl<'doc> PlainRef<'doc> {
     #[must_use]
     pub fn is_escaped(self) -> bool {
         self.node.escaped
+    }
+
+    /// The include line this text was drawn for, when its file could not be read.
+    #[must_use]
+    pub fn drawn(self) -> Option<DrawnLine> {
+        self.node.drawn
+    }
+}
+
+impl<'doc> RawPiece<'doc> {
+    #[must_use]
+    pub fn text(&self) -> &'doc str {
+        self.content
+    }
+
+    #[must_use]
+    pub fn location(&self) -> LocationRef<'_> {
+        LocationRef::new(&self.location)
+    }
+
+    /// The include line this piece was drawn for, when its file could not be read.
+    #[must_use]
+    pub fn drawn(&self) -> Option<DrawnLine> {
+        self.drawn
     }
 }
 
@@ -48,6 +73,13 @@ impl<'doc> RawRef<'doc> {
         self.node.content
     }
 
+    /// The stretches of a text read from more than one place, in order; none for a text
+    /// written at this node's own location.
+    #[must_use]
+    pub fn pieces(self) -> &'doc [RawPiece<'doc>] {
+        &self.node.pieces
+    }
+
     /// The text and remaining substitutions as a shared view.
     ///
     /// This is the same view returned for document attribute pieces. Identity,
@@ -70,6 +102,12 @@ impl<'doc> VerbatimRef<'doc> {
     #[must_use]
     pub fn text(self) -> &'doc str {
         self.node.content
+    }
+
+    /// The include line this text was drawn for, when its file could not be read.
+    #[must_use]
+    pub fn drawn(self) -> Option<DrawnLine> {
+        self.node.drawn
     }
 }
 

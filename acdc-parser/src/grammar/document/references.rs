@@ -450,7 +450,7 @@ pub(super) fn resolve_xref_target<'a>(
 /// Asciidoctor converts the title while parsing, to generate its ID, so the reference
 /// reads as `[id]` (a reference to the heading itself, or to a later target).
 fn mark_references_preceding_targets<'a>(title: &mut Title<'a>, refs: &ReferenceCatalog<'a>) {
-    for node in title.inlines_mut() {
+    for node in title.inlines_mut().into_iter().flatten() {
         walk_inline_nodes_mut(node, &mut |node| {
             if let InlineNode::Macro(InlineMacro::CrossReference(xref)) = node
                 && xref.text.is_empty()

@@ -64,6 +64,30 @@ pub(crate) fn walk_document_inline_nodes_mut<'a, F: FnMut(&mut InlineNode<'a>)>(
     .unwrap_or_else(|never: Infallible| match never {});
 }
 
+/// Visit every list holding inline nodes in a whole document, each before the lists inside it.
+pub(super) fn walk_document_inline_lists_mut<'a, F: FnMut(&mut Vec<InlineNode<'a>>)>(
+    doc: &mut Document<'a>,
+    visit: &mut F,
+) {
+    let mut walker = AstWalker::new(|_| Ok(()), |_| Ok(()), |_, _| Ok(()), |_| Ok(true));
+    walker.visit_list = Some(visit);
+    walker
+        .document(doc)
+        .unwrap_or_else(|never: Infallible| match never {});
+}
+
+/// Visit a list of inline nodes, then every list inside it.
+pub(super) fn walk_inline_lists_mut<'a, F: FnMut(&mut Vec<InlineNode<'a>>)>(
+    list: &mut Vec<InlineNode<'a>>,
+    visit: &mut F,
+) {
+    let mut walker = AstWalker::new(|_| Ok(()), |_| Ok(()), |_, _| Ok(()), |_| Ok(true));
+    walker.visit_list = Some(visit);
+    walker
+        .inlines(list)
+        .unwrap_or_else(|never: Infallible| match never {});
+}
+
 /// Visit a single inline node's location and recurse into any inline children.
 pub(super) fn walk_inline_locations_mut<F: FnMut(&mut Location) + ?Sized>(
     node: &mut InlineNode<'_>,
@@ -126,7 +150,7 @@ pub(super) fn walk_inline_reference_texts_mut<'a, E>(
     inlines: &mut [InlineNode<'a>],
     visit: &mut impl FnMut(&mut Option<ContentAttribute<'a>>, &mut Option<usize>) -> Result<(), E>,
 ) -> Result<(), E> {
-    AstWalker::new(|_| Ok(()), |_| Ok(()), visit, |_| Ok(true)).inlines(inlines)
+    AstWalker::new(|_| Ok(()), |_| Ok(()), visit, |_| Ok(true)).nodes(inlines)
 }
 
 /// Visit selected footnote roots; the callback owns traversal into note bodies.
@@ -171,7 +195,7 @@ pub(super) fn try_walk_content_footnote_roots_mut<'a, E>(
     );
     walker.include_derived = false;
     walker.footnote_bodies = false;
-    walker.inlines(nodes)
+    walker.nodes(nodes)
 }
 
 /// Visit inline nodes inside captured document reference labels.
@@ -264,7 +288,11 @@ pub(super) fn try_walk_scoped_inline_nodes_mut<'a, E>(
     Ok(())
 }
 
-struct AstWalker<'a, FL, FI, FR, FC> {
+type ListVisitor<'a, 'v> = dyn FnMut(&mut Vec<InlineNode<'a>>) + 'v;
+
+struct AstWalker<'a, 'v, FL, FI, FR, FC> {
+    /// Runs on a list before its nodes are visited, and may change which they are.
+    visit_list: Option<&'v mut ListVisitor<'a, 'v>>,
     include_derived: bool,
     footnote_bodies: bool,
     visit_inline_enabled: bool,
@@ -276,7 +304,7 @@ struct AstWalker<'a, FL, FI, FR, FC> {
     document_labels: HashMap<*const ContentAttribute<'a>, Arc<ContentAttribute<'a>>>,
 }
 
-impl<'a, FL, FI, FR, FC, E> AstWalker<'a, FL, FI, FR, FC>
+impl<'a, FL, FI, FR, FC, E> AstWalker<'a, '_, FL, FI, FR, FC>
 where
     FL: FnMut(&mut Location) -> Result<(), E>,
     FI: FnMut(&mut InlineNode<'a>) -> Result<(), E>,
@@ -285,6 +313,7 @@ where
 {
     fn new(visit_location: FL, visit_inline: FI, visit_reference_text: FR, visit_cell: FC) -> Self {
         Self {
+            visit_list: None,
             include_derived: true,
             footnote_bodies: true,
             visit_inline_enabled: true,
@@ -511,7 +540,21 @@ where
         Ok(())
     }
 
-    fn inlines(&mut self, nodes: &mut [InlineNode<'a>]) -> Result<(), E> {
+    /// Visit a list of inlines; an absent title has none.
+    fn inlines<'n>(&mut self, list: impl Into<Option<&'n mut Vec<InlineNode<'a>>>>) -> Result<(), E>
+    where
+        'a: 'n,
+    {
+        let Some(list) = list.into() else {
+            return Ok(());
+        };
+        if let Some(visit) = &mut self.visit_list {
+            visit(list);
+        }
+        self.nodes(list)
+    }
+
+    fn nodes(&mut self, nodes: &mut [InlineNode<'a>]) -> Result<(), E> {
         for node in nodes {
             self.inline(node)?;
         }
@@ -551,6 +594,9 @@ where
                 {
                     (self.visit_location)(&mut id.location)?;
                 }
+                for piece in &mut raw.pieces {
+                    (self.visit_location)(&mut piece.location)?;
+                }
             }
             InlineNode::PlainText(_)
             | InlineNode::VerbatimText(_)
@@ -567,7 +613,7 @@ where
         &mut self,
         id: &mut Option<crate::ElementId<'a>>,
         attribute_location: &mut Option<Box<crate::Location>>,
-        content: &mut [InlineNode<'a>],
+        content: &mut Vec<InlineNode<'a>>,
     ) -> Result<(), E> {
         if let Some(id) = id {
             (self.visit_location)(&mut id.location)?;

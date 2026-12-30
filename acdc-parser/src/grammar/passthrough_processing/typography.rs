@@ -54,6 +54,7 @@ pub(super) fn finish_replacement_stage<'a>(
                 if begin < stop {
                     destination.push(Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: &raw.content[begin - start..stop - start],
                         location: super::raw_segment_location(
                             &raw,
@@ -213,6 +214,7 @@ fn append_encoded_literal<'a>(
     } else {
         result.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: decoded,
             location: locate(text, fragments, original, state),
             subs: vec![Substitution::SpecialChars],
@@ -252,6 +254,7 @@ fn append_fragments<'a>(
         first = false;
         result.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: &text[left..right],
             location: locate(text, fragments, start..right, state),
             subs: raw

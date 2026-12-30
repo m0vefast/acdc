@@ -132,6 +132,7 @@ fn verbatim_without_callouts<'a>(
         vec![InlineNode::VerbatimText(Verbatim {
             content: content.into_bump_str(),
             location,
+            drawn: None,
         })],
         Vec::new(),
     )
@@ -170,6 +171,7 @@ impl<'a> VerbatimSegment<'a> {
         Some(InlineNode::VerbatimText(Verbatim {
             content: content.into_bump_str(),
             location: state.create_block_location(source_start, source_end, base_offset),
+            drawn: None,
         }))
     }
 }

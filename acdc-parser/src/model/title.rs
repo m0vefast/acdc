@@ -69,10 +69,8 @@ impl<'a> Title<'a> {
         self.0.as_ref().map_or(&[], ContentAttribute::as_inlines)
     }
 
-    pub(crate) fn inlines_mut(&mut self) -> &mut [InlineNode<'a>] {
-        self.0
-            .as_mut()
-            .map_or(&mut [], |content| content.inlines_mut().as_mut_slice())
+    pub(crate) fn inlines_mut(&mut self) -> Option<&mut Vec<InlineNode<'a>>> {
+        self.0.as_mut().map(ContentAttribute::inlines_mut)
     }
 }
 

@@ -2183,7 +2183,7 @@ peg::parser! {
             Ok(Block::Paragraph(Paragraph {
                 metadata: block_metadata.metadata.clone(),
                 title: block_metadata.title.clone(),
-                content: vec![InlineNode::PlainText(Plain { content, location, escaped: false })],
+                content: vec![InlineNode::PlainText(Plain { content, location, escaped: false, drawn: None })],
                 location: state.create_block_location(start, span_end, offset),
                 source_text: Some(content),
             }))
@@ -3059,6 +3059,7 @@ peg::parser! {
                     content: syntax,
                     location: state.create_block_location(span_start, span_end, offset),
                     escaped: false,
+                    drawn: None,
                 }))
             }
         }

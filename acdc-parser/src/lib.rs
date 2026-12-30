@@ -200,13 +200,13 @@ pub use model::{
     CommentKind, ContentAttribute, CrossReference, DelimitedBlock, DelimitedBlockType,
     DescriptionList, DescriptionListDefinition, DescriptionListItem, DescriptionListTerm,
     DiscreteHeading, Document, DocumentAttribute, DocumentAttributeAssignment,
-    DocumentAttributeValue, DocumentAttributes, DoubleQuotedSpan, ElementAttributes, ElementId,
+    DocumentAttributeValue, DocumentAttributes, DoubleQuotedSpan, DrawnLine, ElementAttributes, ElementId,
     Footnote, FootnoteDefinition, FormattingForm, HEADER, Header, Highlight, HorizontalAlignment,
     ICON_SIZES, Icon, Image, IndexTerm, IndexTermKind, IndexTermRelationship, InlineImage,
     InlineMacro, InlineMetadata, InlineNode, Italic, KeyboardShortcut, LineBreak, Link, ListItem,
     ListItemCheckedStatus, Location, MAX_SECTION_LEVELS, MAX_TOC_LEVELS, Mailto, MenuPath,
     Monospace, NORMAL, OrderedList, PageBreak, Paragraph, Passthrough, PassthroughKind, Plain,
-    Position, Raw, ReferenceTarget, ReservedAttribute, RevisionLocations, Role, Section, SectionKind,
+    Position, Raw, RawPiece, ReferenceTarget, ReservedAttribute, RevisionLocations, Role, Section, SectionKind,
     SingleQuotedSpan, Source, SourceUrl, StandaloneCurvedApostrophe, Stem, StemContent,
     StemNotation, Subscript, Substitution, SubstitutionOp, SubstitutionSpec, Subtitle, Superscript,
     Symbol, SymbolKind, Table, TableCell, TableFrame, TableGrid, TableOfContents,
@@ -1115,7 +1115,13 @@ mod tests {
                 }
             })
             .expect("listing block from the indented include");
-        let loc = inlines.first().expect("listing content inline").location();
+        // The six blanks `indent=6` added are written nowhere: a text of their own.
+        let [InlineNode::VerbatimText(added), InlineNode::VerbatimText(words)] = inlines.as_slice() else {
+            panic!("the added blanks, then the words: {inlines:?}");
+        };
+        assert_eq!((added.content, added.location.is_unknown()), ("      ", true));
+        assert_eq!(words.content, "TARGETLINE");
+        let loc = &words.location;
 
         assert_eq!(loc.start.line, 1, "origin line");
         assert_eq!(

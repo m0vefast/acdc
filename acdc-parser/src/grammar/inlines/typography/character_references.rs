@@ -129,6 +129,7 @@ fn resolve_text<'a>(
         if let Some(subs) = raw_subs {
             InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: &text[range.clone()],
                 location: locate(range),
                 subs: subs.to_vec(),
@@ -138,6 +139,7 @@ fn resolve_text<'a>(
                 content: &text[range.clone()],
                 location: locate(range),
                 escaped,
+                drawn: None,
             })
         }
     };
@@ -164,6 +166,7 @@ fn resolve_text<'a>(
             }
             Value::Literal(content, escaping) => result.push(InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content,
                 location,
                 subs: if escaping {

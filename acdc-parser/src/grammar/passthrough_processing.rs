@@ -180,6 +180,7 @@ pub(super) fn prepare_index_catalog<'a>(term: &mut IndexTerm<'a>, state: &Parser
                 if let InlineNode::PlainText(plain) = node {
                     *node = InlineNode::RawText(Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: plain.content,
                         location: plain.location.clone(),
                         subs: if plain.escaped {
@@ -368,6 +369,7 @@ fn process_passthrough_stages<'a>(
 ) -> Vec<InlineNode<'a>> {
     let raw = Raw {
         metadata: None,
+        pieces: Vec::new(),
         content,
         location: passthrough_content_location(passthrough, content, state),
         subs: Vec::new(),
@@ -387,6 +389,7 @@ fn process_passthrough_stages<'a>(
                 nodes.extend(process_raw_substitutions(
                     Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: &content[cursor..fragment.range.start],
                         ..raw.clone()
                     },
@@ -439,6 +442,7 @@ fn process_passthrough_stages<'a>(
         push_raw_segment(&mut fragments, &raw, cursor, start, Vec::new(), state);
         fragments.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: &content[start + 1..start + 2],
             location: raw_segment_location(&raw, start, start + 2, state),
             subs: Vec::new(),
@@ -508,6 +512,7 @@ fn process_attribute_fragment<'a>(
     process_raw_substitutions(
         Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: text,
             location: child.create_block_location(0, text.len(), 0),
             subs: Vec::new(),
@@ -696,6 +701,7 @@ fn restore_raw_character_references<'a>(
         push_raw_segment(&mut fragments, raw, cursor, start, subs.clone(), state);
         fragments.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: state.intern_str(&prepared),
             location,
             subs: reference_subs,
@@ -759,6 +765,7 @@ fn apply_inline_stage<'a>(
                 fragments.push(TextFragment::Symbol {
                     text: Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: symbol.kind.text(),
                         location: symbol.location,
                         subs: Vec::new(),
@@ -771,6 +778,7 @@ fn apply_inline_stage<'a>(
                 fragments.push(TextFragment::ReferenceTarget {
                     text: Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: state.intern_fmt(format_args!("{}", reference.kind())),
                         location: reference.location.clone(),
                         subs: Vec::new(),
@@ -1117,6 +1125,7 @@ fn expand_raw_attributes<'a>(raw: &Raw<'a>, state: &ParserState<'a>) -> Vec<Inli
                 if replacement.kind == ProcessedKind::Escape {
                     result.push(InlineNode::RawText(Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: pass.text.unwrap_or_default(),
                         location,
                         subs: raw.subs.clone(),
@@ -1160,6 +1169,7 @@ fn expand_prepared_attribute<'a>(
         if value_cursor < range.start {
             result.push(InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: state.intern_str(&value[value_cursor..range.start]),
                 location: location.clone(),
                 subs: vec![Substitution::SpecialChars],
@@ -1167,6 +1177,7 @@ fn expand_prepared_attribute<'a>(
         }
         result.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: state.intern_str(&value[range.clone()]),
             location: location.clone(),
             subs: vec![Substitution::SpecialChars; fragment.special_chars],
@@ -1176,6 +1187,7 @@ fn expand_prepared_attribute<'a>(
     if value_cursor < value.len() {
         result.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: state.intern_str(&value[value_cursor..]),
             location,
             subs: vec![Substitution::SpecialChars],
@@ -1195,6 +1207,7 @@ fn push_raw_segment<'a>(
     if start < end {
         result.push(InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: &raw.content[start..end],
             location: raw_segment_location(raw, start, end, state),
             subs,
@@ -1452,6 +1465,7 @@ fn restore_fragment_substitutions<'a>(
                     {
                         let text = Raw {
                             metadata: None,
+                            pieces: Vec::new(),
                             content: fragment.content,
                             location: Location {
                                 absolute_start: span.start,
@@ -1465,6 +1479,7 @@ fn restore_fragment_substitutions<'a>(
                     } else {
                         result.push(InlineNode::RawText(Raw {
                             metadata: None,
+                            pieces: Vec::new(),
                             content: &raw.content[left - start..right - start],
                             location: Location {
                                 absolute_start: if left == start { original_start } else { left },
@@ -1505,6 +1520,7 @@ fn convert_plain_to_raw_with_source(
         }
         *node = InlineNode::RawText(Raw {
             metadata: None,
+            pieces: Vec::new(),
             content: plain.content,
             location: plain.location.clone(),
             subs: subs.to_vec(),
@@ -1623,6 +1639,7 @@ fn parse_text_for_quotes_in<'a>(arena: &'a Bump, content: &'a str) -> Vec<Inline
             content,
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
     }
 
@@ -1638,6 +1655,7 @@ fn parse_text_for_quotes_in<'a>(arena: &'a Bump, content: &'a str) -> Vec<Inline
             content,
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })]
     }
 }
@@ -1653,6 +1671,7 @@ fn plain_text_at<'a>(
         content: text,
         location: locate(start, start + last)?,
         escaped: false,
+        drawn: None,
     }))
 }
 

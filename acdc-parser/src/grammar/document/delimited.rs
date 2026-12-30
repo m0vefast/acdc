@@ -312,6 +312,7 @@ fn comment_text<'input>(
                 content: text,
                 location: state.create_location(start + from, start + to - last.len_utf8()),
                 escaped: false,
+                drawn: None,
             }));
         }
         from = to;
@@ -418,6 +419,7 @@ fn pass_inner<'input>(
             super::super::passthrough_processing::process_block_passthrough(
                 Raw {
                     metadata: None,
+                    pieces: Vec::new(),
                     content: p.content,
                     location: content_location,
                     subs: Vec::new(),

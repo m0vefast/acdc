@@ -552,6 +552,7 @@ fn parse_processed_inlines<'a>(
         return Ok(vec![InlineNode::PlainText(Plain {
             content: text,
             escaped: false,
+            drawn: None,
             location: Location {
                 absolute_start: 0,
                 absolute_end: text.len() - 1,
@@ -894,6 +895,7 @@ pub(super) fn process_verbatim_inlines<'a>(
             if text.escaped {
                 InlineNode::RawText(crate::Raw {
                     metadata: None,
+                    pieces: Vec::new(),
                     content: text.content,
                     location: text.location,
                     subs: vec![Substitution::SpecialChars],
@@ -902,6 +904,7 @@ pub(super) fn process_verbatim_inlines<'a>(
                 InlineNode::VerbatimText(crate::Verbatim {
                     content: text.content,
                     location: text.location,
+                    drawn: None,
                 })
             }
         })

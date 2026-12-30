@@ -96,7 +96,7 @@ peg::parser! {
 
         rule escaped_passthrough_attributes() -> InlineNode<'input>
         = check_macros() check_passthrough_attributes() "\\" content:$(inline_attributes()) &attributed_passthrough_index(0) {
-            InlineNode::PlainText(Plain { content, escaped: true, location: state.create_block_location(span_start, span_end, state.inline_ctx.offset) })
+            InlineNode::PlainText(Plain { content, escaped: true, drawn: None, location: state.create_block_location(span_start, span_end, state.inline_ctx.offset) })
         }
 
         rule attributed_passthrough_match()
@@ -108,6 +108,7 @@ peg::parser! {
             Ok(InlineNode::RawText(Raw {
                 metadata: Some(Box::new(crate::InlineMetadata { roles: if attrs.0.is_empty() { crate::TokenAssignment::default() } else { attrs.0.into() }, id: attrs.1 })),
                 content: pass.text.unwrap_or_default(),
+                pieces: Vec::new(),
                 subs: pass.substitutions.clone(),
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
             }))
@@ -160,6 +161,7 @@ peg::parser! {
                     content,
                     location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                     escaped: false,
+                    drawn: None,
                 })
             }
             / node:footnote() { node }
@@ -173,6 +175,7 @@ peg::parser! {
                     content,
                     location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                     escaped: false,
+                    drawn: None,
                 })
             }
             / &['<'] node:cross_reference_shorthand() { node }
@@ -236,6 +239,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -304,6 +308,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(start_pos, end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -389,6 +394,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: true,
+                drawn: None,
             })
         }
 
@@ -407,6 +413,7 @@ peg::parser! {
             ));
             InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: &content[escapes..],
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 subs: vec![Substitution::SpecialChars],
@@ -437,6 +444,7 @@ peg::parser! {
             };
             InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: &content[escapes.min(content.len() - 1)..],
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 subs: vec![Substitution::SpecialChars],
@@ -462,6 +470,7 @@ peg::parser! {
                     content: &state.input[from..span_end],
                     location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                     escaped: false,
+                    drawn: None,
                 })
             }
             / escaped_quote_constrained() "\\" node:(
@@ -510,6 +519,7 @@ peg::parser! {
                 },
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
         / check_catalog_escape() "\\" content:escaped_content() {
@@ -517,6 +527,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -615,6 +626,7 @@ peg::parser! {
                     content: content_str,
                     location: state.create_block_location(content_start, end - 1, state.inline_ctx.offset),
                     escaped: false,
+                    drawn: None,
                 })]
             } else {
                 // The note body belongs to the footnote, not the link's quoted attribute.
@@ -654,6 +666,7 @@ peg::parser! {
                         content: state.intern_fmt(format_args!("[{id}]")),
                         location: footnote.location,
                         escaped: false,
+                        drawn: None,
                     }));
                 }
                 footnote.content = None;
@@ -894,6 +907,7 @@ peg::parser! {
                 content: state.intern_fmt(format_args!("{}(", &escapes[..escapes.len() - 1])),
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -1500,6 +1514,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -2494,6 +2509,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 
@@ -2609,6 +2625,7 @@ peg::parser! {
                     content: syntax,
                     location: state.create_block_location(span_start, span_end, state.inline_ctx.offset),
                     escaped: false,
+                    drawn: None,
                 }))
             }
         }
@@ -2674,6 +2691,7 @@ peg::parser! {
                 content,
                 location: state.create_block_location(start_pos, end, state.inline_ctx.offset),
                 escaped: false,
+                drawn: None,
             })
         }
 

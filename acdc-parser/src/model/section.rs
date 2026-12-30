@@ -1578,6 +1578,7 @@ mod tests {
             content: "This is a title.",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(
             Section::id_from_title(inlines),
@@ -1587,6 +1588,7 @@ mod tests {
             content: "This is a----title.",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(
             Section::id_from_title(inlines),
@@ -1602,6 +1604,7 @@ mod tests {
             content: "--  Specialized Environments",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(
             Section::id_from_title(inlines),
@@ -1622,6 +1625,7 @@ mod tests {
             content: "---",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(Section::id_from_title(inlines), String::new());
         let metadata = BlockMetadata::default();
@@ -1638,18 +1642,21 @@ mod tests {
             content: "CHART_BOT",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(Section::id_from_title(inlines), "chart_bot".to_string());
         let inlines: &[InlineNode] = &[InlineNode::PlainText(Plain {
             content: "haiku_robot",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(Section::id_from_title(inlines), "haiku_robot".to_string());
         let inlines: &[InlineNode] = &[InlineNode::PlainText(Plain {
             content: "meme_transcriber",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         assert_eq!(
             Section::id_from_title(inlines),
@@ -1664,6 +1671,7 @@ mod tests {
             content: "This is a b__i__g title.",
             location: Location::default(),
             escaped: false,
+            drawn: None,
         })];
         // metadata has an empty id
         let generate = |metadata: &BlockMetadata<'_>| {

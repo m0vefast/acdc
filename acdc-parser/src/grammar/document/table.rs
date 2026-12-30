@@ -958,6 +958,7 @@ fn parse_table_cell_at<'a>(
             vec![InlineNode::VerbatimText(Verbatim {
                 content,
                 location: location.clone(),
+                drawn: None,
             })],
             location,
         ))];

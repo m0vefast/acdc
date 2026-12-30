@@ -220,7 +220,7 @@ impl ContentOrigin {
         let mut toc_entries = mem::take(&mut state.toc_entries);
         for entry in toc_entries.iter_mut().skip(toc_before) {
             self.restore(&mut entry.location, state);
-            for node in entry.title.inlines_mut() {
+            for node in entry.title.inlines_mut().into_iter().flatten() {
                 location_walk::walk_inline_locations_mut(node, &mut |location| {
                     self.restore(location, state);
                 });

@@ -125,6 +125,7 @@ pub(super) fn resolve_verbatim_inlines<'a>(
             if prefix != 0 {
                 resolved.push(InlineNode::VerbatimText(Verbatim {
                     content: &text.content[..prefix],
+                    drawn: None,
                     location: state.create_block_location(
                         text.location.absolute_start,
                         text.location.absolute_start + prefix,
@@ -159,6 +160,7 @@ pub(super) fn resolve_verbatim_inlines<'a>(
                 };
                 resolved.push(InlineNode::VerbatimText(Verbatim {
                     content: &text.content[start..],
+                    drawn: None,
                     location: state.create_block_location(
                         text.location.absolute_start + start,
                         text.location.absolute_start + text.content.len(),
@@ -262,10 +264,12 @@ fn dedent_lines<'a>(
                         content: text,
                         location,
                         escaped,
+                        drawn: None,
                     }),
                     None => InlineNode::VerbatimText(Verbatim {
                         content: text,
                         location,
+                        drawn: None,
                     }),
                 });
             }
@@ -310,6 +314,7 @@ pub(super) fn get_literal_paragraph<'input>(
                     content: text.content,
                     location: text.location.clone(),
                     escaped: false,
+                    drawn: None,
                 });
             }
         }

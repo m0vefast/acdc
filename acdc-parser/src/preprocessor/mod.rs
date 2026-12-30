@@ -1515,6 +1515,9 @@ impl Preprocessor {
                     column_shift: source_range.column_shift,
                 },
             );
+            if let Some(range) = state.source_ranges.last_mut() {
+                range.stands_for = source_range.stands_for;
+            }
         }
 
         state.byte_offset += content_len;
@@ -1669,7 +1672,7 @@ impl Preprocessor {
         if is_escaped_directive(line) {
             // The line drawn without its backslash stands for the line as written, the escape
             // included, as an inline escape's text does.
-            out.push_chunk(line[1..].to_owned(), ctx.input_line, Some(StandsFor::new(line, &line[1..])));
+            out.push_chunk(line[1..].to_owned(), ctx.input_line, Some(StandsFor::escaped(line)));
             scanner.record(&line[1..], &options.document_attributes);
         } else if has_include_directive_shape(line) {
             // Disabled loading preserves the directive, except in Secure mode,

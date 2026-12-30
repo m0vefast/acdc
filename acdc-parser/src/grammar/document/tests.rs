@@ -90,6 +90,7 @@ v2.9, 01-09-2024: Fall incarnation
                 end: Position::new(2, 16),
             },
             escaped: false,
+            drawn: None,
         })
     );
     assert_eq!(header.authors.len(), 2);
@@ -344,6 +345,7 @@ fn test_document_title() -> Result<(), Error> {
                 end: Position::new(1, 16),
             },
             escaped: false,
+            drawn: None,
         })
     );
     Ok(())
@@ -367,6 +369,7 @@ fn test_document_title_and_subtitle() -> Result<(), Error> {
                     end: Position::new(1, 16),
                 },
                 escaped: false,
+                drawn: None,
             })]),
             Some(Subtitle::new(vec![InlineNode::PlainText(Plain {
                 content: "And a subtitle",
@@ -377,6 +380,7 @@ fn test_document_title_and_subtitle() -> Result<(), Error> {
                     end: Position::new(1, 32),
                 },
                 escaped: false,
+                drawn: None,
             })])),
             None,
         )
@@ -405,6 +409,7 @@ Lorn_Kismet R. Lee <kismet@asciidoctor.org>; Norberto M. Lopes <nlopesml@gmail.c
                 end: Position::new(1, 16),
             },
             escaped: false,
+            drawn: None,
         })
     );
     assert_eq!(result.authors.len(), 2);
@@ -446,6 +451,7 @@ fn test_title_only_document_is_doctitle() -> Result<(), Error> {
                 end: Position::new(1, 11),
             },
             escaped: false,
+            drawn: None,
         })
     );
     assert!(

@@ -323,6 +323,7 @@ fn map_locations<'a>(
                         content: raw.content,
                         location: raw.location.clone(),
                         escaped: false,
+                        drawn: None,
                     };
                     let expanded = map_plain_text_inline_locations(&mut plain, &ctx)?;
                     return Ok(expanded.map(|mut nodes| {
@@ -330,6 +331,7 @@ fn map_locations<'a>(
                             if let InlineNode::PlainText(plain) = node {
                                 *node = InlineNode::RawText(crate::Raw {
                                     metadata: None,
+                                    pieces: Vec::new(),
                                     content: plain.content,
                                     location: plain.location.clone(),
                                     subs: raw.subs.clone(),
@@ -872,6 +874,7 @@ fn attribute_fragment<'a>(
             subs.resize(escaping, Substitution::SpecialChars);
             InlineNode::RawText(crate::Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: ctx.state.intern_str(&content),
                 location,
                 subs,

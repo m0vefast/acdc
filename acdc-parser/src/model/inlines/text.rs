@@ -182,6 +182,15 @@ impl Serialize for LineBreak {
     }
 }
 
+/// A text the preprocessor drew in place of an include line it could not read: its
+/// first `words` characters are the preprocessor's own, the `own` that follow are the
+/// directive as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawnLine {
+    pub words: u32,
+    pub own: u32,
+}
+
 /// Ordinary inline text that inherits processing from its enclosing block.
 ///
 /// Converters apply the enclosing block's substitutions and normal prose
@@ -201,6 +210,7 @@ pub struct Plain<'a> {
     ///
     /// When set, quote substitution must not reinterpret the content.
     pub(crate) escaped: bool,
+    pub(crate) drawn: Option<DrawnLine>,
 }
 
 impl<'a> Plain<'a> {
@@ -211,6 +221,7 @@ impl<'a> Plain<'a> {
             content,
             location,
             escaped: false,
+            drawn: None,
         }
     }
 
@@ -228,6 +239,7 @@ impl<'a> Plain<'a> {
 
     /// Replace prepared text, retaining its escape decision and source span.
     pub fn replace_text(&mut self, content: &'a str) -> &'a str {
+        self.drawn = None;
         std::mem::replace(&mut self.content, content)
     }
 
@@ -249,6 +261,14 @@ impl Serialize for Plain<'_> {
         state.serialize_entry("location", &self.location)?;
         state.end()
     }
+}
+
+/// One stretch of a [`Raw`] text read from more than one place, where it is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawPiece<'a> {
+    pub(crate) content: &'a str,
+    pub(crate) location: Location,
+    pub(crate) drawn: Option<DrawnLine>,
 }
 
 /// Inline passthrough text with its own substitution policy.
@@ -277,6 +297,9 @@ pub struct Raw<'a> {
     /// require converter-specific rendering. Repeated entries remain significant. An
     /// empty list means no further substitutions, as with `+++text+++` and `pass:[text]`.
     pub(crate) subs: Vec<Substitution>,
+    /// The stretches of `content`, in order, when it is of more than one; a tag may
+    /// open in one file and close in another, so the text itself stays whole.
+    pub(crate) pieces: Vec<RawPiece<'a>>,
 }
 
 impl<'a> Raw<'a> {
@@ -288,11 +311,13 @@ impl<'a> Raw<'a> {
             content,
             location,
             subs: substitutions,
+            pieces: Vec::new(),
         }
     }
 
     /// Replace prepared text, keeping its substitutions, identity and source span.
     pub fn replace_text(&mut self, content: &'a str) -> &'a str {
+        self.pieces.clear();
         std::mem::replace(&mut self.content, content)
     }
 
@@ -338,17 +363,23 @@ impl<'a> Raw<'a> {
 pub struct Verbatim<'a> {
     pub(crate) content: &'a str,
     pub(crate) location: Location,
+    pub(crate) drawn: Option<DrawnLine>,
 }
 
 impl<'a> Verbatim<'a> {
     /// Construct prepared literal or code text without parsing inline syntax.
     #[must_use]
     pub fn new(content: &'a str, location: Location) -> Self {
-        Self { content, location }
+        Self {
+            content,
+            location,
+            drawn: None,
+        }
     }
 
     /// Replace prepared literal text and return the previous text.
     pub fn replace_text(&mut self, content: &'a str) -> &'a str {
+        self.drawn = None;
         std::mem::replace(&mut self.content, content)
     }
 

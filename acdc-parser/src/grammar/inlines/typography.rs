@@ -529,6 +529,7 @@ fn append_resolved<'a>(
         if let Some(subs) = raw_subs {
             InlineNode::RawText(Raw {
                 metadata: None,
+                pieces: Vec::new(),
                 content: &text[range.clone()],
                 location: locate(range),
                 subs: subs.to_vec(),
@@ -538,6 +539,7 @@ fn append_resolved<'a>(
                 content: &text[range.clone()],
                 location: locate(range),
                 escaped: false,
+                drawn: None,
             })
         }
     };
@@ -567,6 +569,7 @@ fn append_resolved<'a>(
                 {
                     InlineNode::RawText(Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: &text[range],
                         location: node_location,
                         subs: vec![Substitution::SpecialChars],
@@ -574,6 +577,7 @@ fn append_resolved<'a>(
                 } else {
                     InlineNode::RawText(Raw {
                         metadata: None,
+                        pieces: Vec::new(),
                         content: decoded,
                         location: node_location,
                         subs: vec![Substitution::SpecialChars],
@@ -612,6 +616,7 @@ fn protected_literal<'a>(
     };
     InlineNode::RawText(Raw {
         metadata: None,
+        pieces: Vec::new(),
         content,
         location,
         subs: raw_subs.map_or_else(
