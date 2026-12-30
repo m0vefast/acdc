@@ -26,8 +26,8 @@ fn misplaced(source: &str) -> Result<Vec<String>, Error> {
             }
             let want = byte_at(source, pos.line(), pos.column());
             let got = positions.input_byte(abs);
-            if want != Some(got) {
-                out.push(format!("{what} {edge} L{}C{}: absolute {abs} reads back to {got}, the source puts it at {want:?}", pos.line(), pos.column()));
+            if got.is_none() || want != got {
+                out.push(format!("{what} {edge} L{}C{}: absolute {abs} reads back to {got:?}, the source puts it at {want:?}", pos.line(), pos.column()));
             }
         }
     };
