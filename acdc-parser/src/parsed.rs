@@ -47,8 +47,8 @@ impl SourceFiles {
         for range in ranges {
             if range.include_line.is_some() {
                 // A range counts its last line's break, which the text's last line has none of.
-                let end = if range.end_offset == source.len() + 1 { source.len() } else { range.end_offset };
-                let text = source.get(range.start_offset..end).ok_or_else(|| {
+                let in_text = |offset: usize| if offset == source.len() + 1 { source.len() } else { offset };
+                let text = source.get(in_text(range.start_offset)..in_text(range.end_offset)).ok_or_else(|| {
                     Error::Parse(
                         Box::new(SourceLocation { file: range.file.clone(), location: Location::point(crate::Position::from_line_col(range.start_line, 1)) }),
                         format!("included text at {}..{} of {} bytes cannot be read", range.start_offset, range.end_offset, source.len()),

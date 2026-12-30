@@ -1450,6 +1450,8 @@ impl Preprocessor {
             content.pop();
         }
         let content_len = if has_content { content.len() + 1 } else { 0 };
+        // What its ranges count past the text that is emitted is the including file's.
+        let emitted_at = |offset: usize| start_offset + offset.min(content_len);
 
         // If there's an effective leveloffset, record the range
         if let Some(leveloffset) = include_result.effective_leveloffset {
@@ -1471,8 +1473,8 @@ impl Preprocessor {
         // This enables proper accumulation through nested includes (A→B→C).
         for nested_range in include_result.leveloffset_ranges {
             let adjusted_range = LeveloffsetRange {
-                start_offset: nested_range.start_offset + start_offset,
-                end_offset: nested_range.end_offset + start_offset,
+                start_offset: emitted_at(nested_range.start_offset),
+                end_offset: emitted_at(nested_range.end_offset),
                 ..nested_range
             };
             tracing::trace!(
@@ -1502,8 +1504,8 @@ impl Preprocessor {
             file_chain.push(target.clone());
             file_chain.extend(source_range.file_chain);
             state.push_source_range(
-                source_range.start_offset + start_offset,
-                source_range.end_offset + start_offset,
+                emitted_at(source_range.start_offset),
+                emitted_at(source_range.end_offset),
                 source_range.file,
                 file_chain,
                 Some(directive_line),
