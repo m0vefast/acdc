@@ -576,11 +576,32 @@
         {
           "name": "text",
           "type": "string",
-          "value": "s.\nContinued left",
+          "value": "s.\n",
           "location": [
             {
               "line": 2,
               "col": 29,
+              "file": [
+                "includes/compatibility_typography_neighbors.adoc"
+              ]
+            },
+            {
+              "line": 2,
+              "col": 31,
+              "file": [
+                "includes/compatibility_typography_neighbors.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "Continued left",
+          "location": [
+            {
+              "line": 3,
+              "col": 5,
               "file": [
                 "includes/compatibility_typography_neighbors.adoc"
               ]

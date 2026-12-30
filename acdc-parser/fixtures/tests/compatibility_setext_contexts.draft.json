@@ -84,7 +84,7 @@
         {
           "name": "text",
           "type": "string",
-          "value": "// Included comment.\n\nIncluded body.\n\n[cols=\"a\"]\n|===\n|Cell heading\n------------\n\nCell body.\n|===\n\n[example]\n====\nNested heading\n--------------\n\nNested body.\n====\n\n:compat-mode:\n\nStill mode owned",
+          "value": "// Included comment.\n\nIncluded body.\n",
           "location": [
             {
               "line": 5,
@@ -92,6 +92,24 @@
               "file": [
                 "includes/compatibility_setext_selected.adoc"
               ]
+            },
+            {
+              "line": 7,
+              "col": 15,
+              "file": [
+                "includes/compatibility_setext_selected.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "\n[cols=\"a\"]\n|===\n|Cell heading\n------------\n\nCell body.\n|===\n\n[example]\n====\nNested heading\n--------------\n\nNested body.\n====\n\n:compat-mode:\n\nStill mode owned",
+          "location": [
+            {
+              "line": 4,
+              "col": 1
             },
             {
               "line": 23,

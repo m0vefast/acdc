@@ -733,11 +733,32 @@
         {
           "name": "text",
           "type": "string",
-          "value": ".\nContinued ",
+          "value": ".\n",
           "location": [
             {
               "line": 2,
               "col": 28,
+              "file": [
+                "includes/compatibility_typography_arrows.adoc"
+              ]
+            },
+            {
+              "line": 2,
+              "col": 29,
+              "file": [
+                "includes/compatibility_typography_arrows.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "Continued ",
+          "location": [
+            {
+              "line": 3,
+              "col": 5,
               "file": [
                 "includes/compatibility_typography_arrows.adoc"
               ]

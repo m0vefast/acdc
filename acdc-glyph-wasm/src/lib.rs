@@ -1955,7 +1955,7 @@ mod tests {
                             let own = if directive.contains('{') { 0 } else { covered.chars().count() };
                             let expected = serde_json::json!([{ "target": target, "at": 0, "words": count - own.min(count), "own": own, "stands": covered.chars().count() }]);
                             let tail: String = value(node).chars().skip(count - own.min(count)).collect();
-                            if *entries != expected || own > 0 && tail != covered || whole && covered != directive || !directive.contains(&covered) || node.get("pieces").is_some() {
+                            if *entries != expected || own > 0 && tail != covered || whole && covered != directive || !(if structure == "cells of a line" { directive.contains(&covered) } else { directive.starts_with(&covered) }) || node.get("pieces").is_some() {
                                 say("its entry", format!("{node}, not {expected}"));
                             }
                         }

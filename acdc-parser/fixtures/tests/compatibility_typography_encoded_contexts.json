@@ -350,11 +350,32 @@
         {
           "name": "text",
           "type": "string",
-          "value": ".\nMore ",
+          "value": ".\n",
           "location": [
             {
               "line": 2,
               "col": 46,
+              "file": [
+                "includes/compatibility_typography_encoded_arrows.adoc"
+              ]
+            },
+            {
+              "line": 2,
+              "col": 47,
+              "file": [
+                "includes/compatibility_typography_encoded_arrows.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "More ",
+          "location": [
+            {
+              "line": 3,
+              "col": 5,
               "file": [
                 "includes/compatibility_typography_encoded_arrows.adoc"
               ]

@@ -328,10 +328,46 @@
                           {
                             "name": "text",
                             "type": "string",
-                            "value": "////\nVISIBLE TABLE INCLUDE\n////",
+                            "value": "////\n",
                             "location": [
                               {
                                 "line": 28,
+                                "col": 1
+                              },
+                              {
+                                "line": 28,
+                                "col": 5
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "VISIBLE TABLE INCLUDE\n",
+                            "location": [
+                              {
+                                "line": 1,
+                                "col": 1,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              },
+                              {
+                                "line": 1,
+                                "col": 22,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "////",
+                            "location": [
+                              {
+                                "line": 30,
                                 "col": 1
                               },
                               {
@@ -680,11 +716,47 @@
                           {
                             "name": "text",
                             "type": "string",
-                            "value": "M04 Literal cell.\n////\nVISIBLE TABLE INCLUDE\n////",
+                            "value": "M04 Literal cell.\n////\n",
                             "location": [
                               {
                                 "line": 55,
                                 "col": 2
+                              },
+                              {
+                                "line": 56,
+                                "col": 5
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "VISIBLE TABLE INCLUDE\n",
+                            "location": [
+                              {
+                                "line": 1,
+                                "col": 1,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              },
+                              {
+                                "line": 1,
+                                "col": 22,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "////",
+                            "location": [
+                              {
+                                "line": 58,
+                                "col": 1
                               },
                               {
                                 "line": 58,
@@ -923,10 +995,46 @@
                                         {
                                           "name": "text",
                                           "type": "string",
-                                          "value": "////\nVISIBLE TABLE INCLUDE\n////",
+                                          "value": "////\n",
                                           "location": [
                                             {
                                               "line": 77,
+                                              "col": 1
+                                            },
+                                            {
+                                              "line": 77,
+                                              "col": 5
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "name": "text",
+                                          "type": "string",
+                                          "value": "VISIBLE TABLE INCLUDE\n",
+                                          "location": [
+                                            {
+                                              "line": 1,
+                                              "col": 1,
+                                              "file": [
+                                                "table_comment_visible.inc"
+                                              ]
+                                            },
+                                            {
+                                              "line": 1,
+                                              "col": 22,
+                                              "file": [
+                                                "table_comment_visible.inc"
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "name": "text",
+                                          "type": "string",
+                                          "value": "////",
+                                          "location": [
+                                            {
+                                              "line": 79,
                                               "col": 1
                                             },
                                             {
@@ -1126,10 +1234,46 @@
             {
               "name": "text",
               "type": "string",
-              "value": "////\nVISIBLE TABLE INCLUDE\n////",
+              "value": "////\n",
               "location": [
                 {
                   "line": 93,
+                  "col": 1
+                },
+                {
+                  "line": 93,
+                  "col": 5
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": "VISIBLE TABLE INCLUDE\n",
+              "location": [
+                {
+                  "line": 1,
+                  "col": 1,
+                  "file": [
+                    "table_comment_visible.inc"
+                  ]
+                },
+                {
+                  "line": 1,
+                  "col": 22,
+                  "file": [
+                    "table_comment_visible.inc"
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": "////",
+              "location": [
+                {
+                  "line": 95,
                   "col": 1
                 },
                 {
@@ -1334,10 +1478,54 @@
                           {
                             "name": "text",
                             "type": "string",
-                            "value": "////\nVISIBLE TABLE INCLUDE\n////",
+                            "value": "////\n",
                             "location": [
                               {
                                 "line": 1,
+                                "col": 1,
+                                "file": [
+                                  "table_comment_cell.asciidoc"
+                                ]
+                              },
+                              {
+                                "line": 1,
+                                "col": 5,
+                                "file": [
+                                  "table_comment_cell.asciidoc"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "VISIBLE TABLE INCLUDE\n",
+                            "location": [
+                              {
+                                "line": 1,
+                                "col": 1,
+                                "file": [
+                                  "table_comment_cell.asciidoc",
+                                  "table_comment_visible.inc"
+                                ]
+                              },
+                              {
+                                "line": 1,
+                                "col": 22,
+                                "file": [
+                                  "table_comment_cell.asciidoc",
+                                  "table_comment_visible.inc"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "////",
+                            "location": [
+                              {
+                                "line": 5,
                                 "col": 1,
                                 "file": [
                                   "table_comment_cell.asciidoc"
@@ -1770,10 +1958,54 @@
             {
               "name": "text",
               "type": "string",
-              "value": "////\nVISIBLE TABLE INCLUDE\n////",
+              "value": "////\n",
               "location": [
                 {
                   "line": 1,
+                  "col": 1,
+                  "file": [
+                    "table_comment_cell.asciidoc"
+                  ]
+                },
+                {
+                  "line": 1,
+                  "col": 5,
+                  "file": [
+                    "table_comment_cell.asciidoc"
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": "VISIBLE TABLE INCLUDE\n",
+              "location": [
+                {
+                  "line": 1,
+                  "col": 1,
+                  "file": [
+                    "table_comment_cell.asciidoc",
+                    "table_comment_visible.inc"
+                  ]
+                },
+                {
+                  "line": 1,
+                  "col": 22,
+                  "file": [
+                    "table_comment_cell.asciidoc",
+                    "table_comment_visible.inc"
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "value": "////",
+              "location": [
+                {
+                  "line": 5,
                   "col": 1,
                   "file": [
                     "table_comment_cell.asciidoc"
@@ -1856,10 +2088,46 @@
                           {
                             "name": "text",
                             "type": "string",
-                            "value": "////\nVISIBLE TABLE INCLUDE\n////",
+                            "value": "////\n",
                             "location": [
                               {
                                 "line": 147,
+                                "col": 1
+                              },
+                              {
+                                "line": 147,
+                                "col": 5
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "VISIBLE TABLE INCLUDE\n",
+                            "location": [
+                              {
+                                "line": 1,
+                                "col": 1,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              },
+                              {
+                                "line": 1,
+                                "col": 22,
+                                "file": [
+                                  "table_comment_visible.inc"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "name": "text",
+                            "type": "string",
+                            "value": "////",
+                            "location": [
+                              {
+                                "line": 149,
                                 "col": 1
                               },
                               {

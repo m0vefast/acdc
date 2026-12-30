@@ -440,11 +440,32 @@
         {
           "name": "text",
           "type": "string",
-          "value": ".\nContinued left",
+          "value": ".\n",
           "location": [
             {
               "line": 4,
               "col": 33,
+              "file": [
+                "includes/compatibility_typography_verbatim.adoc"
+              ]
+            },
+            {
+              "line": 4,
+              "col": 34,
+              "file": [
+                "includes/compatibility_typography_verbatim.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "Continued left",
+          "location": [
+            {
+              "line": 5,
+              "col": 5,
               "file": [
                 "includes/compatibility_typography_verbatim.adoc"
               ]

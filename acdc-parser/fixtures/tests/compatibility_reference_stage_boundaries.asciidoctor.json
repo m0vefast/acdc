@@ -1632,11 +1632,32 @@
         {
           "name": "text",
           "type": "string",
-          "value": ".\nAnd ",
+          "value": ".\n",
           "location": [
             {
               "line": 2,
               "col": 53,
+              "file": [
+                "includes/reference_stage_boundaries.adoc"
+              ]
+            },
+            {
+              "line": 2,
+              "col": 54,
+              "file": [
+                "includes/reference_stage_boundaries.adoc"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "value": "And ",
+          "location": [
+            {
+              "line": 3,
+              "col": 5,
               "file": [
                 "includes/reference_stage_boundaries.adoc"
               ]
