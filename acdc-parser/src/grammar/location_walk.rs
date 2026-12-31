@@ -10,12 +10,13 @@ use crate::model::{
     Header, InlineMacro, InlineNode, Location, TableCell,
 };
 
-/// Visit every location in a whole document.
-pub(super) fn walk_document_locations_mut<F: FnMut(&mut Location)>(
-    doc: &mut Document<'_>,
+/// Visit every location in a whole document, and every list of inline nodes before its nodes.
+pub(super) fn walk_document_lists_and_locations_mut<'a, F: FnMut(&mut Location)>(
+    doc: &mut Document<'a>,
+    visit_list: &mut impl FnMut(&mut Vec<InlineNode<'a>>),
     visit: &mut F,
 ) {
-    AstWalker::new(
+    let mut walker = AstWalker::new(
         |location| {
             visit(location);
             Ok(())
@@ -23,9 +24,11 @@ pub(super) fn walk_document_locations_mut<F: FnMut(&mut Location)>(
         |_| Ok(()),
         |_, _| Ok(()),
         |_| Ok(true),
-    )
-    .document(doc)
-    .unwrap_or_else(|never: Infallible| match never {});
+    );
+    walker.visit_list = Some(visit_list);
+    walker
+        .document(doc)
+        .unwrap_or_else(|never: Infallible| match never {});
 }
 
 /// Visit every location in a block sequence.
@@ -64,25 +67,22 @@ pub(crate) fn walk_document_inline_nodes_mut<'a, F: FnMut(&mut InlineNode<'a>)>(
     .unwrap_or_else(|never: Infallible| match never {});
 }
 
-/// Visit every list holding inline nodes in a whole document, each before the lists inside it.
-pub(super) fn walk_document_inline_lists_mut<'a, F: FnMut(&mut Vec<InlineNode<'a>>)>(
-    doc: &mut Document<'a>,
-    visit: &mut F,
-) {
-    let mut walker = AstWalker::new(|_| Ok(()), |_| Ok(()), |_, _| Ok(()), |_| Ok(true));
-    walker.visit_list = Some(visit);
-    walker
-        .document(doc)
-        .unwrap_or_else(|never: Infallible| match never {});
-}
-
-/// Visit a list of inline nodes, then every list inside it.
-pub(super) fn walk_inline_lists_mut<'a, F: FnMut(&mut Vec<InlineNode<'a>>)>(
+/// Visit a list of inline nodes, then every location and list inside it, each list before its nodes.
+pub(super) fn walk_inline_lists_and_locations_mut<'a, F: FnMut(&mut Location)>(
     list: &mut Vec<InlineNode<'a>>,
+    visit_list: &mut impl FnMut(&mut Vec<InlineNode<'a>>),
     visit: &mut F,
 ) {
-    let mut walker = AstWalker::new(|_| Ok(()), |_| Ok(()), |_, _| Ok(()), |_| Ok(true));
-    walker.visit_list = Some(visit);
+    let mut walker = AstWalker::new(
+        |location| {
+            visit(location);
+            Ok(())
+        },
+        |_| Ok(()),
+        |_, _| Ok(()),
+        |_| Ok(true),
+    );
+    walker.visit_list = Some(visit_list);
     walker
         .inlines(list)
         .unwrap_or_else(|never: Infallible| match never {});

@@ -62,10 +62,7 @@ use std::{cell::Cell, collections::HashMap, ops::Range, sync::Arc};
 use crate::{
     grammar::{
         LineMap,
-        location_walk::{
-            walk_document_inline_lists_mut, walk_document_locations_mut, walk_inline_lists_mut,
-            walk_inline_locations_mut,
-        },
+        location_walk::{walk_document_lists_and_locations_mut, walk_inline_lists_and_locations_mut},
     },
     model::{Document, DrawnLine, InlineNode, Location, Plain, RawPiece, SourceRange},
 };
@@ -82,10 +79,16 @@ pub(crate) fn remap_document_to_source(
         return;
     }
     let remapper = Remapper::new(ranges, input, line_map);
-    if remapper.reads_more_than_the_page() {
-        walk_document_inline_lists_mut(doc, &mut |list| remapper.split_list(list));
-    }
-    walk_document_locations_mut(doc, &mut |loc| remapper.remap_one(loc));
+    let splits = remapper.reads_more_than_the_page();
+    walk_document_lists_and_locations_mut(
+        doc,
+        &mut |list| {
+            if splits {
+                remapper.split_list(list);
+            }
+        },
+        &mut |loc| remapper.remap_one(loc),
+    );
     for location in doc.attribute_references.iter_mut().chain(&mut doc.counter_references) {
         remapper.remap_one(location);
     }
@@ -109,12 +112,16 @@ pub(crate) fn remap_inlines_to_source(
         return;
     }
     let remapper = Remapper::new(ranges, input, line_map);
-    if remapper.reads_more_than_the_page() {
-        walk_inline_lists_mut(inlines, &mut |list| remapper.split_list(list));
-    }
-    for node in inlines {
-        walk_inline_locations_mut(node, &mut |loc| remapper.remap_one(loc));
-    }
+    let splits = remapper.reads_more_than_the_page();
+    walk_inline_lists_and_locations_mut(
+        inlines,
+        &mut |list| {
+            if splits {
+                remapper.split_list(list);
+            }
+        },
+        &mut |loc| remapper.remap_one(loc),
+    );
 }
 
 /// A text node as it is, or cut into texts of one stretch of one file each.
@@ -269,8 +276,12 @@ impl<'a> Remapper<'a> {
     fn split_list(&self, list: &mut Vec<InlineNode<'_>>) {
         let mut at = 0;
         while let Some(slot) = list.get_mut(at) {
+            let Some((content, span)) = self.text_span(slot).filter(|(_, span)| !self.is_one_page_stretch(span)) else {
+                at += 1;
+                continue;
+            };
             let placeholder = InlineNode::PlainText(Plain::new("", Location::default()));
-            match self.split(std::mem::replace(slot, placeholder)) {
+            match self.split(std::mem::replace(slot, placeholder), content, span) {
                 SmallCut::Whole(node) => {
                     *slot = node;
                     at += 1;
@@ -284,27 +295,39 @@ impl<'a> Remapper<'a> {
         }
     }
 
+    /// What a text node with a location says, and the preprocessed bytes that location spans.
+    fn text_span<'n>(&self, node: &InlineNode<'n>) -> Option<(&'n str, Range<usize>)> {
+        let (content, location) = if let InlineNode::PlainText(text) = node {
+            (text.content, &text.location)
+        } else if let InlineNode::VerbatimText(text) = node {
+            (text.content, &text.location)
+        } else if let InlineNode::RawText(text) = node {
+            (text.content, &text.location)
+        } else {
+            return None;
+        };
+        if content.is_empty() || location.is_unknown() || location.absolute_end < location.absolute_start {
+            return None;
+        }
+        let last = self.input.get(location.absolute_end..)?.chars().next()?;
+        Some((content, location.absolute_start..location.absolute_end + last.len_utf8()))
+    }
+
+    /// Whether `span` lies in one stretch the page itself wrote, unmoved.
+    fn is_one_page_stretch(&self, span: &Range<usize>) -> bool {
+        covering_range_index(&self.boundaries, &self.segment_cover, span.start, &self.last_segment)
+            .and_then(|index| self.ranges.get(index))
+            .is_some_and(|range| {
+                range.file_chain.is_empty() && range.column_shift == 0 && range.drawn_directive().is_none()
+            })
+            && self.boundaries.get(self.last_segment.get() + 1).is_some_and(|&end| span.end <= end)
+    }
+
     /// Cut a text node where its words stop following each other in one file. Its location,
     /// and each piece's, is still in the preprocessed text. A text that is not what is read
     /// at its location, once and only once, is not cut and loses its place.
-    fn split<'n>(&self, mut node: InlineNode<'n>) -> SmallCut<'n> {
-        let (content, location) = if let InlineNode::PlainText(text) = &node {
-            (text.content, &text.location)
-        } else if let InlineNode::VerbatimText(text) = &node {
-            (text.content, &text.location)
-        } else if let InlineNode::RawText(text) = &node {
-            (text.content, &text.location)
-        } else {
-            return SmallCut::Whole(node);
-        };
-        if content.is_empty() || location.is_unknown() || location.absolute_end < location.absolute_start {
-            return SmallCut::Whole(node);
-        }
-        let from = location.absolute_start;
-        let Some(last) = self.input.get(location.absolute_end..).and_then(|rest| rest.chars().next()) else {
-            return SmallCut::Whole(node);
-        };
-        let to = location.absolute_end + last.len_utf8();
+    fn split<'n>(&self, mut node: InlineNode<'n>, content: &'n str, span: Range<usize>) -> SmallCut<'n> {
+        let (from, to) = (span.start, span.end);
         let cuts = self.cuts(from, to);
         if cuts.is_empty() && self.drawn(from, to).is_none() {
             return SmallCut::Whole(node);
