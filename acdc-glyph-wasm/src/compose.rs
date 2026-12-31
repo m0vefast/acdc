@@ -4261,6 +4261,217 @@ mod tests {
         Ok(())
     }
 
+    /// PROBE: what of `text` leaves its frame without places.
+    fn probe_unplaced(syntax: Syntax, text: &str) -> Result<Vec<(String, String)>, String> {
+        probe_opened(syntax, text, |source, key, base, tick| compose(&ComposeInput { syntax, source, file: None, files: None, doc_key: key, base_tick: base, tick }, builder()))
+    }
+
+    fn probe_opened(syntax: Syntax, text: &str, how: impl Fn(&str, &str, Option<u32>, u32) -> Result<Composed, String>) -> Result<Vec<(String, String)>, String> {
+        let opened = caught(how, text, "probe", None, 0)?;
+        let frame = base_frame(syntax, "probe", 0).ok_or("no frame")?;
+        let tree = |at: usize| match &opened.units[at] {
+            Unit::Changed { tree, .. } => tree.clone(),
+            Unit::Kept { .. } => Value::Null,
+        };
+        let name = |at: usize| {
+            let tree = tree(at);
+            let name = tree.get("name").or_else(|| tree.pointer("/items/0/name")).and_then(Value::as_str).unwrap_or("?").to_string();
+            format!("{name}{}", if frame.units[at].seat.item.is_some() { " item" } else { "" })
+        };
+        let mut out = Vec::new();
+        for (at, pair) in frame.units.windows(2).enumerate() {
+            let (above, unit) = (pair[0].seat, pair[1].seat);
+            if unit.range.0 >= above.range.1 || unit.range.0 == above.range.0 {
+                continue;
+            }
+            let from = above.range.0.min(unit.range.0);
+            let slice: String = text[from..above.range.1.max(unit.range.1).min(text.len())].chars().take(400).collect();
+            let kind = if unit.range == (0, 0) { "no place" } else { "inside the one above" };
+            out.push((format!("{kind}: {} after {}", name(at + 1), name(at)), format!("{:?} {:?} {}\n{slice}", above.range, unit.range, tree(at + 1).get("location").unwrap_or(&Value::Null))));
+        }
+        if out.is_empty() && !frame.placed {
+            out.push(("not placed, nothing overlaps".into(), format!("{:?}", frame.units.iter().map(|u| u.seat.range).take(6).collect::<Vec<_>>())));
+        }
+        if !out.is_empty() && frame.placed {
+            out.push(("PLACED THOUGH".into(), String::new()));
+        }
+        Ok(out)
+    }
+
+    #[test]
+    #[ignore = "PROBE"]
+    fn probe_typed_into_meeting() -> TestResult {
+        let above = ["", "Words.\n\n", "..... five\n\n", "== Head\n\n", "== Head\n\nWords.\n\n", "|===\n|a\n|===\n\n"];
+        let below = ["Last words.\n", "== Next\n\nLast.\n", "* item\n* other\n", "----\ncode\n----\n", "|===\n|a\n|===\n", "image::b.png[]\n"];
+        // (`@` is where it is typed, what is typed)
+        let typed = [
+            ("[#an-id]\n@\n", "// c\n"), ("[#an-id]\n\n@\n", "// c"), ("[#an-id]\n@", ":name: value\n"), (".Title\n\n@\n", "// c"), ("[#an-id]\n\n@c\n\n", "// "),
+            ("@\n// c\n\n", "[#an-id]"), ("@\n\n// c\n\n", "[#an-id]"), ("@\n// c\n\n// d\n\n", "[#an-id]"), ("@\n\n// c\n\n// d\n\n// e\n\n", ".Title"), ("@\n:name: value\n\n// d\n\n", "[#an-id]"),
+            ("@\n// c\n\n:name: value\n\n////\nd\n////\n\n", "[.role]"), ("@\n\n:name: value\n\n:other: value\n\n", "[[an-id]]"),
+        ];
+        let (mut steps, mut wrong) = (0, std::collections::BTreeMap::<String, (usize, String)>::new());
+        let mut told: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for a in above {
+            for (around, what) in typed {
+                for b in below {
+                    for far in ["After.\n", "[#far]\n\n// far\n\nAfter.\n"] {
+                        let text = format!("Opening.\n\n{a}{around}{b}\n{far}");
+                        let at = text.find('@').ok_or("no place")?;
+                        let of = |n: usize| text.replacen('@', &what[..n], 1);
+                        let mut page = RstPage { asciidoc: true, ..RstPage::default() };
+                        let sizes = (0..=what.len()).chain((0..what.len()).rev());
+                        for (n, size) in sizes.enumerate() {
+                            steps += 1;
+                            match page.step(&of(size), "typed-into") {
+                                Ok(done) if n > 0 => *told.entry(format!("{:?}", done.whole_because)).or_default() += 1,
+                                Ok(_) => {}
+                                Err(why) => {
+                                    let kind = why.chars().take(90).filter(|c| !c.is_ascii_digit()).collect::<String>();
+                                    wrong.entry(kind).or_insert_with(|| (0, format!("at {at} step {n} typed {:?} of {what:?} in {text:?}: {}", &what[..size], why.chars().take(900).collect::<String>()))).0 += 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("TYPED {steps} steps, told {told:?}");
+        wrong.iter().for_each(|(kind, (n, first))| println!("WRONG {n} x {kind}\n   {first}"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "PROBE"]
+    fn probe_smallest() -> TestResult {
+        let text = fs::read_to_string(std::env::var("PROBE_FILE").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut lines: Vec<&str> = text.lines().collect();
+        let hit = |lines: &[&str]| probe_unplaced(Syntax::AsciiDoc, &(lines.join("\n") + "\n")).is_ok_and(|list| !list.is_empty());
+        let mut size = lines.len() / 2;
+        while size > 0 {
+            let (mut at, mut cut) = (0, false);
+            while at < lines.len() {
+                let mut fewer = lines.clone();
+                fewer.drain(at..(at + size).min(lines.len()));
+                if hit(&fewer) {
+                    (lines, cut) = (fewer, true);
+                } else {
+                    at += size;
+                }
+            }
+            if !cut {
+                size /= 2;
+            }
+        }
+        println!("SMALLEST\n{}\nEND {:?}", lines.join("\n"), probe_unplaced(Syntax::AsciiDoc, &(lines.join("\n") + "\n"))?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "PROBE"]
+    fn probe_unplaced_everywhere() -> TestResult {
+        let mut found: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, usize, String)> = std::collections::BTreeMap::new();
+        let mut read: std::collections::BTreeMap<String, (usize, usize, usize)> = std::collections::BTreeMap::new();
+        let mut look = |corpus: &str, syntax: Syntax, name: &str, text: &str, part: Option<&str>| {
+            let count = read.entry(corpus.to_string()).or_default();
+            let seen = match (part, syntax) {
+                (None, _) => probe_unplaced(syntax, text),
+                (Some("DISK"), Syntax::Rst) => probe_opened(syntax, text, |source, key, base, tick| rst_including(name, source, key, base, tick)),
+                (Some("DISK"), Syntax::AsciiDoc) => probe_opened(syntax, text, |source, key, base, tick| compose(&ComposeInput { syntax, source, file: Some(name), files: None, doc_key: key, base_tick: base, tick }, builder())),
+                (Some(part), _) => probe_opened(syntax, text, |source, key, base, tick| including(syntax == Syntax::AsciiDoc, source, part.to_string(), key, base, tick)),
+            };
+            match seen {
+                Ok(list) => {
+                    count.0 += 1;
+                    count.1 += usize::from(!list.is_empty());
+                    for (kind, what) in list {
+                        let entry = found.entry(format!("{corpus} | {kind}")).or_insert_with(|| (Default::default(), 0, format!("{name}: {what}")));
+                        entry.0.insert(name.to_string());
+                        entry.1 += 1;
+                    }
+                }
+                Err(why) => {
+                    count.2 += 1;
+                    println!("REFUSED {corpus} {name}: {}", why.chars().take(200).collect::<String>());
+                }
+            }
+        };
+        let mut folders: Vec<(String, std::path::PathBuf)> = std::env::var("PROBE_DIRS").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| (Path::new(d).file_name().map_or_default(|n| n.to_string_lossy().into_owned()), d.into())).collect();
+        while let Some((corpus, folder)) = folders.pop() {
+            for entry in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    folders.push((corpus.clone(), path));
+                    continue;
+                }
+                let syntax = match path.extension().and_then(|e| e.to_str()) {
+                    Some("adoc") => Syntax::AsciiDoc,
+                    Some("rst") => Syntax::Rst,
+                    _ => continue,
+                };
+                if let Ok(text) = fs::read_to_string(&path) {
+                    look(&format!("{corpus} {syntax:?}"), syntax, &path.display().to_string(), &text, None);
+                    look(&format!("{corpus} {syntax:?} with its includes"), syntax, &path.display().to_string(), &text, Some("DISK"));
+                }
+            }
+        }
+        let samples = rst_samples()?;
+        for (n, sample) in samples.iter().enumerate() {
+            look("rst samples", Syntax::Rst, &format!("sample {n}"), sample, None);
+            for (m, other) in samples.iter().enumerate() {
+                look("rst sample pairs", Syntax::Rst, &format!("samples {n} {m}"), &format!("{sample}\n\n{other}\n\nLast.\n"), None);
+            }
+        }
+        for (syntax, kinds, places, directive) in [(Syntax::AsciiDoc, &INCLUDED_ADOC[..], &AT_ADOC[..], "include::part.adoc[]"), (Syntax::Rst, &INCLUDED_RST[..], &AT_RST[..], ".. include:: part.rst")] {
+            for kind in kinds {
+                for place in places {
+                    let page = format!("First.\n\n{}\n\nLast.\n", place.replace('@', directive));
+                    look(&format!("generated-include {syntax:?}"), syntax, &format!("{place:?} {kind:?}"), &page, Some(&format!("{kind}\n")));
+                }
+                if syntax == Syntax::AsciiDoc {
+                    for mark in ["[#an-id]\n", ".Title\n"] {
+                        for gap in ["\n", "\n// c\n\n", ":name: value\n"] {
+                            look("generated-include after marks", syntax, &format!("{mark:?} {gap:?} {kind:?}"), &format!("First.\n\n{mark}{gap}{directive}\n\nLast.\n"), Some(&format!("{kind}\n")));
+                            look("generated-include of marks", syntax, &format!("{mark:?} {gap:?} {kind:?}"), &format!("First.\n\n{directive}\n{kind}\n\nLast.\n"), Some(&format!("{mark}{gap}")));
+                        }
+                    }
+                }
+            }
+        }
+        let above = ["", "Words.\n\n", "* one\n* two\n\n", "* one\n** two\n\n", ". one\n\n", "term:: text\n\n", "----\ncode\n----\n\n", "====\nInside.\n====\n\n", "|===\n|a\n|===\n\n", "== Head\n\n", "== Head\n\nWords.\n\n", "* one\n+\nmore\n\n", "----\ncode <1>\n----\n<1> what\n\n", "image::a.png[]\n\n", "'''\n\n", "NOTE: Words.\n\n"];
+        let marks = ["", "[#an-id]\n", "[[an-id]]\n", ".Title\n", "[.role]\n", "[quote]\n", "[NOTE]\n", ".Title\n[#an-id]\n", "[#an-id]\n[.role]\n"];
+        let gaps = ["", "\n", "// c\n", "\n// c\n", "// c\n\n", "\n// c\n\n", "////\nc\n////\n", "////\nc\n////\n\n", ":name: value\n", ":name: value\n\n", "ifdef::x[]\nendif::[]\n\n", "// c\n[.two]\n", "\n\n\n"];
+        let below = ["Last words.\n", "== Next\n\nLast.\n", "=== Under\n\nLast.\n", "* item\n* other\n", ". item\n", "term:: text\n", "----\ncode\n----\n", "====\nIn.\n====\n", "|===\n|a\n|===\n", "image::b.png[]\n", "'''\n", "NOTE: Words.\n", "toc::[]\n", " literal\n", "<<<\n", ""];
+        for a in above {
+            for m in marks {
+                for g in gaps {
+                    for b in below {
+                        for tail in ["", "\nAfter.\n"] {
+                            look("generated", Syntax::AsciiDoc, &format!("{a:?} {m:?} {g:?} {b:?} {tail:?}"), &format!("{a}{m}{g}{b}{tail}"), None);
+                        }
+                    }
+                }
+            }
+        }
+        for (corpus, (documents, wrong, refused)) in &read {
+            println!("READ {corpus}: {documents} documents, {wrong} not placed, {refused} refused");
+        }
+        for part in 0..4 {
+            let mut tally: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for name in found.iter().filter(|(kind, _)| kind.starts_with("generated")).flat_map(|(_, (names, ..))| names).collect::<std::collections::BTreeSet<_>>() {
+                *tally.entry(name.trim_matches('"').split("\" \"").nth(part).unwrap_or_default().to_string()).or_default() += 1;
+            }
+            tally.iter().for_each(|(value, n)| println!("PART {part} {n:>6} {value}"));
+        }
+        for (kind, (names, times, first)) in &found {
+            if !kind.starts_with("generated") {
+                names.iter().take(60).for_each(|name| println!("NAME {name}"));
+            }
+            println!("KIND {kind}: {} documents, {times} times\n--- {first}\n---", names.len());
+        }
+        Ok(())
+    }
+
     /// Real files, a letter at forty places of each.
     #[test]
     #[ignore = "real files: GLYPH_ADOC_CORPUS=<dir> cargo test --release -p acdc-glyph-wasm --lib asciidoc_real_files -- --ignored --nocapture"]
