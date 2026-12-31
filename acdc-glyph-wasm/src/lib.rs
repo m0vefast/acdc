@@ -1444,6 +1444,8 @@ pub fn lint_document(doc_key: &str, tick: u32, source: &str) -> Result<JsValue, 
 ///
 /// - `file` / `resolver`: as `parse_block_with_resolver`; both absent parses without includes.
 /// - `doc_key`: names the document, so a frame of another document is never a base.
+/// - `remember_only`: the parse is kept as frame `tick` and nothing of it is handed back:
+///   `{ ok: true }`, or the error as below.
 ///
 /// Returns `{ ok: true, full, units, near, document, header, lists, preamble, warnings, ms }` and the
 /// fields a whole parse answers beside its tree (`document_fields`), each unit
@@ -1462,6 +1464,7 @@ pub fn compose_document(
     doc_key: &str,
     base_tick: Option<u32>,
     tick: u32,
+    remember_only: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
     let mut builder = match with_js_attributes(options_builder(safe_mode.as_deref()), attributes) {
@@ -1471,17 +1474,17 @@ pub fn compose_document(
     if let Some(callback) = resolver {
         builder = builder.with_include_loader(IncludeLoader::custom(JsIncludeProvider { callback }));
     }
-    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::AsciiDoc, source, file: file.as_deref(), files: None, doc_key, base_tick, tick }, builder)
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::AsciiDoc, source, file: file.as_deref(), files: None, doc_key, base_tick, tick }, builder, remember_only)
 }
 
 /// `compose_document` of reStructuredText: the same answer. Nothing of it is read as `AsciiDoc`,
 /// and `lint_document` has no findings for it. Without `resolver` an `include` shows its source.
 #[wasm_bindgen]
-pub fn compose_rst_document(source: &str, file: Option<String>, resolver: Option<js_sys::Function>, doc_key: &str, base_tick: Option<u32>, tick: u32) -> Result<JsValue, JsValue> {
+pub fn compose_rst_document(source: &str, file: Option<String>, resolver: Option<js_sys::Function>, doc_key: &str, base_tick: Option<u32>, tick: u32, remember_only: Option<bool>) -> Result<JsValue, JsValue> {
     ensure_panic_hook();
     let read = resolver.map(js_file);
     let files = read.as_ref().map(|read| read as acdc_rst::ReadFile<'_>);
-    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), files, doc_key, base_tick, tick }, options_builder(None))
+    compose_envelope(&compose::ComposeInput { syntax: compose::Syntax::Rst, source, file: file.as_deref(), files, doc_key, base_tick, tick }, options_builder(None), remember_only)
 }
 
 /// What `resolver` gives for a path: a file's text, null when there is none, or undefined when it
@@ -1495,8 +1498,9 @@ fn js_file(resolver: js_sys::Function) -> impl Fn(&str) -> Result<Option<String>
 }
 
 /// What `compose_document` answers for `input`.
-fn compose_envelope(input: &compose::ComposeInput<'_>, builder: OptionsBuilder<'static>) -> Result<JsValue, JsValue> {
+fn compose_envelope(input: &compose::ComposeInput<'_>, builder: OptionsBuilder<'static>, remember_only: Option<bool>) -> Result<JsValue, JsValue> {
     match compose::compose(input, builder) {
+        Ok(_) if remember_only == Some(true) => to_js(&serde_json::json!({ "ok": true })),
         Ok(composed) => {
             let sent = composed.near.map_or(0..composed.units.len(), |near| near.at..near.at + near.made);
             let units: Vec<serde_json::Value> = composed
